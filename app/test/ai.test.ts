@@ -1,0 +1,89 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { MemoryRepository } from "../src/db/repository.ts";
+import { Studio } from "../src/domain/studio.ts";
+import { ClaudeDraftWriter, draftPost, draftPrompt, type Draft, type DraftRequest } from "../src/ai/drafts.ts";
+import { analyzeMedia, type Verdict } from "../src/ai/selection.ts";
+import { ClaudeClient } from "../src/ai/claude.ts";
+
+async function setup() {
+  const repo = new MemoryRepository();
+  const studio = new Studio(repo, () => new Date("2026-12-04T12:00:00Z"));
+  const m = await studio.registerMedia({ driveFileId: "d", name: "hail.jpg", mimeType: "image/jpeg" });
+  await studio.startAnalysis(m.id);
+  await studio.finishAnalysis(m.id, { keep: true, score: 80, description: "Close-up of shingles with round hail bruises", roofSystem: "shingles", reason: null });
+  const post = await studio.createPost({ mediaIds: [m.id], platform: "facebook_post", language: "en" });
+  return { repo, studio, post };
+}
+
+const writerFrom = (drafts: Draft[], seen: DraftRequest[] = []) => ({
+  async write(req: DraftRequest) {
+    seen.push(req);
+    const d = drafts.shift();
+    if (!d) throw new Error("no more drafts");
+    return d;
+  },
+});
+
+test("a clean first draft goes straight to review", async () => {
+  const { repo, studio, post } = await setup();
+  const seen: DraftRequest[] = [];
+  const out = await draftPost({ repo, studio, writer: writerFrom([{ body: "Hail can bruise shingles without breaking them. Ask for photos of every slope.", topicTag: "HailDamage", sitePath: null }], seen) }, post.id);
+  assert.equal(out.status, "ready_for_review");
+  assert.equal(seen.length, 1);
+  assert.deepEqual(seen[0]!.mediaFacts, ["Close-up of shingles with round hail bruises"]);
+});
+
+test("a rule-breaking draft gets one retry with the problems listed", async () => {
+  const { repo, studio, post } = await setup();
+  const seen: DraftRequest[] = [];
+  const out = await draftPost({ repo, studio, writer: writerFrom([
+    { body: "We handle your insurance claim for you.", topicTag: "Hail", sitePath: null },
+    { body: "Hail can bruise shingles. We document damage with photos you can share with your insurance company.", topicTag: "Hail", sitePath: null },
+  ], seen) }, post.id);
+  assert.equal(seen.length, 2);
+  assert.ok(seen[1]!.fixThese!.some((v) => v.rule === "texas-claims-law"));
+  assert.match(draftPrompt(seen[1]!), /Rewrite so none of them remain/);
+  assert.equal(out.status, "ready_for_review");
+});
+
+test("two bad drafts land in needs_fix, and an API error marks the post failed", async () => {
+  const a = await setup();
+  const bad = { body: "Your insurance will pay for a new roof.", topicTag: "Hail", sitePath: null };
+  assert.equal((await draftPost({ ...a, writer: writerFrom([bad, bad]) }, a.post.id)).status, "needs_fix");
+  const b = await setup();
+  const failed = await draftPost({ ...b, writer: writerFrom([]) }, b.post.id);
+  assert.equal(failed.status, "failed");
+  assert.equal(failed.error, "no more drafts");
+});
+
+test("selection rejects privacy problems and records failures", async () => {
+  const repo = new MemoryRepository();
+  const studio = new Studio(repo);
+  const verdict: Verdict = { keep: true, score: 90, description: "Front of house with metal roof", roofSystem: "metal", reason: null, privacyConcern: true };
+  const m = await studio.registerMedia({ driveFileId: "a", name: "a.jpg", mimeType: "image/jpeg" });
+  const judged = await analyzeMedia({ studio, judge: { judge: async () => verdict }, loadImages: async () => [{ mediaType: "image/jpeg", base64: "x" }] }, m);
+  assert.equal(judged.status, "rejected");
+  assert.match(judged.rejectReason!, /address/);
+  const n = await studio.registerMedia({ driveFileId: "b", name: "b.mp4", mimeType: "video/mp4" });
+  const failed = await analyzeMedia({ studio, judge: { judge: async () => verdict }, loadImages: async () => [] }, n);
+  assert.equal(failed.status, "failed");
+});
+
+test("the Claude adapter sends the right request and handles refusals", async () => {
+  const calls: any[] = [];
+  let reply: any = { stop_reason: "end_turn", parsed_output: { body: "b", topicTag: "t", sitePath: null } };
+  const fake = { beta: { messages: { parse: async (p: any) => (calls.push(p), reply) } } };
+  const writer = new ClaudeDraftWriter(new ClaudeClient(fake as any));
+  const req: DraftRequest = { platform: "tiktok_video", language: "es", mediaFacts: ["x"], angle: null, fixThese: null, previousBody: null };
+  assert.deepEqual(await writer.write(req), { body: "b", topicTag: "t", sitePath: null });
+  const p = calls[0];
+  assert.equal(p.model, "claude-opus-5-5");
+  assert.equal(p.fallbacks, "default");
+  assert.deepEqual(p.betas, ["server-side-fallback-2026-07-01"]);
+  assert.deepEqual(p.thinking, { type: "adaptive" });
+  assert.match(p.system[0].text, /Texas law/);
+  assert.ok(p.output_config.format);
+  reply = { stop_reason: "refusal", parsed_output: null };
+  await assert.rejects(writer.write(req), /declined/);
+});
