@@ -17,7 +17,28 @@ function need(name: string): string {
   return v;
 }
 
+const REQUIRED = [
+  "DB_USER", "DB_PASSWORD", "DB_NAME", "ANTHROPIC_API_KEY", "RENDERER_URL", "RENDERER_SECRET", "DRIVE_FOLDER_ID",
+  "GOOGLE_SERVICE_ACCOUNT_B64", "METRICOOL_TOKEN", "METRICOOL_USER_ID", "METRICOOL_BLOG_ID", "APP_USERS", "SESSION_SECRET",
+];
+
+/** Until every setting is in place, show which ones are missing (names only) instead of crashing. */
+async function setupMode(missing: string[]) {
+  const { default: Fastify } = await import("fastify");
+  const app = Fastify();
+  const page = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Setup needed</title>
+<body style="font:16px system-ui;max-width:640px;margin:40px auto;padding:0 16px"><h1>Marva Social Studio: setup needed</h1>
+<p>These settings are not set yet in hPanel (Node.js environment variables):</p><ul>${missing.map((m) => `<li><code>${m}</code></li>`).join("")}</ul></body>`;
+  app.get("/health", async () => ({ ok: false, setup: true, missing }));
+  app.get("/*", async (_req, reply) => reply.code(503).type("text/html").send(page));
+  const port = Number(process.env.PORT ?? 3000);
+  await app.listen({ port, host: "0.0.0.0" });
+  console.log(`Setup mode on :${port}; missing ${missing.join(", ")}`);
+}
+
 export async function start() {
+  const missing = REQUIRED.filter((k) => !process.env[k]);
+  if (missing.length) return setupMode(missing);
   const pool = createPool();
   await migrate(pool);
   const repo = new MysqlRepository(pool);
