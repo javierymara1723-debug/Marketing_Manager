@@ -1,0 +1,17 @@
+[Unit]
+Description=Marva renderer v2
+After=network.target
+
+[Service]
+User=marva-renderer
+EnvironmentFile=/etc/marva-renderer.env
+ExecStart=/usr/bin/python3 /opt/marva-renderer/renderer.py
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/srv/marva-renderer
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

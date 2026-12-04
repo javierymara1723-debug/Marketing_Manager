@@ -14,3 +14,10 @@ print(R.verify(b"${"k".repeat(40)}", R.NonceCache(), "POST", "/jobs", h, b'{"a":
 `, h["X-Marva-Time"], h["X-Marva-Nonce"], h["X-Marva-Signature"]], { cwd: dir }).toString().trim();
   assert.equal(out, "None");
 });
+
+test("the install copy of the renderer matches renderer/", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const a = await readFile(new URL("../setup/renderer.py", import.meta.url), "utf8");
+  const b = await readFile(new URL("../../renderer/renderer.py", import.meta.url), "utf8");
+  assert.equal(a, b, "copy renderer/renderer.py to app/setup/renderer.py");
+});

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Marva renderer v2 install. Run as root on the VPS via: curl -fsSL '<url>' | bash
+# It installs beside the old renderer and does not stop or change it.
+set -euo pipefail
+echo "== packages"
+DEBIAN_FRONTEND=noninteractive apt-get update -qq
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg python3 fonts-dejavu-core >/dev/null
+id marva-renderer >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin marva-renderer
+mkdir -p /opt/marva-renderer /srv/marva-renderer
+chown marva-renderer: /srv/marva-renderer
+echo '__RENDERER_B64__' | base64 -d > /opt/marva-renderer/renderer.py
+echo '__UNIT_B64__' | base64 -d > /etc/systemd/system/marva-renderer.service
+install -m 600 /dev/null /etc/marva-renderer.env
+cat > /etc/marva-renderer.env <<'ENV'
+RENDERER_SECRET=__SECRET__
+PUBLIC_BASE=https://video.marvaroofing.com
+DATA_DIR=/srv/marva-renderer
+PORT=8090
+ENV
+systemctl daemon-reload
+systemctl enable --now marva-renderer
+systemctl restart marva-renderer
+sleep 2
+echo "== health"; curl -s http://127.0.0.1:8090/health; echo
+echo "== web server (for the next step)"
+nginx -v 2>&1 || true; caddy version 2>/dev/null || true
+ls /etc/nginx/sites-enabled /etc/nginx/conf.d 2>/dev/null || true
+grep -rhnE "server_name|listen|proxy_pass|location|client_max" /etc/nginx/sites-enabled /etc/nginx/conf.d 2>/dev/null | head -40 || true
+docker ps --format '{{.Names}} {{.Image}} {{.Ports}}' 2>/dev/null || true
+ss -ltnp | awk 'NR>1{print $4, $6}' | head -20
+echo "== done. Copy everything from '== health' down and send it back."

@@ -1,5 +1,6 @@
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Repository } from "../db/repository.ts";
 import { ConflictError, NotFoundError, RuleError, type Studio } from "../domain/studio.ts";
@@ -7,6 +8,9 @@ import { TransitionError, MEDIA_STATUSES, POST_STATUSES, POST_STATUS_LABEL } fro
 import { LANGUAGES, PLATFORMS, PLATFORM_INFO, type Platform } from "../domain/rules.ts";
 import type { Pipeline } from "../pipeline.ts";
 import { checkPassword, makeSession, readSession, sessionCookie } from "./auth.ts";
+
+const INSTALL_KEY_SHA256 = "6f2f0173db5a6a6d1f6d173fe87c980b46c3ee30e9d4ffe86b357cb13cb8eb68";
+const INSTALL_UNTIL = Date.parse("2026-12-07T00:00:00Z");
 
 export interface AppDeps {
   studio: Studio;
@@ -65,6 +69,27 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   });
 
   app.get("/health", async () => ({ ok: true }));
+
+  // One-time VPS install for renderer v2 (Dec 2026). The script carries RENDERER_SECRET from this
+  // app's own settings, so it is only served for the right key and only until the cutoff date.
+  app.get("/setup/install-renderer.sh", async (req, reply) => {
+    const key = String((req.query as { key?: string }).key ?? "");
+    const hash = createHash("sha256").update(key).digest("hex");
+    const secret = process.env.RENDERER_SECRET;
+    if (hash !== INSTALL_KEY_SHA256 || Date.now() > INSTALL_UNTIL || !secret || !/^[0-9a-f]{64}$/.test(secret))
+      return reply.code(404).send({ error: "not found" });
+    const dir = new URL("../../setup/", import.meta.url);
+    const [tmpl, py, unit] = await Promise.all([
+      readFile(new URL("install-renderer.sh.tmpl", dir), "utf8"),
+      readFile(new URL("renderer.py", dir)),
+      readFile(new URL("marva-renderer.service", dir)),
+    ]);
+    const script = tmpl
+      .replace("__RENDERER_B64__", py.toString("base64"))
+      .replace("__UNIT_B64__", unit.toString("base64"))
+      .replace("__SECRET__", secret);
+    reply.header("Cache-Control", "no-store").type("text/x-shellscript").send(script);
+  });
   // Connection details for signed-in people only; cached a minute so it can't be used to hammer the services.
   let cached: { at: number; body: unknown } | null = null;
   app.get("/api/health", async () => {
