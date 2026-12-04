@@ -1,0 +1,271 @@
+// The posting plan service: puts approved pieces into time slots, shows the calendar,
+// and sends a day (or everything) to Metricool when a person says so.
+//
+// A "piece" is one batch from the guided flow: the same photos or video, in English
+// and/or Spanish, for one or more platforms. Each language version takes one slot,
+// and all its platforms go out at that slot's time.
+// Planned = status "approved" with a time and not sent yet. Sending = pipeline.send.
+import { createHash } from "node:crypto";
+import type { Repository } from "./db/repository.ts";
+import type { Studio } from "./domain/studio.ts";
+import { RuleError } from "./domain/studio.ts";
+import type { Post } from "./domain/types.ts";
+import type { Platform } from "./domain/rules.ts";
+import { PLATFORM_RULES } from "./domain/platformRules.ts";
+import type { MetricoolScheduled } from "./integrations/metricool.ts";
+import {
+  addDays, dayOf, dayProblems, DEFAULT_SLOTS, langFromText, LEAD_MINUTES, PLAN_DAYS, placePiece, slotTimes,
+  topicFromSystems, topicFromText, TOPIC_LABEL, TOPICS, type PlanEntry, type Topic,
+} from "./domain/planner.ts";
+
+export const PLAN_TOPICS_KEY = "plan_topics";
+const SENT = new Set(["sending", "scheduled", "published"]);
+
+export interface PlannerDeps {
+  repo: Repository;
+  studio: Studio;
+  pipeline: {
+    approve(postId: string, actor: string, scheduledFor: string | null): Promise<Post>;
+    send(postId: string): Promise<Post>;
+  };
+  /** Metricool's calendar (posts made by other tools count too). Optional: the plan works without it. */
+  metricool?: { listScheduled(from: Date, to: Date): Promise<MetricoolScheduled[]> };
+  now?: () => number;
+}
+
+/** Same photos/video = same piece. */
+export const pieceOf = (p: Pick<Post, "mediaIds">) =>
+  "p" + createHash("sha1").update([...p.mediaIds].sort().join(",")).digest("hex").slice(0, 12);
+
+function platformOf(r: MetricoolScheduled, network: string): Platform | null {
+  if (network === "facebook") return r.facebookType === "REEL" ? "facebook_reel" : r.facebookType === "STORY" ? "facebook_story" : "facebook_post";
+  return ({ gmb: "gbp_post", tiktok: "tiktok_video", youtube: "youtube_short", instagram: "instagram_reel" } as Record<string, Platform>)[network] ?? null;
+}
+
+export interface CalendarItem {
+  entry: string;
+  piece: string;
+  lang: "en" | "es";
+  topic: Topic | null;
+  topicLabel: string;
+  at: string;
+  state: "planned" | "sent" | "posted" | "other";
+  /** Studio posts in this slot (one per platform). */
+  posts: { id: string; platform: Platform; status: string; body: string }[];
+  mediaId: string | null;
+  text: string;
+  draft?: boolean;
+}
+
+export class Planner {
+  private d: PlannerDeps;
+  private lock: Promise<unknown> = Promise.resolve();
+  constructor(d: PlannerDeps) {
+    this.d = d;
+  }
+  private now() {
+    return this.d.now?.() ?? Date.now();
+  }
+  /** One plan change at a time. */
+  private serial<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.lock.then(fn, fn);
+    this.lock = run.catch(() => {});
+    return run;
+  }
+
+  private async topics(): Promise<Record<string, Topic>> {
+    return ((await this.d.repo.getSetting(PLAN_TOPICS_KEY).catch(() => null)) ?? {}) as Record<string, Topic>;
+  }
+
+  /** Studio posts grouped into entries, plus Metricool's other posts. */
+  private async load(from: number, to: number) {
+    const [posts, media, topics] = await Promise.all([this.d.repo.listPosts(), this.d.repo.listMedia(), this.topics()]);
+    const system = new Map(media.map((m) => [m.id, m.roofSystem]));
+    const groups = new Map<string, Post[]>();
+    for (const p of posts) {
+      const timed = p.status === "approved" ? !!p.scheduledFor : SENT.has(p.status) && !!p.scheduledFor;
+      if (!timed) continue;
+      const k = `${pieceOf(p)}:${p.language}`;
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k)!.push(p);
+    }
+    const entries: PlanEntry[] = [];
+    const postsOf = new Map<string, Post[]>();
+    for (const [id, ps] of groups) {
+      const piece = id.split(":")[0];
+      const at = Math.min(...ps.map((p) => Date.parse(p.scheduledFor!)));
+      entries.push({
+        id, piece, lang: ps[0].language, media: ps[0].mediaIds, platforms: ps.map((p) => p.platform), at,
+        topic: topics[piece] ?? topicFromSystems(ps[0].mediaIds.map((m) => system.get(m) ?? null)),
+        fixed: ps.some((p) => SENT.has(p.status)),
+      });
+      postsOf.set(id, ps);
+    }
+    const ours = new Set(posts.map((p) => p.metricoolPostId).filter(Boolean));
+    let others: (PlanEntry & { text: string; draft: boolean })[] = [];
+    let warning: string | null = null;
+    if (this.d.metricool) {
+      try {
+        const rows = await this.d.metricool.listScheduled(new Date(from), new Date(to));
+        others = rows.filter((r) => !ours.has(r.id)).map((r) => ({
+          id: `mc:${r.id}`, piece: `mc:${r.id}`, lang: langFromText(r.text), media: [], at: Date.parse(r.at), fixed: true,
+          topic: topicFromText(r.text), text: r.text, draft: r.draft,
+          platforms: r.networks.map((n) => platformOf(r, n)).filter((x): x is Platform => !!x),
+        }));
+      } catch (err) {
+        warning = `Couldn't read Metricool's calendar (${(err as Error).message.slice(0, 120)}). Posts made outside the Studio aren't shown.`;
+      }
+    }
+    return { entries, others, postsOf, posts, warning };
+  }
+
+  private caps() {
+    return Object.fromEntries(Object.entries(PLATFORM_RULES).map(([k, r]) => [k, r.maxPerDay])) as Record<Platform, number>;
+  }
+  private window() {
+    const now = this.now();
+    return { from: now - 24 * 3600e3, to: now + (PLAN_DAYS + 2) * 24 * 3600e3 };
+  }
+
+  /** Places one batch of posts (made together in the guided flow). Returns where each language went. */
+  add(postIds: string[], actor: string) {
+    return this.serial(async () => {
+      const { from, to } = this.window();
+      const all = await this.load(from, to);
+      const mine = (await Promise.all(postIds.map((id) => this.d.repo.getPost(id)))).filter((p): p is Post => !!p);
+      const ready = mine.filter((p) => p.status === "ready_for_review" || (p.status === "approved" && !SENT.has(p.status)));
+      if (!ready.length) throw new RuleError("None of these posts is ready to plan.");
+      return this.placeAndSave(ready, all, actor);
+    });
+  }
+
+  private async placeAndSave(ready: Post[], all: Awaited<ReturnType<Planner["load"]>>, actor: string) {
+    const topics = await this.topics();
+    const media = new Map((await this.d.repo.listMedia()).map((m) => [m.id, m.roofSystem]));
+    const byLang = new Map<string, Post[]>();
+    for (const p of ready) {
+      const k = `${pieceOf(p)}:${p.language}`;
+      if (!byLang.has(k)) byLang.set(k, []);
+      byLang.get(k)!.push(p);
+    }
+    const piece: PlanEntry[] = [...byLang].map(([id, ps]) => ({
+      id, piece: id.split(":")[0], lang: ps[0].language, media: ps[0].mediaIds, platforms: ps.map((p) => p.platform), at: null, fixed: false,
+      topic: topics[id.split(":")[0]] ?? topicFromSystems(ps[0].mediaIds.map((m) => media.get(m) ?? null)),
+    }));
+    const others = [...all.entries.filter((e) => !byLang.has(e.id)), ...all.others];
+    const placed = placePiece(piece, others, { now: this.now(), caps: this.caps() });
+    if (!placed) throw new RuleError(`There's no room in the next ${PLAN_DAYS} days that keeps the posting rules. Send some days to Metricool first, or remove something from the plan.`);
+    // Moved posts first (they're already approved), then the new ones.
+    for (const [entryId, at] of placed) {
+      if (byLang.has(entryId)) continue;
+      for (const p of all.postsOf.get(entryId) ?? []) if (p.status === "approved") await this.d.studio.reschedule(p.id, "planner", new Date(at).toISOString());
+    }
+    for (const [entryId, ps] of byLang) {
+      const at = new Date(placed.get(entryId)!).toISOString();
+      for (const p of ps) {
+        if (p.status === "approved") await this.d.studio.reschedule(p.id, actor, at);
+        else await this.d.pipeline.approve(p.id, actor, at);
+      }
+    }
+    return [...byLang.keys()].map((id) => ({ lang: id.split(":")[1], at: new Date(placed.get(id)!).toISOString() }));
+  }
+
+  /** Planned pieces whose time is too close or past: placed again. */
+  private async replaceMissed(actor: string) {
+    const { from, to } = this.window();
+    const all = await this.load(from, to);
+    const soon = this.now() + LEAD_MINUTES * 60e3;
+    const late = new Set(all.entries.filter((e) => !e.fixed && e.at! < soon).map((e) => e.piece));
+    const moved: string[] = [];
+    for (const piece of late) {
+      const ps = all.posts.filter((p) => p.status === "approved" && pieceOf(p) === piece);
+      try {
+        await this.placeAndSave(ps, await this.load(from, to), actor);
+        moved.push(piece);
+      } catch {
+        for (const p of ps) await this.d.studio.unapprove(p.id, actor).catch(() => {});
+      }
+    }
+    return moved.length;
+  }
+
+  /** The calendar: `days` days from `start` (YYYY-MM-DD, Central), every slot and every post. */
+  view(start: string | null, days = 7) {
+    return this.serial(async () => {
+      const moved = await this.replaceMissed("planner");
+      const first = start ?? dayOf(this.now());
+      const from = slotTimes(first)[0] - 12 * 3600e3;
+      const to = slotTimes(addDays(first, days))[0];
+      const { entries, others, postsOf, warning } = await this.load(Math.min(from, this.now() - 24 * 3600e3), Math.max(to, this.window().to));
+      const item = (e: PlanEntry & { text?: string; draft?: boolean }): CalendarItem => {
+        const ps = postsOf.get(e.id) ?? [];
+        const state = e.piece.startsWith("mc:") ? "other" : ps.every((p) => p.status === "published") ? "posted" : e.fixed ? "sent" : "planned";
+        return {
+          entry: e.id, piece: e.piece, lang: e.lang, topic: e.topic, topicLabel: e.topic ? TOPIC_LABEL[e.topic] : "No topic", at: new Date(e.at!).toISOString(),
+          state, posts: ps.map((p) => ({ id: p.id, platform: p.platform, status: p.status, body: p.body })), mediaId: e.media[0] ?? null,
+          text: (e.text ?? ps[0]?.body ?? "").slice(0, 160), draft: e.draft,
+        };
+      };
+      const everything = [...entries, ...others];
+      const out = [];
+      for (let i = 0; i < days; i++) {
+        const day = addDays(first, i);
+        const lineup = everything.filter((e) => dayOf(e.at!) === day).sort((a, b) => a.at! - b.at!);
+        const slots = slotTimes(day, DEFAULT_SLOTS).map((t) => new Date(t).toISOString());
+        out.push({
+          day, slots, items: lineup.map(item), problems: [...new Set(dayProblems(lineup))],
+          toSend: lineup.filter((e) => !e.fixed && !e.piece.startsWith("mc:")).reduce((n, e) => n + (postsOf.get(e.id)?.length ?? 0), 0),
+        });
+      }
+      return { days: out, topics: TOPICS.map((t) => ({ id: t, label: TOPIC_LABEL[t] })), warning, moved };
+    });
+  }
+
+  /** Takes a piece out of the plan: its posts go back to "waiting for your OK". */
+  remove(piece: string, actor: string) {
+    return this.serial(async () => {
+      const ps = (await this.d.repo.listPosts("approved")).filter((p) => pieceOf(p) === piece);
+      if (!ps.length) throw new RuleError("That piece isn't in the plan (it may have been sent already).");
+      for (const p of ps) await this.d.studio.unapprove(p.id, actor);
+      return { removed: ps.length };
+    });
+  }
+
+  /** A person corrects the topic; the piece is placed again so the rules still hold. */
+  setTopic(piece: string, topic: Topic, actor: string) {
+    return this.serial(async () => {
+      const topics = await this.topics();
+      topics[piece] = topic;
+      await this.d.repo.setSetting(PLAN_TOPICS_KEY, topics, actor);
+      const ps = (await this.d.repo.listPosts("approved")).filter((p) => pieceOf(p) === piece);
+      if (!ps.length) return [];
+      const { from, to } = this.window();
+      return this.placeAndSave(ps, await this.load(from, to), actor);
+    });
+  }
+
+  /** Sends planned posts to Metricool: one day (YYYY-MM-DD) or everything planned. */
+  send(day: string | null, actor: string) {
+    return this.serial(async () => {
+      void actor;
+      const soon = this.now() + 10 * 60e3;
+      const planned = (await this.d.repo.listPosts("approved")).filter((p) => p.scheduledFor && (!day || dayOf(Date.parse(p.scheduledFor)) === day));
+      let sent = 0;
+      const errors: string[] = [];
+      for (const p of planned.sort((a, b) => a.scheduledFor!.localeCompare(b.scheduledFor!))) {
+        if (Date.parse(p.scheduledFor!) < soon) {
+          errors.push(`${PLATFORM_RULES[p.platform].label} (${p.language.toUpperCase()}): its time is too close. Open the plan again and it moves to the next open slot.`);
+          continue;
+        }
+        try {
+          const r = await this.d.pipeline.send(p.id);
+          if (r.status === "scheduled") sent++;
+          else errors.push(`${PLATFORM_RULES[p.platform].label} (${p.language.toUpperCase()}): ${r.error ?? r.status}`);
+        } catch (err) {
+          errors.push(`${PLATFORM_RULES[p.platform].label} (${p.language.toUpperCase()}): ${(err as Error).message}`);
+        }
+      }
+      return { sent, errors };
+    });
+  }
+}

@@ -10,6 +10,7 @@ import { DriveClient } from "./integrations/drive.ts";
 import { MetricoolClient } from "./integrations/metricool.ts";
 import { RendererClient } from "./integrations/renderer.ts";
 import { Pipeline } from "./pipeline.ts";
+import { Planner } from "./plan.ts";
 import { parseUsers } from "./web/auth.ts";
 import { buildApp } from "./web/app.ts";
 
@@ -101,6 +102,7 @@ export async function start() {
         settings: { get: (k) => repo.getSetting(k), set: (k, v) => repo.setSetting(k, v, "system") },
       })
     : undefined;
+  const metricool = new MetricoolClient({ token: need("METRICOOL_TOKEN"), userId: need("METRICOOL_USER_ID"), blogId: need("METRICOOL_BLOG_ID") });
   const pipeline = new Pipeline({
     reels,
     analyzePerDay: Number(process.env.ANALYZE_PER_DAY ?? 30),
@@ -111,13 +113,14 @@ export async function start() {
     renderer,
     judge: new ClaudeMediaJudge(claude),
     writer: new ClaudeDraftWriter(claude),
-    metricool: new MetricoolClient({ token: need("METRICOOL_TOKEN"), userId: need("METRICOOL_USER_ID"), blogId: need("METRICOOL_BLOG_ID") }),
+    metricool,
     log: (m) => console.log(`[pipeline] ${m}`),
   });
+  const planner = new Planner({ repo, studio, pipeline, metricool });
   const users = parseUsers(need("APP_USERS"));
   if (users.size === 0) throw new Error("APP_USERS has no users");
   const app = buildApp({
-    studio, repo, pipeline, users,
+    studio, repo, pipeline, users, planner,
     preview: (ref) => renderer.previewRequest(ref),
     sessionSecret: need("SESSION_SECRET"),
     secureCookies: process.env.INSECURE_COOKIES !== "1",

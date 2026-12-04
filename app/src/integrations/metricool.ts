@@ -6,6 +6,7 @@ import type { Post } from "../domain/types.ts";
 import type { Repository } from "../db/repository.ts";
 import { checkPost, videoTitle, youtubeTitle, type Platform } from "../domain/rules.ts";
 import { checkPlatformMedia, PLATFORM_RULES } from "../domain/platformRules.ts";
+import { zonedTime } from "../domain/planner.ts";
 
 export const TIMEZONE = "America/Chicago";
 
@@ -87,6 +88,21 @@ export function toLocalDateTime(iso: string, timeZone = TIMEZONE): string {
   return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}`;
 }
 
+/** Metricool's wall-clock time in a timezone, back to an ISO moment. */
+export function localToIso(local: string | undefined, timeZone = TIMEZONE): string {
+  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(local ?? "");
+  return m ? new Date(zonedTime(m[1], m[2], timeZone)).toISOString() : "";
+}
+
+export interface MetricoolScheduled {
+  id: string;
+  at: string;
+  text: string;
+  networks: string[];
+  facebookType: string | null;
+  draft: boolean;
+}
+
 export function buildPayload(post: Post, now: Date): Record<string, unknown> {
   if (!post.mediaUrl) throw new Error("Post has no media URL.");
   assertSendable(post);
@@ -163,6 +179,21 @@ export class MetricoolClient {
     } catch (err) {
       return { ok: false, detail: (err as Error).message.slice(0, 200) };
     }
+  }
+
+  /** Everything on Metricool's calendar between two moments (drafts included), read-only. */
+  async listScheduled(from: Date, to: Date): Promise<MetricoolScheduled[]> {
+    const q = new URLSearchParams({ start: toLocalDateTime(from.toISOString()), end: toLocalDateTime(to.toISOString()), timezone: TIMEZONE });
+    const data = await this.call("GET", `/v2/scheduler/posts?${q}`);
+    const rows: any[] = Array.isArray(data) ? data : (data?.data ?? []);
+    return rows.map((r) => ({
+      id: String(r.id),
+      at: localToIso(r.publicationDate?.dateTime, r.publicationDate?.timezone ?? TIMEZONE),
+      text: String(r.text ?? ""),
+      networks: (r.providers ?? []).map((p: any) => String(p.network)),
+      facebookType: r.facebookData?.type ?? null,
+      draft: Boolean(r.draft),
+    })).filter((r) => r.at);
   }
 
   async getStatus(id: string): Promise<string | null> {

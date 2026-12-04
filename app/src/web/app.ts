@@ -8,6 +8,8 @@ import { TransitionError, MEDIA_STATUSES, POST_STATUSES, POST_STATUS_LABEL } fro
 import { LANGUAGES, PLATFORMS, PLATFORM_INFO, type Platform } from "../domain/rules.ts";
 import { ANALYZE_CHOICES, ANALYZE_PER_DAY_KEY, MAX_UPLOAD_BYTES, type Pipeline } from "../pipeline.ts";
 import { DEFAULT_REEL_RULES, REEL_RULES_KEY, ReelRulesSchema } from "../domain/reelRules.ts";
+import type { Planner } from "../plan.ts";
+import { TOPICS } from "../domain/planner.ts";
 import { checkPassword, makeSession, readSession, sessionCookie } from "./auth.ts";
 
 const INSTALL_KEY_SHA256 = "6f2f0173db5a6a6d1f6d173fe87c980b46c3ee30e9d4ffe86b357cb13cb8eb68";
@@ -17,6 +19,8 @@ export interface AppDeps {
   studio: Studio;
   repo: Repository;
   pipeline: Pick<Pipeline, "createPosts" | "startPosts" | "prepareMedia" | "reelRules" | "mediaState" | "thumb" | "approveAndSend" | "send" | "tick" | "reanalyze" | "pickable" | "addUpload" | "library" | "continuePosts">;
+  /** The posting plan (calendar of slots). Optional so older tests keep working. */
+  planner?: Pick<Planner, "add" | "view" | "remove" | "setTopic" | "send">;
   preview: (mediaRef: string) => { url: string; headers: Record<string, string> };
   users: Map<string, string>;
   sessionSecret: string;
@@ -245,6 +249,32 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const post = await deps.studio.setMediaError(id, null);
     if (post.mediaRef) throw new RuleError("This post already has its video.");
     return deps.pipeline.prepareMedia(post);
+  });
+  // Posting plan: Claude places approved batches into the day's slots; a person sends them.
+  const plan = () => {
+    if (!deps.planner) throw new RuleError("The posting plan isn't set up.");
+    return deps.planner;
+  };
+  const Day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+  app.get("/api/plan", async (req) => {
+    const { start, days } = z.object({ start: Day.optional(), days: z.coerce.number().int().min(1).max(21).default(7) }).parse(req.query);
+    return plan().view(start ?? null, days);
+  });
+  app.post("/api/plan/add", async (req) => {
+    const { postIds } = z.object({ postIds: z.array(z.string()).min(1).max(40) }).parse(req.body);
+    return { placed: await plan().add(postIds, userOf(req)!) };
+  });
+  app.post("/api/plan/remove", async (req) => {
+    const { piece } = z.object({ piece: z.string().max(40) }).parse(req.body);
+    return plan().remove(piece, userOf(req)!);
+  });
+  app.post("/api/plan/topic", async (req) => {
+    const { piece, topic } = z.object({ piece: z.string().max(40), topic: z.enum(TOPICS) }).parse(req.body);
+    return { placed: await plan().setTopic(piece, topic, userOf(req)!) };
+  });
+  app.post("/api/plan/send", async (req) => {
+    const { day } = z.object({ day: Day.nullable().default(null) }).parse(req.body ?? {});
+    return plan().send(day, userOf(req)!);
   });
   app.post("/api/tick", async () => (await deps.pipeline.tick(), { ok: true }));
 
