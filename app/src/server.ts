@@ -1,5 +1,6 @@
 // Production wiring. All secrets come from Hostinger environment variables.
 import { ClaudeClient } from "./ai/claude.ts";
+import { vidiqHealth } from "./integrations/vidiq.ts";
 import { ClaudeDraftWriter } from "./ai/drafts.ts";
 import { ClaudeMediaJudge } from "./ai/selection.ts";
 import { createPool, migrate, MysqlRepository } from "./db/mysql.ts";
@@ -114,7 +115,8 @@ export async function start() {
         .then((x) => x.json() as Promise<{ version?: number }>)
         .then((j) => (j.version === 2 ? { ok: true, detail: "renderer v2" } : { ok: false, detail: "old renderer answering; v2 not installed yet" }))
         .catch((err) => ({ ok: false, detail: String(err.message) }));
-      return { ...out, renderer: r };
+      const vidiq = await vidiqHealth(process.env.VIDIQ_API_KEY);
+      return { ...out, renderer: r, vidiq };
     },
   });
   const port = Number(process.env.PORT ?? 3000);
