@@ -72,6 +72,14 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   // One-time VPS install for renderer v2 (Dec 2026). The script carries RENDERER_SECRET from this
   // app's own settings, so it is only served for the right key and only until the cutoff date.
+  app.get("/setup/route-renderer.sh", async (req, reply) => {
+    const key = String((req.query as { key?: string }).key ?? "");
+    if (createHash("sha256").update(key).digest("hex") !== INSTALL_KEY_SHA256 || Date.now() > INSTALL_UNTIL)
+      return reply.code(404).send({ error: "not found" });
+    const script = await readFile(new URL("../../setup/route-renderer.sh", import.meta.url), "utf8");
+    reply.header("Cache-Control", "no-store").type("text/x-shellscript").send(script);
+  });
+
   app.get("/setup/install-renderer.sh", async (req, reply) => {
     const key = String((req.query as { key?: string }).key ?? "");
     const hash = createHash("sha256").update(key).digest("hex");
