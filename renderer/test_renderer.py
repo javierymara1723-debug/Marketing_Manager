@@ -1,0 +1,137 @@
+"""Run: python3 -m unittest test_renderer  (needs ffmpeg; renders real files)."""
+import hashlib
+import json
+import secrets
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+import renderer as R
+
+SECRET = "s" * 40
+
+
+class Client:
+    def __init__(self, base):
+        self.base = base
+
+    def req(self, method, path, body=b"", sign_body=None, headers=None, raw=False):
+        ts, nonce = str(int(time.time())), secrets.token_hex(8)
+        sig = R.sign(SECRET.encode(), method, path, ts, nonce, body if sign_body is None else sign_body)
+        h = {"X-Marva-Time": ts, "X-Marva-Nonce": nonce, "X-Marva-Signature": sig, **(headers or {})}
+        rq = urllib.request.Request(self.base + path, data=body if method != "GET" else None, method=method, headers=h)
+        try:
+            with urllib.request.urlopen(rq) as res:
+                data = res.read()
+                return res.status, (data if raw else json.loads(data))
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def upload(self, path: Path):
+        data = path.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        return self.req("PUT", "/sources", data, sign_body=digest.encode(), headers={"X-Marva-Body-Sha256": digest})
+
+
+def make_media(tmp: Path):
+    v1, v2, img = tmp / "a.mp4", tmp / "b.mp4", tmp / "c.jpg"
+    run = lambda *a: subprocess.run(["ffmpeg", "-loglevel", "error", "-y", *a], check=True)  # noqa: E731
+    run("-f", "lavfi", "-i", "testsrc=size=1280x720:rate=30", "-f", "lavfi", "-i", "sine=frequency=440",
+        "-t", "4", "-c:v", "libx264", "-c:a", "aac", "-shortest", str(v1))
+    run("-f", "lavfi", "-i", "testsrc2=size=720x1280:rate=24", "-t", "3", "-c:v", "libx264", str(v2))  # no audio
+    run("-f", "lavfi", "-i", "smptebars=size=800x600", "-frames:v", "1", str(img))
+    return v1, v2, img
+
+
+class RendererTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp())
+        cfg = R.Config({"RENDERER_SECRET": SECRET, "DATA_DIR": str(cls.tmp / "data"), "PORT": "0",
+                        "PUBLIC_BASE": "https://video.example"})
+        cls.r = R.Renderer(cfg)
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), R.make_handler(cls.r, R.NonceCache()))
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.c = Client(f"http://127.0.0.1:{cls.server.server_address[1]}")
+        cls.media = make_media(cls.tmp)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+
+    def test_signature_rules(self):
+        n = R.NonceCache()
+        h = lambda ts, nonce, sig: {"X-Marva-Time": ts, "X-Marva-Nonce": nonce, "X-Marva-Signature": sig}  # noqa: E731
+        now = 1_800_000_000
+        good = R.sign(b"k", "POST", "/jobs", str(now), "n1", b"{}")
+        self.assertIsNone(R.verify(b"k", n, "POST", "/jobs", h(str(now), "n1", good), b"{}", now))
+        self.assertEqual(R.verify(b"k", n, "POST", "/jobs", h(str(now), "n1", good), b"{}", now), "replayed request")
+        self.assertEqual(R.verify(b"k", n, "POST", "/jobs", h(str(now), "n2", good), b"{x}", now), "bad signature")
+        self.assertEqual(R.verify(b"k", n, "POST", "/jobs", h(str(now - 999), "n3", good), b"{}", now), "stale request")
+        status, _ = self.c.req("GET", "/jobs/abcdefghijklmnopqrst", headers={"X-Marva-Signature": "nope"})
+        self.assertEqual(status, 401)
+
+    def test_plan_validation(self):
+        ok = lambda s: True  # noqa: E731
+        sid = "a" * 24
+        with self.assertRaises(R.PlanError):
+            R.validate_plan({"clips": []}, ok)
+        with self.assertRaises(R.PlanError):
+            R.validate_plan({"clips": [{"sourceId": sid, "start": 0, "end": 91}]}, ok)
+        with self.assertRaises(R.PlanError):
+            R.validate_plan({"clips": [{"sourceId": "../etc/passwd", "end": 2}]}, ok)
+        with self.assertRaises(R.PlanError):
+            R.validate_plan({"clips": [{"sourceId": sid, "end": 2}], "captions": [{"text": "x", "start": 1, "end": 5}]}, ok)
+
+    def test_full_reel_photo_and_two_videos(self):
+        v1, v2, img = self.media
+        ids = []
+        for f in (v1, v2, img):
+            status, data = self.c.upload(f)
+            self.assertEqual(status, 201, data)
+            ids.append(data["sourceId"])
+        self.assertTrue(self.r.source_info(ids[2])["isImage"])
+        status, frames = self.c.req("POST", "/frames", json.dumps({"sourceId": ids[0], "count": 3}).encode())
+        self.assertEqual((status, len(frames["frames"])), (200, 3))
+        plan = {
+            "clips": [
+                {"sourceId": ids[0], "start": 0.5, "end": 2.5},
+                {"sourceId": ids[1], "start": 0, "end": 2},
+                {"sourceId": ids[2], "start": 0, "end": 1.5},
+            ],
+            "captions": [{"text": "Ridge vents let your attic breathe: it's how hot air gets out", "start": 0, "end": 3}],
+        }
+        status, data = self.c.req("POST", "/jobs", json.dumps(plan).encode())
+        self.assertEqual(status, 202, data)
+        jid = data["jobId"]
+        status, job = self.c.req("POST", f"/jobs/{jid}/publish", b"")
+        self.assertEqual(status, 422)  # not rendered yet
+        while self.r.run_one():
+            pass
+        status, job = self.c.req("GET", f"/jobs/{jid}")
+        self.assertEqual(job["status"], "done", job)
+        self.assertIsNone(job["publicUrl"])
+        info = R.probe(self.r.render_path(jid))
+        self.assertEqual((info["width"], info["height"], info["hasAudio"]), (1080, 1920, True))
+        self.assertAlmostEqual(info["duration"], 5.5, delta=0.2)
+        status, pub = self.c.req("POST", f"/jobs/{jid}/publish", b"")
+        self.assertEqual(status, 200)
+        self.assertRegex(pub["publicUrl"], r"^https://video\.example/out/[0-9a-f]{32}\.mp4$")
+        token_path = "/out/" + pub["publicUrl"].rsplit("/", 1)[1]
+        with urllib.request.urlopen(self.c.base + token_path) as res:
+            self.assertEqual(res.headers["Content-Type"], "video/mp4")
+
+    def test_bad_upload_is_refused(self):
+        bad = self.tmp / "bad.mp4"
+        bad.write_bytes(b"not a video")
+        status, data = self.c.upload(bad)
+        self.assertEqual(status, 422, data)
+
+
+if __name__ == "__main__":
+    unittest.main()

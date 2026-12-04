@@ -1,0 +1,99 @@
+// Client for renderer v2 on the VPS. Same HMAC scheme as renderer/renderer.py.
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import type { ImageInput } from "../ai/claude.ts";
+
+export interface RendererConfig {
+  baseUrl: string;
+  secret: string;
+}
+
+export interface ClipPlan {
+  clips: { sourceId: string; start: number; end: number }[];
+  captions: { text: string; start: number; end: number }[];
+}
+
+export type RenderJob = {
+  jobId: string;
+  status: "queued" | "rendering" | "done" | "failed";
+  error: string | null;
+  duration: number;
+  publicUrl: string | null;
+};
+
+export type SourceInfo = { sourceId: string; width: number; height: number; duration: number; hasAudio: boolean; isImage: boolean };
+
+export const sha256hex = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
+
+export function signHeaders(secret: string, method: string, path: string, signedBody: Buffer | string, now = Date.now()) {
+  const ts = String(Math.floor(now / 1000));
+  const nonce = randomBytes(12).toString("hex");
+  const msg = [method.toUpperCase(), path, ts, nonce, sha256hex(signedBody)].join("\n");
+  return {
+    "X-Marva-Time": ts,
+    "X-Marva-Nonce": nonce,
+    "X-Marva-Signature": createHmac("sha256", secret).update(msg).digest("hex"),
+  };
+}
+
+export class RendererError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RendererError";
+  }
+}
+
+export class RendererClient {
+  private cfg: RendererConfig;
+  private fetch: typeof fetch;
+  constructor(cfg: RendererConfig, fetchImpl: typeof fetch = fetch) {
+    this.cfg = cfg;
+    this.fetch = fetchImpl;
+  }
+
+  private async call<T>(method: string, path: string, body?: unknown, timeoutMs = 60_000): Promise<T> {
+    const raw = body === undefined ? "" : JSON.stringify(body);
+    const res = await this.fetch(this.cfg.baseUrl + path, {
+      method,
+      headers: { "Content-Type": "application/json", ...signHeaders(this.cfg.secret, method, path, raw) },
+      body: method === "GET" ? undefined : raw,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const data = (await res.json().catch(() => ({}))) as any;
+    if (!res.ok) throw new RendererError(data?.error ?? `Renderer ${res.status}`);
+    return data as T;
+  }
+
+  async upload(bytes: Buffer): Promise<SourceInfo> {
+    const digest = sha256hex(bytes);
+    const res = await this.fetch(this.cfg.baseUrl + "/sources", {
+      method: "PUT",
+      headers: { "X-Marva-Body-Sha256": digest, ...signHeaders(this.cfg.secret, "PUT", "/sources", digest) },
+      body: new Uint8Array(bytes),
+      signal: AbortSignal.timeout(10 * 60_000),
+    });
+    const data = (await res.json().catch(() => ({}))) as any;
+    if (!res.ok) throw new RendererError(data?.error ?? `Renderer ${res.status}`);
+    return data as SourceInfo;
+  }
+
+  async frames(sourceId: string, count = 8): Promise<ImageInput[]> {
+    const data = await this.call<{ frames: string[] }>("POST", "/frames", { sourceId, count }, 120_000);
+    return data.frames.map((base64) => ({ mediaType: "image/jpeg", base64 }));
+  }
+
+  submit(plan: ClipPlan) {
+    return this.call<{ jobId: string }>("POST", "/jobs", plan).then((d) => d.jobId);
+  }
+  job(jobId: string) {
+    return this.call<RenderJob>("GET", `/jobs/${encodeURIComponent(jobId)}`);
+  }
+  /** Only after a person approved the post. */
+  publish(jobId: string) {
+    return this.call<{ publicUrl: string }>("POST", `/jobs/${encodeURIComponent(jobId)}/publish`, {}).then((d) => d.publicUrl);
+  }
+  /** Signed request for streaming the private preview through the app. */
+  previewRequest(jobId: string) {
+    const path = `/jobs/${encodeURIComponent(jobId)}/preview`;
+    return { url: this.cfg.baseUrl + path, headers: signHeaders(this.cfg.secret, "GET", path, "") };
+  }
+}

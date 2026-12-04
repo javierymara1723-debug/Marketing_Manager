@@ -1,0 +1,148 @@
+// Metricool is the only publisher. Posts always arrive as drafts unless a
+// person approved a time; Metricool then publishes at that time.
+// API: https://app.metricool.com/api (Advanced or Custom plan), header X-Mc-Auth.
+import type { Studio } from "../domain/studio.ts";
+import type { Post } from "../domain/types.ts";
+import type { Repository } from "../db/repository.ts";
+import type { Platform } from "../domain/rules.ts";
+
+export const TIMEZONE = "America/Chicago";
+
+export interface MetricoolConfig {
+  token: string;
+  userId: string;
+  blogId: string;
+  baseUrl?: string;
+}
+
+const NETWORK: Record<Platform, { network: string; extra: (p: Post) => Record<string, unknown> }> = {
+  facebook_post: { network: "facebook", extra: () => ({ facebookData: { type: "POST" } }) },
+  facebook_reel: { network: "facebook", extra: () => ({ facebookData: { type: "REEL" } }) },
+  facebook_story: { network: "facebook", extra: () => ({ facebookData: { type: "STORY" } }) },
+  instagram_reel: { network: "instagram", extra: () => ({ instagramData: { type: "REEL", showReelOnFeed: true } }) },
+  tiktok_video: { network: "tiktok", extra: () => ({ tiktokData: { privacyOption: "PUBLIC_TO_EVERYONE" } }) },
+  youtube_short: {
+    network: "youtube",
+    extra: (p) => ({ youtubeData: { type: "short", privacy: "public", title: youtubeTitle(p.body) } }),
+  },
+  gbp_post: { network: "gmb", extra: () => ({ gmbData: { type: "STANDARD" } }) },
+};
+
+/** YouTube titles max out at 100 characters; use the first sentence. */
+export function youtubeTitle(body: string): string {
+  const first = body.split(/(?<=[.!?])\s/)[0]!.trim();
+  return first.length <= 100 ? first : first.slice(0, 97).trimEnd() + "...";
+}
+
+/** Metricool wants local wall-clock time plus a timezone name. */
+export function toLocalDateTime(iso: string, timeZone = TIMEZONE): string {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-US", {
+      timeZone, year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+    }).formatToParts(new Date(iso)).map((x) => [x.type, x.value]),
+  );
+  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}`;
+}
+
+export function buildPayload(post: Post, now: Date): Record<string, unknown> {
+  if (!post.mediaUrl) throw new Error("Post has no media URL.");
+  const target = NETWORK[post.platform];
+  const when = post.scheduledFor ?? new Date(now.getTime() + 24 * 3600e3).toISOString();
+  return {
+    publicationDate: { dateTime: toLocalDateTime(when), timezone: TIMEZONE },
+    text: post.text,
+    providers: [{ network: target.network }],
+    media: [post.mediaUrl],
+    saveExternalMediaFiles: true,
+    // No approved time means "draft in Metricool": nothing goes live by itself.
+    draft: post.scheduledFor === null,
+    autoPublish: post.scheduledFor !== null,
+    ...target.extra(post),
+  };
+}
+
+export class MetricoolError extends Error {
+  /** True when we can't tell whether Metricool created the post (timeout, 5xx). */
+  readonly ambiguous: boolean;
+  constructor(message: string, ambiguous: boolean) {
+    super(message);
+    this.name = "MetricoolError";
+    this.ambiguous = ambiguous;
+  }
+}
+
+export class MetricoolClient {
+  private cfg: MetricoolConfig;
+  private fetch: typeof fetch;
+  constructor(cfg: MetricoolConfig, fetchImpl: typeof fetch = fetch) {
+    this.cfg = cfg;
+    this.fetch = fetchImpl;
+  }
+
+  private url(path: string) {
+    const u = new URL(`${this.cfg.baseUrl ?? "https://app.metricool.com/api"}${path}`);
+    u.searchParams.set("userId", this.cfg.userId);
+    u.searchParams.set("blogId", this.cfg.blogId);
+    return u;
+  }
+
+  private async call(method: string, path: string, body?: unknown): Promise<any> {
+    let res: Response;
+    try {
+      res = await this.fetch(this.url(path), {
+        method,
+        headers: { "X-Mc-Auth": this.cfg.token, "Content-Type": "application/json", Accept: "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(30_000),
+      });
+    } catch (err) {
+      throw new MetricoolError(`Could not reach Metricool: ${(err as Error).message}`, true);
+    }
+    const text = await res.text();
+    if (!res.ok) throw new MetricoolError(`Metricool ${res.status}: ${text.slice(0, 300)}`, res.status >= 500);
+    return text ? JSON.parse(text) : null;
+  }
+
+  async createPost(payload: Record<string, unknown>): Promise<string> {
+    const data = await this.call("POST", "/v2/scheduler/posts", payload);
+    const id = data?.data?.id ?? data?.id;
+    if (id === undefined || id === null) throw new MetricoolError("Metricool did not return a post id.", true);
+    return String(id);
+  }
+
+  async getStatus(id: string): Promise<string | null> {
+    const data = await this.call("GET", `/v2/scheduler/posts/${encodeURIComponent(id)}`);
+    const providers = data?.data?.providers ?? data?.providers ?? [];
+    return providers[0]?.status ?? null;
+  }
+}
+
+/** Sends one approved post. Only one sender can claim it (see Studio.markSending). */
+export async function sendApproved(
+  deps: { studio: Studio; repo: Repository; metricool: Pick<MetricoolClient, "createPost">; now?: () => Date },
+  postId: string,
+): Promise<Post> {
+  const claimed = await deps.studio.markSending(postId);
+  try {
+    const id = await deps.metricool.createPost(buildPayload(claimed, (deps.now ?? (() => new Date()))()));
+    return await deps.studio.markScheduled(postId, id);
+  } catch (err) {
+    const e = err as Error;
+    const note =
+      e instanceof MetricoolError && e.ambiguous
+        ? `${e.message} Check Metricool's calendar before retrying, it may already be there.`
+        : e.message;
+    return deps.studio.markSendFailed(postId, note);
+  }
+}
+
+/** Polls Metricool for scheduled posts and records published or failed ones. */
+export async function syncStatuses(deps: { studio: Studio; repo: Repository; metricool: Pick<MetricoolClient, "getStatus"> }) {
+  for (const post of await deps.repo.listPosts("scheduled")) {
+    if (!post.metricoolPostId) continue;
+    const status = await deps.metricool.getStatus(post.metricoolPostId).catch(() => null);
+    if (status === "PUBLISHED") await deps.studio.markPublished(post.id);
+    else if (status === "ERROR") await deps.studio.markSendFailed(post.id, "Metricool reported a publishing error.");
+  }
+}

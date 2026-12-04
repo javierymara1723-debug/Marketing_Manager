@@ -1,0 +1,77 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { MemoryRepository } from "../src/db/repository.ts";
+import { Studio } from "../src/domain/studio.ts";
+import { buildPayload, MetricoolClient, MetricoolError, sendApproved, syncStatuses, toLocalDateTime, youtubeTitle } from "../src/integrations/metricool.ts";
+
+const now = new Date("2026-12-04T12:00:00Z");
+
+async function approvedPost(scheduledFor: string | null = null) {
+  const repo = new MemoryRepository();
+  const studio = new Studio(repo, () => now);
+  const m = await studio.registerMedia({ driveFileId: "d", name: "v.mp4", mimeType: "video/mp4" });
+  await studio.startAnalysis(m.id);
+  await studio.finishAnalysis(m.id, { keep: true, score: 90, description: "Metal roof install", roofSystem: "metal", reason: null });
+  const post = await studio.createPost({ mediaIds: [m.id], platform: "youtube_short", language: "en" });
+  await studio.applyDraft(post.id, { body: "Metal roofs reflect Valley heat. Ask which panel gauge your roofer uses.", topicTag: "MetalRoof" });
+  await studio.setMediaUrl(post.id, "https://video.marvaroofing.com/out/abc.mp4");
+  await studio.approve(post.id, "george", scheduledFor);
+  return { repo, studio, post: (await repo.getPost(post.id))! };
+}
+
+test("local time conversion uses Central time", () => {
+  assert.equal(toLocalDateTime("2026-12-05T15:00:00Z"), "2026-12-05T09:00:00");
+  assert.equal(toLocalDateTime("2026-07-05T15:00:00Z"), "2026-07-05T10:00:00");
+});
+
+test("payload: no approved time means a Metricool draft", async () => {
+  const { post } = await approvedPost();
+  const p = buildPayload(post, now) as any;
+  assert.equal(p.draft, true);
+  assert.equal(p.autoPublish, false);
+  assert.deepEqual(p.providers, [{ network: "youtube" }]);
+  assert.equal(p.youtubeData.title, "Metal roofs reflect Valley heat.");
+  assert.deepEqual(p.media, ["https://video.marvaroofing.com/out/abc.mp4"]);
+});
+
+test("payload: an approved time schedules it", async () => {
+  const { post } = await approvedPost("2026-12-05T15:00:00Z");
+  const p = buildPayload(post, now) as any;
+  assert.equal(p.draft, false);
+  assert.deepEqual(p.publicationDate, { dateTime: "2026-12-05T09:00:00", timezone: "America/Chicago" });
+});
+
+test("youtube titles are capped at 100 characters", () => {
+  assert.ok(youtubeTitle("x".repeat(150)).length <= 100);
+});
+
+test("client sends auth header and ids, and reads the new post id", async () => {
+  const seen: { url: string; init: RequestInit }[] = [];
+  const fake = (async (url: URL, init: RequestInit) => {
+    seen.push({ url: String(url), init });
+    return new Response(JSON.stringify({ data: { id: 777 } }), { status: 200 });
+  }) as unknown as typeof fetch;
+  const c = new MetricoolClient({ token: "tok", userId: "1", blogId: "2" }, fake);
+  assert.equal(await c.createPost({ a: 1 }), "777");
+  assert.equal(seen[0]!.url, "https://app.metricool.com/api/v2/scheduler/posts?userId=1&blogId=2");
+  assert.equal((seen[0]!.init.headers as any)["X-Mc-Auth"], "tok");
+});
+
+test("send: success marks scheduled; a timeout marks failed with a warning to check Metricool", async () => {
+  const a = await approvedPost();
+  const ok = await sendApproved({ ...a, metricool: { createPost: async () => "55" }, now: () => now }, a.post.id);
+  assert.equal(ok.status, "scheduled");
+  assert.equal(ok.metricoolPostId, "55");
+
+  const b = await approvedPost();
+  const bad = await sendApproved({ ...b, metricool: { createPost: async () => { throw new MetricoolError("Could not reach Metricool: timeout", true); } } }, b.post.id);
+  assert.equal(bad.status, "failed");
+  assert.match(bad.error!, /Check Metricool's calendar/);
+});
+
+test("status sync records published posts", async () => {
+  const a = await approvedPost();
+  await sendApproved({ ...a, metricool: { createPost: async () => "55" } }, a.post.id);
+  await syncStatuses({ ...a, metricool: { getStatus: async () => "PUBLISHED" } });
+  assert.equal((await a.repo.getPost(a.post.id))!.status, "published");
+});
