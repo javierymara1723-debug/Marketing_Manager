@@ -20,7 +20,7 @@ export interface AppDeps {
   repo: Repository;
   pipeline: Pick<Pipeline, "createPosts" | "startPosts" | "prepareMedia" | "reelRules" | "mediaState" | "thumb" | "approveAndSend" | "send" | "tick" | "reanalyze" | "pickable" | "addUpload" | "library" | "continuePosts">;
   /** The posting plan (calendar of slots). Optional so older tests keep working. */
-  planner?: Pick<Planner, "add" | "view" | "remove" | "setTopic" | "send">;
+  planner?: Pick<Planner, "add" | "view" | "remove" | "setTopic" | "send" | "move" | "fixDay">;
   preview: (mediaRef: string) => { url: string; headers: Record<string, string> };
   users: Map<string, string>;
   sessionSecret: string;
@@ -265,12 +265,20 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     return { placed: await plan().add(postIds, userOf(req)!) };
   });
   app.post("/api/plan/remove", async (req) => {
-    const { piece } = z.object({ piece: z.string().max(40) }).parse(req.body);
+    const { piece } = z.object({ piece: z.string().max(80) }).parse(req.body);
     return plan().remove(piece, userOf(req)!);
   });
   app.post("/api/plan/topic", async (req) => {
-    const { piece, topic } = z.object({ piece: z.string().max(40), topic: z.enum(TOPICS) }).parse(req.body);
+    const { piece, topic } = z.object({ piece: z.string().max(80), topic: z.enum(TOPICS) }).parse(req.body);
     return { placed: await plan().setTopic(piece, topic, userOf(req)!) };
+  });
+  app.post("/api/plan/move", async (req) => {
+    const { entry } = z.object({ entry: z.string().max(80) }).parse(req.body);
+    return plan().move(entry, userOf(req)!);
+  });
+  app.post("/api/plan/fix-day", async (req) => {
+    const { day } = z.object({ day: Day }).parse(req.body);
+    return plan().fixDay(day, userOf(req)!);
   });
   app.post("/api/plan/send", async (req) => {
     const { day } = z.object({ day: Day.nullable().default(null) }).parse(req.body ?? {});

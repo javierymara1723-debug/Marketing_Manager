@@ -25,13 +25,14 @@ const NEAR_MINUTES = 30;
 /** Two posts in a row less than this apart are "back to back" (slots are 90 minutes apart). */
 export const BACK_TO_BACK_MINUTES = 120;
 
-export const TOPICS = ["shingles", "metal", "flat", "tile", "other"] as const;
+export const TOPICS = ["shingles", "metal", "flat", "tile", "tips", "other"] as const;
 export type Topic = (typeof TOPICS)[number];
 export const TOPIC_LABEL: Record<Topic, string> = {
   shingles: "Shingles",
   metal: "Metal",
   flat: "Flat / commercial",
   tile: "Tile",
+  tips: "Tips & inspections",
   other: "Other",
 };
 
@@ -57,6 +58,8 @@ export interface PlanOptions {
   days?: number;
   /** Safe posts per platform per day (PLATFORM_RULES maxPerDay). */
   caps?: Partial<Record<Platform, number>>;
+  /** First day to look at (YYYY-MM-DD); never earlier than today. */
+  fromDay?: string;
 }
 
 export type Placement = Map<string, number>;
@@ -100,6 +103,8 @@ const TOPIC_WORDS: [Topic, RegExp][] = [
   ["flat", /\bflat\b|plano|commercial|comercial|parapet|coping|\btpo\b|modified|modbit|membrane|membrana/i],
   ["tile", /\btiles?\b|\bteja de barro\b|\bclay\b/i],
   ["shingles", /shingle|asfalt|underlayment|tejas?\b/i],
+  // General advice with no roof system: inspections, costs, storms, insurance questions.
+  ["tips", /inspect|inspecci|maintenan|mantenimiento|\bcosts?\b|costó|costo|precio|reparaci|repair|storm|tormenta|hurricane|hurac|insurance|seguro|leak|gotera|estimate|presupuesto/i],
 ];
 
 /** A guess from the words, for posts made outside the Studio. */
@@ -119,28 +124,57 @@ export function topicFromSystems(systems: (string | null)[]): Topic | null {
 }
 
 export function langFromText(text: string): Language {
-  return /\b(llama al|techo|techero|pregúntale|comenta|el valle)\b|¿|ción\b/i.test(text) ? "es" : "en";
+  const es = (text.match(/\b(el|la|los|las|del|de|que|para|por|una?|techos?|techero|llama|pregúntale|comenta|año|deben|cada|tu|su|más)\b|¿|ción\b/gi) ?? []).length;
+  const en = (text.match(/\b(the|and|of|to|your|for|is|are|roofs?|ask|call|every|with|this)\b/gi) ?? []).length;
+  return es > en ? "es" : "en";
 }
 
 // ---------------------------------------------------------------- rules
 
-/** Problems with one day's lineup, in plain words. Empty = it passes. */
-export function dayProblems(entries: PlanEntry[]): string[] {
+export interface Issue {
+  /** The posts involved, in time order. */
+  ids: string[];
+  message: string;
+}
+
+/** Everything wrong with one day's lineup. */
+export function dayIssues(entries: PlanEntry[]): Issue[] {
   const line = entries.filter((e) => e.at !== null).sort((a, b) => a.at! - b.at!);
-  const out: string[] = [];
+  const out: Issue[] = [];
   for (let i = 1; i < line.length; i++) {
     const a = line[i - 1], b = line[i];
-    if (b.at! - a.at! >= BACK_TO_BACK_MINUTES * 60e3) continue;
-    if (a.piece === b.piece) out.push("The English and Spanish versions of one piece are back to back.");
-    else if (a.topic && a.topic === b.topic) out.push(`Two ${TOPIC_LABEL[a.topic]} posts are back to back.`);
+    const gap = b.at! - a.at!;
+    if (gap < NEAR_MINUTES * 60e3) out.push({ ids: [a.id, b.id], message: "Two posts go out at almost the same time." });
+    else if (gap >= BACK_TO_BACK_MINUTES * 60e3) continue;
+    else if (a.piece === b.piece) out.push({ ids: [a.id, b.id], message: "The English and Spanish versions of one piece are back to back." });
+    else if (a.topic && a.topic === b.topic) out.push({ ids: [a.id, b.id], message: `Two ${TOPIC_LABEL[a.topic]} posts are back to back.` });
   }
   // Spanish in reverse order of English, for pieces with both versions that day.
   const both = [...new Set(line.map((e) => e.piece))].filter((p) => line.some((e) => e.piece === p && e.lang === "en") && line.some((e) => e.piece === p && e.lang === "es"));
-  const order = (lang: Language) => line.filter((e) => e.lang === lang && both.includes(e.piece)).map((e) => e.piece);
+  const order = (lang: Language) => line.filter((e) => e.lang === lang && both.includes(e.piece));
   const en = order("en"), es = order("es");
-  if (en.join() !== [...es].reverse().join()) out.push("Spanish isn't in the reverse order of English.");
+  if (en.map((e) => e.piece).join() !== es.map((e) => e.piece).reverse().join())
+    out.push({ ids: [...en, ...es].map((e) => e.id), message: "Spanish isn't in the reverse order of English." });
   return out;
 }
+
+/** Problems with one day's lineup, in plain words. Empty = it passes. */
+export function dayProblems(entries: PlanEntry[]): string[] {
+  return [...new Set(dayIssues(entries).map((i) => i.message))];
+}
+
+/** For each issue, the one post to move: the later one that can move, else the earlier. */
+export function postsToMove(entries: PlanEntry[], canMove: (e: PlanEntry) => boolean): Map<string, string> {
+  const byId = new Map(entries.map((e) => [e.id, e]));
+  const out = new Map<string, string>();
+  for (const issue of dayIssues(entries)) {
+    const pick = [...issue.ids].reverse().find((id) => canMove(byId.get(id)!));
+    if (pick && !out.has(pick)) out.set(pick, issue.message);
+  }
+  return out;
+}
+
+const issueKey = (i: Issue) => `${i.message}|${[...i.ids].sort().join()}`;
 
 function sharesMedia(a: PlanEntry, b: PlanEntry) {
   return a.piece !== b.piece && a.media.some((m) => b.media.includes(m));
@@ -161,7 +195,8 @@ function overCap(entries: PlanEntry[], caps: PlanOptions["caps"]) {
  */
 export function placePiece(piece: PlanEntry[], others: PlanEntry[], opt: PlanOptions): Placement | null {
   const days = opt.days ?? PLAN_DAYS;
-  const first = dayOf(opt.now);
+  const today = dayOf(opt.now);
+  const first = opt.fromDay && opt.fromDay > today ? opt.fromDay : today;
   const pieceIds = new Set(piece.map((e) => e.piece));
   const rest = others.filter((e) => !pieceIds.has(e.piece) && e.at !== null);
   for (const strict of [true, false])
@@ -172,7 +207,7 @@ export function placePiece(piece: PlanEntry[], others: PlanEntry[], opt: PlanOpt
   return null;
 }
 
-function placeInDay(piece: PlanEntry[], all: PlanEntry[], day: string, opt: PlanOptions, strict: boolean): Placement | null {
+function placeInDay(piece: PlanEntry[], all: PlanEntry[], day: string, opt: PlanOptions, strict: boolean, keepOthers = false): Placement | null {
   const today = all.filter((e) => dayOf(e.at!) === day);
   if (today.some((e) => piece.some((p) => sharesMedia(p, e)))) return null;
   const topic = piece.find((e) => e.topic)?.topic ?? null;
@@ -183,7 +218,10 @@ function placeInDay(piece: PlanEntry[], all: PlanEntry[], day: string, opt: Plan
   const near = (t: number, e: PlanEntry) => Math.abs(e.at! - t) < NEAR_MINUTES * 60e3;
   const slots = slotTimes(day, opt.slots).filter((t) => t >= earliest);
   const free = slots.filter((t) => !today.some((e) => near(t, e)));
-  const ok = (placed: PlanEntry[]) => dayProblems(placed).length === 0;
+  // Problems already on the day (e.g. two Metricool posts made elsewhere at the same time) don't block
+  // a new piece; the new lineup just can't add any.
+  const before = new Set(dayIssues(today).map(issueKey));
+  const ok = (placed: PlanEntry[]) => dayIssues(placed).every((i) => before.has(issueKey(i)));
 
   // 1. Keep everything where it is; English as early as possible, Spanish as late as possible.
   const en = [...piece].sort((a, b) => (a.lang === "en" ? -1 : 1) - (b.lang === "en" ? -1 : 1));
@@ -198,7 +236,7 @@ function placeInDay(piece: PlanEntry[], all: PlanEntry[], day: string, opt: Plan
     return null;
   };
   const kept = tryKeep(0, [], new Map());
-  if (kept) return kept;
+  if (kept || keepOthers) return kept;
 
   // 2. Re-order the day's unsent Studio posts (sent ones and Metricool's own stay put).
   const movable = today.filter((e) => !e.fixed && e.at! >= earliest);
@@ -234,4 +272,15 @@ function placeInDay(piece: PlanEntry[], all: PlanEntry[], day: string, opt: Plan
   }
   for (const e of en) out.set(e.id, solved.find((x) => x.id === e.id)!.at!);
   return out;
+}
+
+/** Moves one post to a better time: the same day if it fits, otherwise the first day that does. */
+export function moveOne(entry: PlanEntry, others: PlanEntry[], opt: PlanOptions): number | null {
+  const rest = others.filter((e) => e.id !== entry.id && e.at !== null);
+  const moving = { ...entry, at: null };
+  const day = entry.at !== null && entry.at >= opt.now ? dayOf(entry.at) : null;
+  const sameDay = day ? placeInDay([moving], rest, day, { ...opt }, false, true) : null;
+  // Never earlier than its own day: a post moves later, not sooner.
+  const found = sameDay ?? placePiece([moving], rest, { ...opt, fromDay: day ?? undefined });
+  return found?.get(entry.id) ?? null;
 }

@@ -14,7 +14,7 @@ import type { Platform } from "./domain/rules.ts";
 import { PLATFORM_RULES } from "./domain/platformRules.ts";
 import type { MetricoolScheduled } from "./integrations/metricool.ts";
 import {
-  addDays, dayOf, dayProblems, DEFAULT_SLOTS, langFromText, LEAD_MINUTES, PLAN_DAYS, placePiece, slotTimes,
+  addDays, dayOf, dayProblems, moveOne, postsToMove, DEFAULT_SLOTS, langFromText, LEAD_MINUTES, PLAN_DAYS, placePiece, slotTimes,
   topicFromSystems, topicFromText, TOPIC_LABEL, TOPICS, type PlanEntry, type Topic,
 } from "./domain/planner.ts";
 
@@ -29,7 +29,10 @@ export interface PlannerDeps {
     send(postId: string): Promise<Post>;
   };
   /** Metricool's calendar (posts made by other tools count too). Optional: the plan works without it. */
-  metricool?: { listScheduled(from: Date, to: Date): Promise<MetricoolScheduled[]> };
+  metricool?: {
+    listScheduled(from: Date, to: Date): Promise<MetricoolScheduled[]>;
+    moveScheduled?(id: string, iso: string): Promise<string>;
+  };
   now?: () => number;
 }
 
@@ -41,6 +44,8 @@ function platformOf(r: MetricoolScheduled, network: string): Platform | null {
   if (network === "facebook") return r.facebookType === "REEL" ? "facebook_reel" : r.facebookType === "STORY" ? "facebook_story" : "facebook_post";
   return ({ gmb: "gbp_post", tiktok: "tiktok_video", youtube: "youtube_short", instagram: "instagram_reel" } as Record<string, Platform>)[network] ?? null;
 }
+
+type External = PlanEntry & { text: string; draft: boolean; mcIds: string[] };
 
 export interface CalendarItem {
   entry: string;
@@ -55,6 +60,10 @@ export interface CalendarItem {
   mediaId: string | null;
   text: string;
   draft?: boolean;
+  /** Why this post should move (it breaks a spacing rule), if it should. */
+  problem: string | null;
+  /** The "Move it" button works on it (planned Studio posts and Metricool posts made elsewhere). */
+  canMove: boolean;
 }
 
 export class Planner {
@@ -102,16 +111,23 @@ export class Planner {
       postsOf.set(id, ps);
     }
     const ours = new Set(posts.map((p) => p.metricoolPostId).filter(Boolean));
-    let others: (PlanEntry & { text: string; draft: boolean })[] = [];
+    let others: External[] = [];
     let warning: string | null = null;
     if (this.d.metricool) {
       try {
         const rows = await this.d.metricool.listScheduled(new Date(from), new Date(to));
-        others = rows.filter((r) => !ours.has(r.id)).map((r) => ({
-          id: `mc:${r.id}`, piece: `mc:${r.id}`, lang: langFromText(r.text), media: [], at: Date.parse(r.at), fixed: true,
-          topic: topicFromText(r.text), text: r.text, draft: r.draft,
-          platforms: r.networks.map((n) => platformOf(r, n)).filter((x): x is Platform => !!x),
-        }));
+        // One post sent separately to several networks (same words, same time) counts once.
+        for (const r of rows.filter((r) => !ours.has(r.id)).sort((a, b) => a.at.localeCompare(b.at))) {
+          const at = Date.parse(r.at);
+          const platforms = r.networks.map((n) => platformOf(r, n)).filter((x): x is Platform => !!x);
+          const twin = r.text.trim() && others.find((o) => o.text.trim() === r.text.trim() && Math.abs(o.at! - at) < 15 * 60e3);
+          if (twin) { twin.mcIds.push(r.id); twin.platforms.push(...platforms); continue; }
+          const id = `mc:${r.uuid}`;
+          others.push({
+            id, piece: id, lang: langFromText(r.text), media: [], at, fixed: true,
+            topic: topics[id] ?? topicFromText(r.text), text: r.text, draft: r.draft, platforms, mcIds: [r.id],
+          });
+        }
       } catch (err) {
         warning = `Couldn't read Metricool's calendar (${(err as Error).message.slice(0, 120)}). Posts made outside the Studio aren't shown.`;
       }
@@ -197,6 +213,9 @@ export class Planner {
       const from = slotTimes(first)[0] - 12 * 3600e3;
       const to = slotTimes(addDays(first, days))[0];
       const { entries, others, postsOf, warning } = await this.load(Math.min(from, this.now() - 24 * 3600e3), Math.max(to, this.window().to));
+      const soon = this.now() + LEAD_MINUTES * 60e3;
+      const canMove = (e: PlanEntry) => e.at! > soon && (e.piece.startsWith("mc:") ? !!this.d.metricool?.moveScheduled : !e.fixed);
+      const flags = new Map<string, string>();
       const item = (e: PlanEntry & { text?: string; draft?: boolean }): CalendarItem => {
         const ps = postsOf.get(e.id) ?? [];
         const state = e.piece.startsWith("mc:") ? "other" : ps.every((p) => p.status === "published") ? "posted" : e.fixed ? "sent" : "planned";
@@ -204,6 +223,7 @@ export class Planner {
           entry: e.id, piece: e.piece, lang: e.lang, topic: e.topic, topicLabel: e.topic ? TOPIC_LABEL[e.topic] : "No topic", at: new Date(e.at!).toISOString(),
           state, posts: ps.map((p) => ({ id: p.id, platform: p.platform, status: p.status, body: p.body })), mediaId: e.media[0] ?? null,
           text: (e.text ?? ps[0]?.body ?? "").slice(0, 160), draft: e.draft,
+          problem: flags.get(e.id) ?? null, canMove: canMove(e),
         };
       };
       const everything = [...entries, ...others];
@@ -212,7 +232,9 @@ export class Planner {
         const day = addDays(first, i);
         const lineup = everything.filter((e) => dayOf(e.at!) === day).sort((a, b) => a.at! - b.at!);
         const slots = slotTimes(day, DEFAULT_SLOTS).map((t) => new Date(t).toISOString());
+        for (const [id, why] of postsToMove(lineup, canMove)) flags.set(id, why);
         out.push({
+          fixable: lineup.filter((e) => flags.has(e.id)).length,
           day, slots, items: lineup.map(item), problems: [...new Set(dayProblems(lineup))],
           toSend: lineup.filter((e) => !e.fixed && !e.piece.startsWith("mc:")).reduce((n, e) => n + (postsOf.get(e.id)?.length ?? 0), 0),
         });
@@ -237,10 +259,65 @@ export class Planner {
       const topics = await this.topics();
       topics[piece] = topic;
       await this.d.repo.setSetting(PLAN_TOPICS_KEY, topics, actor);
+      if (piece.startsWith("mc:")) return [];
       const ps = (await this.d.repo.listPosts("approved")).filter((p) => pieceOf(p) === piece);
       if (!ps.length) return [];
       const { from, to } = this.window();
       return this.placeAndSave(ps, await this.load(from, to), actor);
+    });
+  }
+
+  /** Moves one post that breaks a spacing rule to the best open slot (same day when it fits). */
+  move(entryId: string, actor: string) {
+    return this.serial(() => this.moveUnlocked(entryId, actor));
+  }
+
+  private async moveUnlocked(entryId: string, actor: string): Promise<{ at: string }> {
+    const { from, to } = this.window();
+    const all = await this.load(from, to);
+    const ext = all.others.find((o) => o.id === entryId);
+    if (ext) {
+      if (!this.d.metricool?.moveScheduled) throw new RuleError("Posts made outside the Studio can't be moved from here.");
+      if (ext.at! < this.now() + LEAD_MINUTES * 60e3) throw new RuleError("That post goes out too soon to move.");
+      const rest = [...all.entries, ...all.others.filter((o) => o.id !== entryId)];
+      const at = moveOne(ext, rest, { now: this.now(), caps: this.caps() });
+      if (at === null) throw new RuleError(`There's no open slot in the next ${PLAN_DAYS} days that keeps the posting rules.`);
+      const iso = new Date(at).toISOString();
+      for (const id of ext.mcIds) await this.d.metricool.moveScheduled(id, iso);
+      return { at: iso };
+    }
+    const entry = all.entries.find((e) => e.id === entryId);
+    if (!entry) throw new RuleError("That post isn't on the plan any more. Open the plan again.");
+    if (entry.fixed) throw new RuleError("That post is already in Metricool. Move it there.");
+    const ps = all.posts.filter((p) => p.status === "approved" && `${pieceOf(p)}:${p.language}` === entryId);
+    const at = moveOne(entry, [...all.entries, ...all.others], { now: this.now(), caps: this.caps() });
+    if (at === null) throw new RuleError(`There's no open slot in the next ${PLAN_DAYS} days that keeps the posting rules.`);
+    const iso = new Date(at).toISOString();
+    for (const p of ps) await this.d.studio.reschedule(p.id, actor, iso);
+    return { at: iso };
+  }
+
+  /** Moves every post on a day that breaks a spacing rule, one at a time, until the day is clean. */
+  fixDay(day: string, actor: string) {
+    return this.serial(async () => {
+      let moved = 0;
+      const failed: string[] = [];
+      for (let round = 0; round < 12; round++) {
+        const { from, to } = this.window();
+        const all = await this.load(from, to);
+        const soon = this.now() + LEAD_MINUTES * 60e3;
+        const lineup = [...all.entries, ...all.others].filter((e) => dayOf(e.at!) === day);
+        const canMove = (e: PlanEntry) => e.at! > soon && !failed.includes(e.id) && (e.piece.startsWith("mc:") ? !!this.d.metricool?.moveScheduled : !e.fixed);
+        const next = [...postsToMove(lineup, canMove).keys()][0];
+        if (!next) break;
+        try {
+          await this.moveUnlocked(next, actor);
+          moved++;
+        } catch {
+          failed.push(next);
+        }
+      }
+      return { moved, stuck: failed.length };
     });
   }
 
