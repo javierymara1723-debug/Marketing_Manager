@@ -54,6 +54,12 @@ async function setupMode(missing: string[]) {
     const e = process.env;
     if (e.METRICOOL_TOKEN && e.METRICOOL_USER_ID && e.METRICOOL_BLOG_ID)
       out.metricool = await new MetricoolClient({ token: e.METRICOOL_TOKEN, userId: e.METRICOOL_USER_ID, blogId: e.METRICOOL_BLOG_ID }).check();
+    if (e.ANTHROPIC_API_KEY) {
+      const { default: Anthropic } = await import("@anthropic-ai/sdk");
+      out.anthropic = await new Anthropic({ maxRetries: 0, timeout: 15_000 }).models
+        .retrieve("claude-opus-5-5")
+        .then(() => ({ ok: true, detail: "key works, model available" }), (err) => ({ ok: false, detail: String(err.message).slice(0, 200) }));
+    }
     if (e.GOOGLE_SERVICE_ACCOUNT_B64) out.drive = await checkDrive(e.GOOGLE_SERVICE_ACCOUNT_B64, e.DRIVE_FOLDER_ID);
     if (e.DB_USER && e.DB_PASSWORD && e.DB_NAME) {
       const pool = createPool();
