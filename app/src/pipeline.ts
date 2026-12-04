@@ -26,6 +26,8 @@ export interface PipelineDeps {
     submit(plan: ClipPlan): Promise<string>;
     job(jobId: string): Promise<RenderJob>;
     publishRef(mediaRef: string): Promise<string>;
+    /** True when renderer v2 answers; files wait as "new" until then instead of failing. */
+    ready?(): Promise<boolean>;
   };
   judge: MediaJudge;
   writer: DraftWriter;
@@ -181,7 +183,11 @@ export class Pipeline {
     try {
       const steps: [string, () => Promise<unknown>][] = [
         ["intake", () => this.intake()],
-        ["analyze", async () => (await this.failStuck(), this.analyzePending())],
+        ["analyze", async () => {
+          await this.failStuck();
+          if (this.d.renderer.ready && !(await this.d.renderer.ready())) return this.log("analyze: waiting for renderer v2");
+          return this.analyzePending();
+        }],
         ["renders", async () => {
           for (const status of ["ready_for_review", "needs_fix"] as const)
             for (const p of await this.d.repo.listPosts(status)) if (!p.mediaRef) await this.prepareMedia(p);

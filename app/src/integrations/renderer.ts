@@ -63,6 +63,15 @@ export class RendererClient {
     return data as T;
   }
 
+  async ready(): Promise<boolean> {
+    try {
+      const res = await this.fetch(this.cfg.baseUrl + "/health", { signal: AbortSignal.timeout(10_000) });
+      return ((await res.json()) as { version?: number }).version === 2;
+    } catch {
+      return false;
+    }
+  }
+
   async upload(bytes: Buffer): Promise<SourceInfo> {
     const digest = sha256hex(bytes);
     const res = await this.fetch(this.cfg.baseUrl + "/sources", {
