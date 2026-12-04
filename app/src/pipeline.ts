@@ -5,7 +5,7 @@ import type { Repository } from "./db/repository.ts";
 import type { Studio } from "./domain/studio.ts";
 import type { MediaItem, Post } from "./domain/types.ts";
 import { PLATFORM_INFO, type Language, type Platform } from "./domain/rules.ts";
-import { analyzeMedia, EDITED_NAME, EDITED_REASON, type MediaJudge } from "./ai/selection.ts";
+import { analyzeMedia, isEditedName, EDITED_REASON, type MediaJudge } from "./ai/selection.ts";
 import { fingerprint, groupSimilar } from "./domain/fingerprint.ts";
 import { draftBatch, draftPost, type DraftWriter } from "./ai/drafts.ts";
 import { SITE_PAGES } from "./domain/sitePages.ts";
@@ -26,6 +26,12 @@ export const EDIT_CHECKED_KEY = "edit_checked";
 export const EDIT_RULE_SINCE = "2026-12-04T07:00:00.000Z";
 /** Largest file a person can upload from the page. */
 export const MAX_UPLOAD_BYTES = 300 * 1024 ** 2;
+
+/** How many new files Claude checks a day; set on the Photo library page. */
+export const ANALYZE_PER_DAY_KEY = "analyze_per_day";
+export const ANALYZE_CHOICES = [30, 60, 100] as const;
+/** A post in one of these has gone out (or is about to): its files count as used. */
+const USED_POST = new Set(["approved", "sending", "scheduled", "published"]);
 
 export type PickableMedia = MediaItem & { similar: number };
 
@@ -128,16 +134,39 @@ export class Pipeline {
   async analyzePending(limit = 5, now = new Date()): Promise<number> {
     const day = now.toISOString().slice(0, 10);
     if (this.analyzed.day !== day) this.analyzed = { day, count: 0 };
-    const room = Math.min(limit, (this.d.analyzePerDay ?? 30) - this.analyzed.count);
+    const room = Math.min(limit, (await this.perDay()) - this.analyzed.count);
     if (room <= 0) return 0;
+    // Videos first (reels need them), then photos; newest first within each.
     const pending = (await this.d.repo.listMedia("new"))
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "video" ? -1 : 1) || b.createdAt.localeCompare(a.createdAt))
       .slice(0, room);
     for (const item of pending) {
       this.analyzed.count++;
       await this.analyzeOne(item);
     }
     return pending.length;
+  }
+
+  async perDay(): Promise<number> {
+    const set = Number(await Promise.resolve().then(() => this.d.repo.getSetting(ANALYZE_PER_DAY_KEY)).catch(() => null));
+    return (ANALYZE_CHOICES as readonly number[]).includes(set) ? set : (this.d.analyzePerDay ?? 30);
+  }
+
+  /** Media id -> when its first post went out. */
+  async usedMedia(): Promise<Map<string, string>> {
+    const used = new Map<string, string>();
+    for (const p of await this.d.repo.listPosts())
+      if (USED_POST.has(p.status)) {
+        const at = p.approvedAt ?? p.updatedAt;
+        for (const id of p.mediaIds) if (!used.has(id) || at < used.get(id)!) used.set(id, at);
+      }
+    return used;
+  }
+
+  /** For the Photo library: every file, with when it was used and the daily check count. */
+  async library() {
+    const [media, used, perDay] = await Promise.all([this.d.repo.listMedia(), this.usedMedia(), this.perDay()]);
+    return { perDay, choices: ANALYZE_CHOICES, media: media.map((m) => ({ ...m, usedAt: used.get(m.id) ?? null })) };
   }
 
   /** A person retries a file whose analysis failed. */
@@ -189,7 +218,8 @@ export class Pipeline {
    * with how many look-alikes it stands for.
    */
   async pickable(): Promise<PickableMedia[]> {
-    const media = await this.d.repo.listMedia("selected");
+    const used = await this.usedMedia();
+    const media = (await this.d.repo.listMedia("selected")).filter((m) => !used.has(m.id));
     const prints = ((await this.d.repo.getSetting(FINGERPRINTS_KEY).catch(() => null)) ?? {}) as Record<string, string>;
     const lead = groupSimilar(media.map((m) => ({ ...m, fingerprint: prints[m.id] || null })));
     const count = new Map<string, number>();
@@ -225,7 +255,7 @@ export class Pipeline {
     const todo = (await this.d.repo.listMedia("selected")).filter((m) => !done.has(m.id) && m.updatedAt < EDIT_RULE_SINCE).slice(0, limit);
     for (const m of todo) {
       try {
-        let edited = EDITED_NAME.test(m.name);
+        let edited = isEditedName(m.name);
         if (!edited && this.d.judge.edited && m.sourceId)
           edited = await this.d.judge.edited(await this.d.renderer.frames(m.sourceId, m.kind === "video" ? 4 : 1));
         if (edited) await this.d.studio.overrideMedia(m.id, false, "ai", EDITED_REASON);

@@ -127,3 +127,46 @@ test("upload route takes a raw photo or video body", async () => {
   const big = await app.inject({ method: "POST", url: "/api/media/m/override", headers: { cookie, "x-requested-with": "ss2", "content-type": "application/json" }, payload: JSON.stringify({ keep: false, reason: "x".repeat(2 << 20) }) });
   assert.equal(big.statusCode, 413);
 });
+
+test("finished EN/ES reels are skipped by name; raw clips are not", async () => {
+  const { isEditedName } = await import("../src/ai/selection.ts");
+  for (const n of ["Marva_IMG_8352_ES_2026-11-20.mp4", "W15_EN_v1_1080x1920.mp4", "W1-C2-ES_desde-temprano.mp4", "M05_EN.mp4", "CapCut_x.mp4"]) assert.ok(isEditedName(n), n);
+  for (const n of ["Reels - 81.MOV", "IMG_3215.MOV", "roof tear off.mp4", "DJI_0042.MP4"]) assert.ok(!isEditedName(n), n);
+});
+
+test("videos are checked before photos, and the daily count is a setting", async () => {
+  const repo = new MemoryRepository();
+  const studio = new Studio(repo);
+  const seen: string[] = [];
+  const p = new Pipeline({
+    studio, repo, folderId: "f",
+    drive: { listMedia: async () => [
+      { id: "p1", name: "a.jpg", mimeType: "image/jpeg", size: 1, createdTime: "" },
+      { id: "v1", name: "b.mov", mimeType: "video/quicktime", size: 1, createdTime: "" },
+      { id: "p2", name: "c.jpg", mimeType: "image/jpeg", size: 1, createdTime: "" }], download: async (id) => Buffer.from(id) },
+    renderer: { upload: async (b) => (seen.push(b.toString()), { sourceId: `s${b}`, width: 1, height: 1, duration: 5, hasAudio: true, isImage: false }), frames: async () => [{ mediaType: "image/jpeg", base64: "x" }], submit: async () => "", job: async () => ({}) as never, publishRef: async () => "" },
+    judge: { judge: async () => ({ keep: true, score: 80, description: "", roofSystem: "metal", reason: null, privacyConcern: false, bakedInEdits: false }) },
+    writer: {} as never, metricool: {} as never, analyzePerDay: 1,
+  });
+  await p.intake();
+  await p.analyzePending(5);
+  assert.deepEqual(seen, ["v1"]);
+  await repo.setSetting("analyze_per_day", 60);
+  assert.equal(await p.perDay(), 60);
+  await p.analyzePending(5);
+  assert.equal(seen.length, 3);
+});
+
+test("files from a post that went out are Used and leave step 1", async () => {
+  const h = harness(["a.jpg", "other.jpg"]);
+  await h.pipeline.intake();
+  await h.pipeline.analyzePending(10);
+  const [a] = (await h.repo.listMedia("selected")).filter((m) => m.name === "a.jpg");
+  const post = await h.studio.createPost({ mediaIds: [a!.id], platform: "facebook_post", language: "en" });
+  assert.equal((await h.pipeline.pickable()).length, 2, "a draft does not use it up");
+  await h.repo.updatePost({ ...post, status: "scheduled", approvedAt: "2026-12-04T15:00:00Z" }, post.status);
+  const shown = await h.pipeline.pickable();
+  assert.deepEqual(shown.map((m) => m.name), ["other.jpg"]);
+  const lib = await h.pipeline.library();
+  assert.equal(lib.media.find((m) => m.id === a!.id)!.usedAt, "2026-12-04T15:00:00Z");
+});

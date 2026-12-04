@@ -65,6 +65,9 @@ export class ClaudeMediaJudge implements MediaJudge {
 
 /** Export names from editing apps and downloaders: these files already have music, captions or a watermark. */
 export const EDITED_NAME = /capcut|inshot|snaptik|ssstik|snaptick|musicaldown|tiktok|videoleap|splice|vllo|kinemaster|edited|[_ -]edit\b|\bvn[_-]?\d/i;
+/** Finished reels from earlier work: one per language (_EN_/_ES_) or exported at 1080x1920. */
+const FINISHED_NAME = /(^|[_ -])(EN|ES)([_ .-]|$)|\d{3,4}x\d{3,4}/;
+export const isEditedName = (name: string) => EDITED_NAME.test(name) || FINISHED_NAME.test(name);
 export const EDITED_REASON = "Already edited (music, captions or a watermark). Only raw footage is used.";
 
 /** Analyzes one media item. Privacy problems are rejected for a person to look at. */
@@ -73,7 +76,7 @@ export async function analyzeMedia(
   item: MediaItem,
 ): Promise<MediaItem> {
   await deps.studio.startAnalysis(item.id);
-  if (EDITED_NAME.test(item.name))
+  if (isEditedName(item.name))
     return deps.studio.finishAnalysis(item.id, { keep: false, score: 0, description: "", roofSystem: null, reason: EDITED_REASON });
   try {
     const images = await deps.loadImages(item);

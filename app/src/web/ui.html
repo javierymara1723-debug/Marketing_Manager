@@ -368,7 +368,7 @@ async function step1() {
   refresh(); setTimeout(sync);
   const filt = (id, label) => $("button", { class: "chip", "aria-pressed": String(w.filter === id), onclick: () => { w.filter = id; rerender(); } }, label);
   return [
-    $("div", { class: "step-head" }, $("h1", {}, "Which photos or videos?"), $("p", {}, "Claude picked these from the Drive folder as good to post. Look-alikes are hidden so you see each shot once. Tap to choose; the order you tap is the order they play. Tap ✕ on anything with music, captions or a logo so it's never used.")),
+    $("div", { class: "step-head" }, $("h1", {}, "Which photos or videos?"), $("p", {}, "Claude picked these from the Drive folder as good to post. Look-alikes and anything already posted are hidden, so you see each shot once. Tap to choose; the order you tap is the order they play. Tap ✕ on anything with music, captions or a logo so it's never used.")),
     uploadBox((m) => { w.uploads = w.uploads || []; if (!w.uploads.includes(m.id)) w.uploads.push(m.id); }, () => rerender()),
     checking > 0 && $("div", { class: "card empty" }, `Claude is checking ${checking} upload${checking > 1 ? "s" : ""}. ${checking > 1 ? "They" : "It"} will show up here and be picked for you.`),
     $("div", { class: "chips" }, filt("all", `All (${media.length})`), filt("video", "Videos"), filt("photo", "Photos")),
@@ -573,9 +573,11 @@ async function stepDone() {
 
 // ---------------------------------------------------------------- library: Claude's picks, with overrides
 async function libraryView() {
-  const items = await api("GET", "/api/media");
+  const lib = await api("GET", "/api/library");
+  const items = lib.media;
   const f = S.libFilter || "selected";
-  const inF = (m, id) => id === "all" || m.status === id || (id === "new" && m.status === "analyzing");
+  // Files whose post already went out are "Used" and leave the other lists.
+  const inF = (m, id) => id === "used" ? !!m.usedAt : !m.usedAt && (id === "all" || m.status === id || (id === "new" && m.status === "analyzing"));
   const shown = items.filter((m) => inF(m, f));
   const n = (id) => items.filter((m) => inF(m, id)).length;
   const chip = (id, label) => $("button", { class: "chip", "aria-pressed": String(f === id), onclick: () => { S.libFilter = id; show(); } }, label);
@@ -583,15 +585,20 @@ async function libraryView() {
   return [
     $("div", { class: "step-head" }, $("h1", {}, "Photo library"), $("p", {}, "Everything from the Drive folder and your uploads. Claude sorts each file into good to post or skipped. If you disagree, change it here. Files in Drive are never deleted.")),
     uploadBox(() => {}, () => { toast("Uploaded. Claude is checking it; look under Still sorting."); show(); }),
-    $("div", { class: "chips" }, chip("selected", `Good to post (${n("selected")})`), chip("rejected", `Skipped (${n("rejected")})`), chip("new", `Still sorting (${n("new")})`),
+    $("div", { class: "card upload" }, $("span", {}, "Claude checks up to"),
+      $("select", { onchange: async (e) => { try { await api("PUT", "/api/settings/analyze-per-day", { perDay: Number(e.target.value) }); toast("Saved. Videos are checked first."); } catch (x) { toast(x.message); } } },
+        lib.choices.map((c) => { const o = $("option", { value: c }, `${c} new files a day`); o.selected = c === lib.perDay; return o; })),
+      $("span", { class: "muted small" }, `Videos go first. ${n("new")} still waiting.`)),
+    $("div", { class: "chips" }, chip("selected", `Good to post (${n("selected")})`), chip("used", `Used (${n("used")})`), chip("rejected", `Skipped (${n("rejected")})`), chip("new", `Still sorting (${n("new")})`),
       n("failed") > 0 && chip("failed", `Couldn't open (${n("failed")})`),
       $("button", { class: "chip", onclick: async (e) => { e.target.disabled = true; e.target.textContent = "Checking..."; try { await api("POST", "/api/tick"); show(); } catch (x) { toast(x.message); } } }, "↻ Check Drive now")),
     shown.length === 0 ? $("div", { class: "card empty" }, "Nothing here.") : $("div", { class: "pics" }, shown.slice(0, 300).map((m) => $("div", { class: "pic" },
       m.sourceId ? thumbOf(m.id) : $("div", { class: "ph" }), $("span", { class: "kind" }, m.kind === "video" ? "▶ Video" : "Photo"),
+      m.usedAt && $("span", { class: "top" }, "✓ Used " + new Date(m.usedAt).toLocaleDateString([], { month: "short", day: "numeric" })),
       $("div", { class: "cap" }, m.status === "rejected" ? (m.rejectReason || "Skipped") : m.status === "failed" ? `${m.name}: ${m.rejectReason || "couldn't open it"}` : (m.description || m.name)),
       $("div", { style: "padding:0 10px 10px" },
         m.status === "rejected" && $("button", { class: "btn", onclick: act(() => api("POST", `/api/media/${m.id}/override`, { keep: true })) }, "Use it anyway"),
-        m.status === "selected" && $("button", { class: "btn", onclick: act(() => dontUse(m.id)) }, "Don't use"),
+        m.status === "selected" && !m.usedAt && $("button", { class: "btn", onclick: act(() => dontUse(m.id)) }, "Don't use"),
         m.status === "failed" && $("button", { class: "btn", onclick: act(() => api("POST", `/api/media/${m.id}/retry`)) }, "Try again"))))),
     shown.length > 300 && $("p", { class: "muted" }, `Showing 300 of ${shown.length}.`),
   ];

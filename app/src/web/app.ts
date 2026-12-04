@@ -6,7 +6,7 @@ import type { Repository } from "../db/repository.ts";
 import { ConflictError, NotFoundError, RuleError, type Studio } from "../domain/studio.ts";
 import { TransitionError, MEDIA_STATUSES, POST_STATUSES, POST_STATUS_LABEL } from "../domain/status.ts";
 import { LANGUAGES, PLATFORMS, PLATFORM_INFO, type Platform } from "../domain/rules.ts";
-import { MAX_UPLOAD_BYTES, type Pipeline } from "../pipeline.ts";
+import { ANALYZE_CHOICES, ANALYZE_PER_DAY_KEY, MAX_UPLOAD_BYTES, type Pipeline } from "../pipeline.ts";
 import { DEFAULT_REEL_RULES, REEL_RULES_KEY, ReelRulesSchema } from "../domain/reelRules.ts";
 import { checkPassword, makeSession, readSession, sessionCookie } from "./auth.ts";
 
@@ -16,7 +16,7 @@ const INSTALL_UNTIL = Date.parse("2026-12-07T00:00:00Z");
 export interface AppDeps {
   studio: Studio;
   repo: Repository;
-  pipeline: Pick<Pipeline, "createPosts" | "startPosts" | "prepareMedia" | "reelRules" | "mediaState" | "thumb" | "approveAndSend" | "send" | "tick" | "reanalyze" | "pickable" | "addUpload">;
+  pipeline: Pick<Pipeline, "createPosts" | "startPosts" | "prepareMedia" | "reelRules" | "mediaState" | "thumb" | "approveAndSend" | "send" | "tick" | "reanalyze" | "pickable" | "addUpload" | "library">;
   preview: (mediaRef: string) => { url: string; headers: Record<string, string> };
   users: Map<string, string>;
   sessionSecret: string;
@@ -153,6 +153,12 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   });
   // Step 1's list: good files, one per group of look-alikes.
   app.get("/api/media/pickable", async () => deps.pipeline.pickable());
+  app.get("/api/library", async () => deps.pipeline.library());
+  app.put("/api/settings/analyze-per-day", async (req) => {
+    const { perDay } = z.object({ perDay: z.number().refine((n) => (ANALYZE_CHOICES as readonly number[]).includes(n)) }).parse(req.body);
+    await deps.repo.setSetting(ANALYZE_PER_DAY_KEY, perDay, userOf(req)!);
+    return { perDay };
+  });
   app.post("/api/media/:id/override", async (req) => {
     const { id } = req.params as { id: string };
     const { keep, reason } = z.object({ keep: z.boolean(), reason: z.string().max(200).optional() }).parse(req.body);
