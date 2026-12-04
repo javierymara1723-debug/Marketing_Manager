@@ -70,7 +70,7 @@ export const PLATFORM_RULES: Record<Platform, PlatformRule> = {
     maxPerDay: 6,
     cta: null,
     writing:
-      "Facebook post: 2 to 4 short sentences that teach one thing. Never ask people to like, share, tag, vote or comment a word (Meta demotes engagement bait). The caption must match the photo.",
+      "Facebook post: 2 to 4 short sentences that teach one thing. Open with the words a Valley homeowner would search (for example roof leak, hail damage, McAllen) because Facebook search reads captions. A useful tip people want to save or send to a family member beats a sales pitch. You may end with one real question about their own roof that invites a full answer (for example \"How old is your roof?\"), but never ask people to like, share, tag, vote or comment a word (Meta demotes engagement bait). The caption must match the photo.",
   },
   facebook_reel: {
     label: "Facebook Reel",
@@ -88,7 +88,7 @@ export const PLATFORM_RULES: Record<Platform, PlatformRule> = {
     maxPerDay: 25, // Meta: 30 API-published reels per Page per 24 h.
     cta: MESSAGE_CTA,
     writing:
-      "Facebook Reel caption: 1 to 2 punchy sentences about what the video shows. Never ask people to like, share, tag or comment a word (Meta demotes engagement bait).",
+      "Facebook Reel caption: 1 to 2 punchy sentences about what the video shows, starting with the words a homeowner would search (roof leak, hail damage, roof replacement, the Valley city). Never ask people to like, share, tag or comment a word (Meta demotes engagement bait).",
   },
   facebook_story: {
     label: "Facebook Story",
@@ -130,7 +130,7 @@ export const PLATFORM_RULES: Record<Platform, PlatformRule> = {
     maxChars: 2000, // TikTok API allows 2,200 UTF-16 characters; Metricool's auto-publish limit is 2,000.
     bodyTarget: { minSentences: 1, maxSentences: 2, maxChars: 220 },
     titleMax: 0,
-    hashtags: { use: 4, max: 6 },
+    hashtags: { use: 5, max: 5 }, // TikTok allows 5 hashtags per post.
     links: "plain-site", // TikTok links aren't clickable; pushing people off TikTok hurts reach.
     phoneInText: true,
     emoji: true,

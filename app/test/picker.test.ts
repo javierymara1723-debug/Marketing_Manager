@@ -52,7 +52,7 @@ function harness(names: string[], judgeEdited = (_: number) => false) {
       judge: async ({ item }) => ({ keep: true, score: item.name.includes("best") ? 95 : 80, description: item.name, roofSystem: "shingles", reason: null, privacyConcern: false, bakedInEdits: false }),
       edited: async () => judgeEdited(looked++),
     },
-    writer: { write: async () => ({ body: "", topicTag: "", sitePath: null }), writeBatch: async () => ({}) as never },
+    writer: { write: async () => ({ body: "", topicTag: "", sitePath: null, title: "" }), writeBatch: async () => ({}) as never },
     metricool: { createPost: async () => "", getStatus: async () => "PENDING" },
   });
   return { repo, studio, pipeline, looked: () => looked };

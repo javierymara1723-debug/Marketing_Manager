@@ -60,7 +60,7 @@ function post(platform: Platform, over: Partial<Post> = {}): Post {
   const input = { platform, language: "en" as const, body, topicTag: "Hail", sitePath: "/hail-damage-repair-mcallen/" };
   return {
     id: "p", mediaIds: [], platform, language: "en", status: "sending", body, topicTag: "Hail",
-    sitePath: input.sitePath, hook: "", text: composePost(input), violations: [],
+    sitePath: input.sitePath, hook: "", title: "", text: composePost(input), violations: [],
     mediaRef: platform === "gbp_post" || platform === "facebook_post" ? "source:abcdefghijklmnop1234" : "job:abcdefghijklmnop1234",
     mediaUrl: "https://video.marvaroofing.com/out/a.mp4", scheduledFor: null, approvedBy: "george", approvedAt: "x",
     metricoolPostId: null, error: null, createdAt: "x", updatedAt: "x", ...over,

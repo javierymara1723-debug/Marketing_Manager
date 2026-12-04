@@ -34,6 +34,19 @@ export const PLATFORM_INFO: Record<Platform, { label: string; maxChars: number; 
     }),
   ) as Record<Platform, { label: string; maxChars: number; video: boolean; hashtags: boolean }>;
 
+/**
+ * How Claude writes video titles so they rank. Based on Marva's own Shorts: the ones that got
+ * ~1,000 views led with what homeowners search ("¿Tu techo está listo para el calor de Texas?",
+ * "Por qué nunca debes ignorar las tejas que faltan"); vague titles ("Equipment around the house")
+ * stalled under 100.
+ */
+export const TITLE_RULES = `Video title (YouTube Shorts and Facebook Reels), one per language:
+- At most 43 characters; the app adds " | Marva Roofing".
+- Start with the words a homeowner would type into search: the roof part or problem plus "roof"/"techo" (roof leak, missing shingles, metal roof, roof vents, ridge cap, flat roof, gotera, tejas, techo de metal).
+- Make it a question or a "why/what/how" line that the video answers, e.g. "Is your roof leaking from here?", "Why you should never ignore missing shingles", "¿Tu techo está listo para el calor de Texas?".
+- Add Texas, RGV or the Valley when it fits naturally. Spanish titles are natural Valley Spanish, not translations.
+- Must be true to what the video shows. No clickbait, no ALL CAPS, no emoji, no prices, no insurance promises.`;
+
 /** Rules Claude follows when writing. Mechanical parts (signature, phone, fixed
  * hashtags, links) are added by composePost(), not by the model. */
 export const RULES_FOR_PROMPT = `Marva Roofing posting rules. Follow every one.
@@ -49,6 +62,8 @@ export const RULES_FOR_PROMPT = `Marva Roofing posting rules. Follow every one.
 10. Do not write the phone number, website, links, the sign-off, the call to action or the fixed hashtags; the app adds them. Provide exactly one topic hashtag (in the post's language) separately.
 
 ${SHARED_PLATFORM_RULES}
+
+${TITLE_RULES}
 
 Each platform's own rules:
 ${PLATFORMS.map((p) => `- ${PLATFORM_RULES[p].writing}`).join("\n")}`;
@@ -149,35 +164,38 @@ export function composePost({ platform, language, body, topicTag, sitePath }: Co
     return parts.join("\n\n");
   }
   parts.push(`${BRAND_LINE}\n${SIGNOFF[language].call} ${PHONE} | marvaroofing.com`);
-  if (rule.hashtags.use > 0) parts.push([FIXED_TAGS[0], topic, FIXED_TAGS[1], FIXED_TAGS[2]].filter(Boolean).join(" "));
+  if (platform === "tiktok_video")
+    // George's TikTok set (Dec 4): the tags on Marva's best TikToks, plus one topic tag. TikTok allows 5.
+    parts.push(["#MarvaRoofing", "#RGV", "#956", "#RioGrandeValley", topic].filter(Boolean).join(" "));
+  else if (rule.hashtags.use > 0) parts.push([FIXED_TAGS[0], topic, FIXED_TAGS[1], FIXED_TAGS[2]].filter(Boolean).join(" "));
   const text = parts.join("\n\n");
   // TikTok's API drops line breaks, so the text is written as one line.
   return rule.lineBreaks === false ? text.replace(/\s*\n+\s*/g, " ") : text;
 }
 
-/** YouTube title (Marva rule: under 60 characters, hook first, ends with "| Marva Roofing"). */
-export function youtubeTitle(body: string, hook = ""): string {
+/** YouTube title (Marva rule: under 60 characters, search words first, ends with "| Marva Roofing"). */
+export function youtubeTitle(body: string, hook = "", title = ""): string {
   const suffix = " | Marva Roofing";
-  const source = (hook.trim() || body.split(/(?<=[.!?])\s/)[0] || "").replace(/[<>]/g, "").replace(/\s+/g, " ").trim();
+  const source = (title.trim() || hook.trim() || body.split(/(?<=[.!?])\s/)[0] || "").replace(/[<>]/g, "").replace(/\s+/g, " ").trim();
   const room = 59 - suffix.length;
   const short = source.length <= room ? source : source.slice(0, room - 1).replace(/\s+\S*$/, "").trimEnd() + "…";
   return short + suffix;
 }
 
 /** Facebook video title: the hook or first sentence, up to 100 characters. */
-export function videoTitle(body: string, hook = ""): string {
-  const source = (hook.trim() || body.split(/(?<=[.!?])\s/)[0] || "").replace(/[<>]/g, "").trim();
+export function videoTitle(body: string, hook = "", title = ""): string {
+  const source = (title.trim() || hook.trim() || body.split(/(?<=[.!?])\s/)[0] || "").replace(/[<>]/g, "").trim();
   return source.length <= 100 ? source : source.slice(0, 99).trimEnd() + "…";
 }
 
 /** Checks the composed text that will actually be sent: Marva's rules, then the platform's. */
-export function checkPost(input: ComposeInput & { text: string; hook?: string }): Violation[] {
+export function checkPost(input: ComposeInput & { text: string; hook?: string; title?: string }): Violation[] {
   const v = PLATFORM_RULES[input.platform].maxChars === 0 ? [] : checkBody(input.body, input.language);
   const title =
     input.platform === "youtube_short"
-      ? youtubeTitle(input.body, input.hook)
+      ? youtubeTitle(input.body, input.hook, input.title)
       : input.platform === "facebook_reel"
-        ? videoTitle(input.body, input.hook)
+        ? videoTitle(input.body, input.hook, input.title)
         : "";
   v.push(...checkPlatformText(input.platform, input.text, input.body, title));
   return v;

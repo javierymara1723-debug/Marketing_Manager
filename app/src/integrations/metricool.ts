@@ -21,7 +21,7 @@ export interface MetricoolConfig {
 // createScheduledPost schema) and from posts already live on Marva's accounts.
 const NETWORK: Record<Platform, (p: Post) => Record<string, unknown>> = {
   facebook_post: () => ({ facebookData: { type: "POST" } }),
-  facebook_reel: (p) => ({ facebookData: { type: "REEL", title: videoTitle(p.body, p.hook) } }),
+  facebook_reel: (p) => ({ facebookData: { type: "REEL", title: videoTitle(p.body, p.hook, p.title) } }),
   facebook_story: () => ({ facebookData: { type: "STORY" } }),
   instagram_reel: () => ({ instagramData: { type: "REEL", showReelOnFeed: true, isAiGenerated: false } }),
   tiktok_video: () => ({
@@ -43,10 +43,10 @@ const NETWORK: Record<Platform, (p: Post) => Record<string, unknown>> = {
       type: "short",
       // Shorts go up Private; the finishing task fixes title/description/tags, then makes them Public.
       privacy: "private",
-      title: youtubeTitle(p.body, p.hook),
+      title: youtubeTitle(p.body, p.hook, p.title),
       madeForKids: false,
       category: "HOWTO_STYLE",
-      tags: youtubeTags(p),
+      tags: YOUTUBE_TAGS,
       // Real job footage with an AI narrator isn't "realistic altered content" under YouTube's rules.
       isAiGeneratedContent: false,
     },
@@ -55,12 +55,22 @@ const NETWORK: Record<Platform, (p: Post) => Record<string, unknown>> = {
   gbp_post: () => ({ gmbData: { type: "publication" } }),
 };
 
-/** YouTube tags (10-15, per the Shorts finishing rules). */
-export function youtubeTags(p: Pick<Post, "language" | "topicTag">): string[] {
-  const topic = p.topicTag.replace(/^#/, "").replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2").trim();
-  const base = ["Marva Roofing", "roofing McAllen", "roofer Rio Grande Valley", "RGV roofing", "roof repair", "roof inspection", "Edinburg roofer"];
-  const es = ["techos McAllen", "techero RGV", "reparación de techos"];
-  return [...new Set([...base, ...(p.language === "es" ? es : []), topic].filter(Boolean))].slice(0, 15);
+/**
+ * The keyword set from Marva's Shorts that scored 100% in vidIQ (Nov 22-24 2026), used on every
+ * Short as George asked (Dec 4). It fills YouTube's 500-character tag limit (496 by YouTube's count).
+ */
+export const YOUTUBE_TAGS: readonly string[] = [
+  "Marva Roofing", "construction", "contractors", "everything explained", "flat roof installation",
+  "home improvement", "home renovation", "home repair", "homeowner", "how to install", "how to shingle a roof",
+  "metal roofing", "renovation", "repair", "roof", "roof inspection", "roof leak repair", "roof repair",
+  "roof replacement", "roofer", "roofers", "roofing", "roofing business", "roofing companies", "roofing company",
+  "roofing contractor", "roofing contractors", "roofing insights", "roofing sales", "roofing tips", "roofs",
+  "room renovation",
+];
+
+/** YouTube counts tag length with commas between tags and quotes around tags that have spaces. */
+export function youtubeTagChars(tags: readonly string[]): number {
+  return tags.reduce((n, t) => n + t.length + (t.includes(" ") ? 2 : 0), 0) + Math.max(0, tags.length - 1);
 }
 
 export { youtubeTitle };
@@ -69,7 +79,7 @@ export { youtubeTitle };
 export function assertSendable(post: Post) {
   const problems = checkPost({
     platform: post.platform, language: post.language, body: post.body, topicTag: post.topicTag,
-    sitePath: post.sitePath ?? undefined, text: post.text, hook: post.hook,
+    sitePath: post.sitePath ?? undefined, text: post.text, hook: post.hook, title: post.title,
   }).filter((v) => v.severity === "block");
   // "job:" is a finished reel, "source:" a photo (see Post.mediaRef).
   const kind = post.mediaRef?.startsWith("job:") ? "video" : post.mediaRef?.startsWith("source:") ? "photo" : null;

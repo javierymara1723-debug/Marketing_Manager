@@ -4,7 +4,7 @@ import type { Repository } from "../db/repository.ts";
 import type { Studio } from "../domain/studio.ts";
 import type { Post } from "../domain/types.ts";
 import {
-  checkPost, composePost, isBlocking, PLATFORM_INFO, RULES_FOR_PROMPT,
+  checkPost, composePost, isBlocking, PLATFORM_INFO, RULES_FOR_PROMPT, TITLE_RULES,
   type Language, type Platform, type Violation,
 } from "../domain/rules.ts";
 import { PLATFORM_RULES } from "../domain/platformRules.ts";
@@ -16,6 +16,9 @@ export const DraftSchema = z.object({
     .string()
     .nullable()
     .describe("Google Business only: the marvaroofing.com page path that matches the topic, e.g. /roof-repair-mcallen/. Null otherwise."),
+  title: z
+    .string()
+    .describe("Video platforms only: the search title, at most 43 characters, following the video title rules. Empty for other platforms."),
 });
 export type Draft = z.infer<typeof DraftSchema>;
 
@@ -50,6 +53,7 @@ export const BatchSchema = z.object({
     google: Pair.describe("Google Business post body. Empty strings if not requested."),
     reel: Pair.describe("Reel caption body. Empty strings if not requested."),
   }),
+  titles: Pair.describe("Search title for the video in each language, at most 43 characters, following the video title rules. Empty strings if no reel was requested."),
   hooks: z
     .array(z.object({ text: z.string(), say: z.string(), textEs: z.string(), sayEs: z.string() }))
     .describe("3 video hooks: on-screen text (short, can be caps) and a spoken first line or first-image direction, in both languages. Best one first."),
@@ -88,6 +92,7 @@ export function batchPrompt(r: BatchRequest): string {
     `Also pick "link": the ONE page from Marva's site below that best matches this post (exact path from the list). Prefer a specific article or service page over the home page.`,
     `Site pages: ${r.sitePages.join(" ")}`,
     "",
+    want("reel") ? `Also give "titles" for the video. ${TITLE_RULES}` : "",
     "Also give one topic hashtag in English and one in Spanish, and 3 video hooks. Every video hook has three layers in the first second: big on-screen text, a spoken first line and a strong first image.",
   ].filter((l) => l !== "").join("\n");
 }
@@ -254,6 +259,7 @@ export async function draftBatch(
         topicTag: batch.tags[p.language].replace(/^#/, ""),
         sitePath: p.platform === "gbp_post" ? path(batch.link) : null,
         hook: PLATFORM_INFO[p.platform].video && hook ? (p.language === "es" ? hook.textEs : hook.text) : "",
+        title: PLATFORM_INFO[p.platform].video ? (batch.titles?.[p.language] ?? "") : "",
       };
       if (!draft.body || isBlocking(check(p, draft))) return draftPost(deps, p.id, angle, guide);
       return deps.studio.applyDraft(p.id, draft);
