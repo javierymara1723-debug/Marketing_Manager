@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { Repository } from "../db/repository.ts";
 import { ConflictError, NotFoundError, RuleError, type Studio } from "../domain/studio.ts";
 import { TransitionError, MEDIA_STATUSES, POST_STATUSES, POST_STATUS_LABEL } from "../domain/status.ts";
-import { LANGUAGES, PLATFORMS, PLATFORM_INFO } from "../domain/rules.ts";
+import { LANGUAGES, PLATFORMS, PLATFORM_INFO, type Platform } from "../domain/rules.ts";
 import type { Pipeline } from "../pipeline.ts";
 import { checkPassword, makeSession, readSession, sessionCookie } from "./auth.ts";
 
@@ -17,6 +17,13 @@ export interface AppDeps {
   sessionSecret: string;
   secureCookies: boolean;
   fetch?: typeof fetch;
+}
+
+/** Instagram isn't connected in Metricool yet; ENABLED_PLATFORMS=... turns platforms on or off. */
+export function enabledPlatforms(value = process.env.ENABLED_PLATFORMS): Platform[] {
+  const wanted = (value ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (wanted.length) return PLATFORMS.filter((p) => wanted.includes(p));
+  return PLATFORMS.filter((p) => p !== "instagram_reel");
 }
 
 const PostInput = z.object({
@@ -81,7 +88,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   app.get("/api/me", async (req) => ({
     user: userOf(req),
-    platforms: PLATFORMS.map((p) => ({ id: p, ...PLATFORM_INFO[p] })),
+    platforms: enabledPlatforms().map((p) => ({ id: p, ...PLATFORM_INFO[p] })),
     postStatuses: POST_STATUSES.map((s) => ({ id: s, label: POST_STATUS_LABEL[s] })),
   }));
 
@@ -106,7 +113,12 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     if (!post) throw new NotFoundError("Post");
     return { post, events: await deps.repo.listEvents(id) };
   });
-  app.post("/api/posts", async (req) => deps.pipeline.createPosts(PostInput.parse(req.body)));
+  app.post("/api/posts", async (req) => {
+    const input = PostInput.parse(req.body);
+    const off = input.platforms.filter((p) => !enabledPlatforms().includes(p));
+    if (off.length) throw new RuleError(`Not turned on yet: ${off.map((p) => PLATFORM_INFO[p].label).join(", ")}.`);
+    return deps.pipeline.createPosts(input);
+  });
   app.put("/api/posts/:id", async (req) => deps.studio.editPost((req.params as { id: string }).id, EditInput.parse(req.body), userOf(req)!));
   app.post("/api/posts/:id/approve", async (req) => {
     const { scheduledFor } = ApproveInput.parse(req.body ?? {});

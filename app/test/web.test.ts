@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MemoryRepository } from "../src/db/repository.ts";
 import { Studio } from "../src/domain/studio.ts";
-import { buildApp } from "../src/web/app.ts";
+import { buildApp, enabledPlatforms } from "../src/web/app.ts";
 import { hashPassword, makeSession, readSession } from "../src/web/auth.ts";
 
 async function setup() {
@@ -80,4 +80,18 @@ test("the page is served with a content security policy", async () => {
   assert.equal(res.statusCode, 200);
   assert.match(String(res.headers["content-security-policy"]), /default-src 'self'/);
   assert.match(res.body, /Marva Social Studio/);
+});
+
+test("Instagram is off by default and refused by the API", async () => {
+  assert.ok(!enabledPlatforms("").includes("instagram_reel"));
+  assert.deepEqual(enabledPlatforms("tiktok_video, instagram_reel"), ["instagram_reel", "tiktok_video"]);
+  const { app, studio } = await setup();
+  const cookie = `ss2_session=${makeSession("george", "s".repeat(32))}`;
+  const me = await app.inject({ method: "GET", url: "/api/me", headers: { cookie } });
+  assert.ok(!me.json().platforms.some((p: { id: string }) => p.id === "instagram_reel"));
+  const m = await studio.registerMedia({ driveFileId: "d", name: "a.mp4", mimeType: "video/mp4" });
+  const r = await app.inject({ method: "POST", url: "/api/posts", headers: { cookie, "x-requested-with": "ss2" },
+    payload: { mediaIds: [m.id], platforms: ["instagram_reel"], languages: ["en"] } });
+  assert.equal(r.statusCode, 422);
+  assert.match(r.json().error, /Not turned on yet/);
 });
