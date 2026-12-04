@@ -1,0 +1,104 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parseWordLine, type Word } from "../src/integrations/vidiq.ts";
+import { cleanHook, KIT_FILES, pickShots, planCuts, ReelMaker, type ClipUse, type ReelDeps } from "../src/reels/marvaReel.ts";
+import type { MediaItem } from "../src/domain/types.ts";
+import type { MarvaReelPlan } from "../src/integrations/renderer.ts";
+
+const NOW = new Date("2026-12-04T12:00:00Z");
+const mk = (kind: "photo" | "video", duration: number, i: number): MediaItem => ({
+  id: `m${i}`, driveFileId: `d${i}`, name: "x", kind, mimeType: "", status: "selected", score: 90, description: `Crew fastening seams ${i}`,
+  roofSystem: "flat", rejectReason: null, sourceId: `src${i}`, duration, createdAt: "", updatedAt: "",
+});
+// The approved flat-roof English voiceover, as vidIQ timed it.
+const EN = "0.04 This 0.22 is 0.40 how 0.50 a 0.68 flat 0.96 roof 1.18 gets 1.44 locked 1.76-2.14 down. 2.68 Our 2.84 crew 3.06 rolls 3.44 the 3.64 membrane 3.92 out 4.24 over 4.54 the 4.74 new 4.94-5.36 boards. 5.98 Then 6.20 every 6.62 seam 6.94 gets 7.18 fastened 7.68 with 7.82 plates 8.16 and 8.36 screws, 8.98 row 9.34 by 9.54 row, 10.14 so 10.36 the 10.50 wind 10.76 can't 11.16 lift 11.36-11.56 it. 12.08 Ask 12.28 your 12.48 roofer 12.74 how 12.96 your 13.24 flat 13.52 roof 13.70 is 13.94 fastened 14.34 at 14.48 the 14.58-14.86 seams. 15.46 Comment 15.78 ROOF 16.18 for 16.56 a 16.68 free 16.92-17.38 inspection.";
+
+test("vidIQ word lines parse into timed words", () => {
+  const w = parseWordLine(EN);
+  assert.equal(w.length, 55);
+  assert.deepEqual(w[0], [0.04, 0.22, "This"]);
+  assert.deepEqual(w[8], [1.76, 2.14, "down."]);
+});
+
+test("cuts land on sentence starts, 1 s or more apart, none in the last second", () => {
+  const cuts = planCuts(parseWordLine(EN), 17.79);
+  assert.ok(cuts.includes(2.68) && cuts.includes(5.98) && cuts.includes(12.08) && cuts.includes(15.46), String(cuts));
+  for (let i = 1; i < cuts.length; i++) assert.ok(cuts[i]! - cuts[i - 1]! >= 1.0);
+  assert.ok(cuts.at(-1)! < 16.79);
+  assert.ok(cuts.length >= 6 && cuts.length <= 10, String(cuts.length));
+});
+
+test("hooks are trimmed to safe caps lines", () => {
+  assert.equal(cleanHook("how a flat roof\\ngets {locked} down"), "HOW A FLAT ROOF\nGETS LOCKED DOWN");
+});
+
+test("shots never reuse a section in the reel or within 90 days in the same language", () => {
+  const media = [mk("video", 10, 1), mk("video", 30, 2), mk("photo", 0, 3)];
+  const needs = Array.from({ length: 6 }, () => ({ seconds: 2, motion: "pushin" as const, speed: 1 as const, flash: false }));
+  const old: ClipUse[] = [{ driveId: "d1", language: "en", start: 0, end: 9.9, at: "2026-11-20T00:00:00Z" }];
+  const { shots, used } = pickShots(media, needs, "en", old, NOW);
+  assert.equal(shots.length, 6);
+  assert.ok(!shots.some((s) => s.sourceId === "src1"), "d1 was used 2 weeks ago in English");
+  const v2 = used.filter((u) => u.driveId === "d2");
+  for (let i = 0; i < v2.length; i++)
+    for (let j = i + 1; j < v2.length; j++) assert.ok(v2[i]!.end <= v2[j]!.start || v2[j]!.end <= v2[i]!.start);
+  // Spanish may use the same English section; and after 90 days English may too.
+  assert.ok(pickShots(media, needs.slice(0, 2), "es", old, NOW).shots.some((s) => s.sourceId === "src1"));
+  assert.ok(pickShots(media, needs.slice(0, 2), "en", old, new Date("2027-03-01T00:00:00Z")).shots.some((s) => s.sourceId === "src1"));
+  assert.throws(() => pickShots([mk("video", 3, 1)], needs, "en", [], NOW), /Not enough fresh footage/);
+});
+
+function deps(over: Partial<ReelDeps> = {}) {
+  const settings = new Map<string, unknown>();
+  const plans: MarvaReelPlan[] = [];
+  const uploads: string[] = [];
+  const spoken: string[] = [];
+  const d: ReelDeps = {
+    drive: {
+      download: async (id) => Buffer.from(id),
+      listAudio: async () => [{ id: "trackA", name: "01_Valle_en_Marcha.wav" }, { id: "trackB", name: "04_Cuadrilla_Lista.wav" }],
+    },
+    renderer: {
+      upload: async (b) => {
+        const id = b.toString();
+        uploads.push(id);
+        const audio = id !== KIT_FILES.logo;
+        const seconds = id === KIT_FILES.intro ? 1.6 : id === KIT_FILES.outro ? 2.5 : id === "VOICE" ? 17.79 : 60;
+        return { sourceId: `s_${id}`, width: null, height: null, duration: seconds, hasAudio: audio, isImage: !audio, isAudio: audio, beatPeriod: 0.395, beatPhase: 0.07 };
+      },
+      submit: async (p) => (plans.push(p), `job${plans.length}`),
+    },
+    voice: { speak: async (s) => (spoken.push(s), { audioUrl: "https://assets.vidiq.com/v.mp3", seconds: 17.79 }), words: async () => parseWordLine(EN) as Word[] },
+    writer: { script: async (r) => ({ hook: "HOW A FLAT ROOF\\nGETS LOCKED DOWN", script: r.language === "en" ? EN.replace(/[\d.-]+ /g, "") : "Así se asegura un techo plano. Nuestro equipo extiende la membrana sobre las tablas nuevas. Luego cada costura se fija con placas y tornillos, fila por fila. Pregúntale a tu techero cómo está fijado tu techo. Comenta TECHO para una inspección gratis." }) },
+    settings: { get: async (k) => settings.get(k) ?? null, set: async (k, v) => void settings.set(k, v) },
+    fetch: (async () => new Response("VOICE")) as typeof fetch,
+    now: () => NOW,
+    ...over,
+  };
+  return { d, settings, plans, uploads, spoken };
+}
+
+test("a reel: kit uploaded once, fresh music per reel, plan in the approved shape", async () => {
+  const h = deps();
+  const maker = new ReelMaker(h.d);
+  const media = [mk("video", 30, 1), mk("video", 30, 2), mk("video", 30, 3)];
+  await maker.make({ media, language: "en", caption: "Seams fastened row by row.", hook: "", guide: "" });
+  await maker.make({ media, language: "es", caption: "Costuras fijadas.", hook: "", guide: "" });
+  const [en, es] = h.plans;
+  assert.equal(h.uploads.filter((u) => u === KIT_FILES.intro).length, 1, "intro uploaded once");
+  assert.notEqual(en!.musicSourceId, es!.musicSourceId, "different track per language");
+  assert.equal(en!.shots.length, en!.cuts.length + 3);
+  assert.equal(en!.shots[0]!.motion, "punch");
+  assert.equal(en!.shots.at(-1)!.motion, "pullout");
+  assert.equal(en!.hook, "HOW A FLAT ROOF\nGETS LOCKED DOWN");
+  assert.equal(en!.beatPeriod, 0.395);
+  assert.equal(en!.hookUntil, 2.14);
+  const usage = h.settings.get("clip_usage") as ClipUse[];
+  assert.equal(usage.filter((u) => u.language === "en").length, en!.shots.length);
+});
+
+test("a script that breaks a posting rule is refused before any credits are spent", async () => {
+  const h = deps({ writer: { script: async () => ({ hook: "FREE ROOF", script: "Insurance will pay for your new roof, we file your claim. Comment ROOF for a free inspection." }) } });
+  await assert.rejects(new ReelMaker(h.d).make({ media: [mk("video", 30, 1)], language: "en", caption: "", hook: "", guide: "" }), /broke a rule/);
+  assert.equal(h.spoken.length, 0);
+});

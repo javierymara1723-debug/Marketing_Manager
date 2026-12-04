@@ -36,6 +36,8 @@ export interface PipelineDeps {
   writer: DraftWriter;
   metricool: Pick<MetricoolClient, "createPost" | "getStatus">;
   log?: (msg: string) => void;
+  /** Approved-style reels (voice, music, intro/outro). Without it, reels fall back to the simple cut. */
+  reels?: { make(input: { media: MediaItem[]; language: Language; caption: string; hook: string; guide: string }): Promise<string> };
   /** Most files Claude judges per day, so a big backlog can't run up cost or fill the video server's disk. */
   analyzePerDay?: number;
 }
@@ -72,6 +74,8 @@ export function planReel(media: MediaItem[], body: string, language: Language, r
     });
   return { clips, captions };
 }
+
+const needsReelFor = (post: Post, media: MediaItem[]) => PLATFORM_INFO[post.platform].video || media.some((m) => m.kind === "video");
 
 export class Pipeline {
   private d: PipelineDeps;
@@ -187,7 +191,7 @@ export class Pipeline {
 
   /** Where a post's video or photo stands, in words the page can show. */
   async mediaState(post: Post): Promise<{ state: "waiting" | "rendering" | "done" | "failed"; error: string | null }> {
-    if (!post.mediaRef) return { state: "waiting", error: null };
+    if (!post.mediaRef) return post.error ? { state: "failed", error: post.error } : { state: "waiting", error: null };
     if (post.mediaRef.startsWith("source:")) return { state: "done", error: null };
     const job = await this.d.renderer.job(post.mediaRef.slice(4));
     if (job.status === "done") return { state: "done", error: null };
@@ -221,20 +225,27 @@ export class Pipeline {
       (m): m is MediaItem => !!m?.sourceId,
     );
     try {
-      const needsReel = PLATFORM_INFO[post.platform].video || media.some((m) => m.kind === "video");
+      const needsReel = needsReelFor(post, media);
       if (!needsReel) {
         if (!media[0]) throw new Error("No usable photo.");
         return await this.d.studio.setMediaRef(post.id, `source:${media[0].sourceId}`);
       }
-      const plan = planReel(media, post.body, post.language, await this.reelRules(), post.hook);
-      const key = createHash("sha256").update(JSON.stringify(plan)).digest("hex");
+      const rules = await this.reelRules();
+      const reels = this.d.reels;
+      const plan = reels ? null : planReel(media, post.body, post.language, rules, post.hook);
+      // One voiced reel per set of clips and language, shared by Facebook, TikTok and YouTube posts.
+      const key = createHash("sha256")
+        .update(JSON.stringify(plan ?? ["marva", post.mediaIds, post.language, post.hook, post.body]))
+        .digest("hex");
+      const make = () =>
+        reels ? reels.make({ media, language: post.language, caption: post.body, hook: post.hook, guide: rules.writingGuide }) : this.d.renderer.submit(plan!);
       // The promise is stored before awaiting, so posts prepared at the same moment share it.
       let pending = this.renders.get(key);
       const earlier = pending ? await pending.catch(() => null) : null;
       if (!earlier || (await this.d.renderer.job(earlier).catch(() => null))?.status === "failed") {
         if (pending === this.renders.get(key)) {
           if (this.renders.size > 500) this.renders.clear();
-          pending = this.d.renderer.submit(plan);
+          pending = make();
           this.renders.set(key, pending);
         } else pending = this.renders.get(key)!;
       }
@@ -242,6 +253,8 @@ export class Pipeline {
       return await this.d.studio.setMediaRef(post.id, `job:${jobId}`);
     } catch (err) {
       this.log(`media for post ${post.id}: ${(err as Error).message}`);
+      // A voiced reel costs vidIQ credits: record the failure instead of retrying every minute.
+      if (this.d.reels && needsReelFor(post, media)) return this.d.studio.setMediaError(post.id, (err as Error).message).catch(() => post);
       return post;
     }
   }
@@ -280,7 +293,7 @@ export class Pipeline {
         ["drafts", () => this.failStuckDrafts()],
         ["renders", async () => {
           for (const status of ["ready_for_review", "needs_fix"] as const)
-            for (const p of await this.d.repo.listPosts(status)) if (!p.mediaRef) await this.prepareMedia(p);
+            for (const p of await this.d.repo.listPosts(status)) if (!p.mediaRef && !p.error) await this.prepareMedia(p);
         }],
         ["metricool", () => syncStatuses({ studio: this.d.studio, repo: this.d.repo, metricool: this.d.metricool })],
       ];

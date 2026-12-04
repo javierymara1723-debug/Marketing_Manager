@@ -1,3 +1,4 @@
+import { SCRIPT_SYSTEM, ScriptSchema, scriptPrompt, type Script, type ScriptRequest } from "../reels/marvaReel.ts";
 import { z } from "zod";
 import type { Repository } from "../db/repository.ts";
 import type { Studio } from "../domain/studio.ts";
@@ -254,4 +255,15 @@ export async function draftBatch(
       return deps.studio.applyDraft(p.id, draft);
     }),
   );
+}
+
+/** Reel voiceover scripts (see reels/marvaReel.ts). */
+export class ClaudeScriptWriter {
+  private claude: ClaudeDraftWriter["claude"];
+  constructor(claude: ClaudeDraftWriter["claude"]) {
+    this.claude = claude;
+  }
+  script(req: ScriptRequest) {
+    return this.claude.structured({ system: SCRIPT_SYSTEM, prompt: scriptPrompt(req), schema: ScriptSchema, effort: "low", maxTokens: 3000 }) as Promise<Script>;
+  }
 }

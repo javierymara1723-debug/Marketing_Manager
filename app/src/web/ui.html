@@ -399,8 +399,9 @@ function postEditor(pr, nextIdx) {
   const isVideo = p.mediaRef ? p.mediaRef.startsWith("job:") : PLATFORM_IS_VIDEO(p.platform);
   const phone = $("div", { class: "phone" + (isVideo ? "" : " square") },
     p.status === "drafting" ? $("div", { class: "wait" }, $("span", { class: "dot spin" }), "Claude is writing this post...")
-      : media.state === "failed" ? $("div", { class: "wait" }, "The video didn't come out. ", media.error || "")
-      : media.state !== "done" ? $("div", { class: "wait" }, $("span", { class: "dot spin" }), isVideo ? "Making your video... about a minute" : "Getting the photo ready...")
+      : media.state === "failed" ? $("div", { class: "wait" }, "The video didn't come out. ", media.error || "", " ",
+          $("button", { class: "btn", onclick: act(() => api("POST", `/api/posts/${p.id}/remake`)) }, "Make it again"))
+      : media.state !== "done" ? $("div", { class: "wait" }, $("span", { class: "dot spin" }), isVideo ? "Making your video (voice, music, editing)... about 3 minutes" : "Getting the photo ready...")
       : isVideo ? $("video", { src: `/api/posts/${p.id}/preview`, controls: true, playsinline: true, preload: "metadata" })
       : $("img", { src: `/api/posts/${p.id}/preview`, alt: "Photo for this post" }));
   const title = $("div", { class: "row" }, mark(p.platform, 32), $("h2", {}, `${platformName(p.platform)} · ${LANGS[p.language]}`));

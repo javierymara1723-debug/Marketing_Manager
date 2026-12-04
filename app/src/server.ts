@@ -1,7 +1,8 @@
 // Production wiring. All secrets come from Hostinger environment variables.
 import { ClaudeClient } from "./ai/claude.ts";
-import { vidiqHealth } from "./integrations/vidiq.ts";
-import { ClaudeDraftWriter } from "./ai/drafts.ts";
+import { vidiqHealth, VidiqClient, VidiqVoice } from "./integrations/vidiq.ts";
+import { KIT_FILES, ReelMaker } from "./reels/marvaReel.ts";
+import { ClaudeDraftWriter, ClaudeScriptWriter } from "./ai/drafts.ts";
 import { ClaudeMediaJudge } from "./ai/selection.ts";
 import { createPool, migrate, MysqlRepository } from "./db/mysql.ts";
 import { Studio } from "./domain/studio.ts";
@@ -90,12 +91,23 @@ export async function start() {
   const claude = new ClaudeClient(); // reads ANTHROPIC_API_KEY
   need("ANTHROPIC_API_KEY");
   const renderer = new RendererClient({ baseUrl: need("RENDERER_URL").replace(/\/$/, ""), secret: need("RENDERER_SECRET") });
+  const drive = new DriveClient(JSON.parse(need("GOOGLE_SERVICE_ACCOUNT_B64").trim().startsWith("{") ? need("GOOGLE_SERVICE_ACCOUNT_B64") : Buffer.from(need("GOOGLE_SERVICE_ACCOUNT_B64").trim(), "base64").toString()));
+  // Approved-style reels need vidIQ for the voice; without the key, reels use the simple cut.
+  const reels = process.env.VIDIQ_API_KEY
+    ? new ReelMaker({
+        drive, renderer,
+        voice: new VidiqVoice(new VidiqClient(process.env.VIDIQ_API_KEY)),
+        writer: new ClaudeScriptWriter(claude),
+        settings: { get: (k) => repo.getSetting(k), set: (k, v) => repo.setSetting(k, v, "system") },
+      })
+    : undefined;
   const pipeline = new Pipeline({
+    reels,
     analyzePerDay: Number(process.env.ANALYZE_PER_DAY ?? 30),
     studio,
     repo,
     folderId: need("DRIVE_FOLDER_ID").trim(),
-    drive: new DriveClient(JSON.parse(need("GOOGLE_SERVICE_ACCOUNT_B64").trim().startsWith("{") ? need("GOOGLE_SERVICE_ACCOUNT_B64") : Buffer.from(need("GOOGLE_SERVICE_ACCOUNT_B64").trim(), "base64").toString())),
+    drive,
     renderer,
     judge: new ClaudeMediaJudge(claude),
     writer: new ClaudeDraftWriter(claude),
@@ -116,7 +128,17 @@ export async function start() {
         .then((j) => (j.version === 2 ? { ok: true, detail: "renderer v2" } : { ok: false, detail: "old renderer answering; v2 not installed yet" }))
         .catch((err) => ({ ok: false, detail: String(err.message) }));
       const vidiq = await vidiqHealth(process.env.VIDIQ_API_KEY);
-      return { ...out, renderer: r, vidiq };
+      // Can the studio's Google account read George's intro/outro, logo and music? (Shared separately from the inbox.)
+      const reelFiles = await Promise.all([
+        drive.listAudio(KIT_FILES.musicFolder).then((t) => t.length),
+        ...(["intro", "outro", "logo"] as const).map((k) => drive.download(KIT_FILES[k]).then(() => true, () => k)),
+      ]).then(([n, ...rest]) => {
+        const missing = rest.filter((x) => x !== true);
+        return missing.length || !n
+          ? { ok: false, detail: `Share with the studio's Google account: ${[...missing, ...(n ? [] : ["MusicForSocial folder"])].join(", ")}` }
+          : { ok: true, detail: `intro, outro, logo and ${n} music tracks readable` };
+      }, (err) => ({ ok: false, detail: `Share the MusicForSocial and REQUIRED intro/outro folders with the studio's Google account (${String(err.message).slice(0, 80)})` }));
+      return { ...out, renderer: r, vidiq, reelFiles };
     },
   });
   const port = Number(process.env.PORT ?? 3000);

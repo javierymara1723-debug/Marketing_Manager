@@ -78,14 +78,22 @@ export class DriveClient {
     return files.sort((a, b) => a.createdTime.localeCompare(b.createdTime));
   }
 
-  private async children(folderId: string): Promise<any[]> {
+  /** Audio files directly inside a folder (the music library), by name. */
+  async listAudio(folderId: string): Promise<DriveFile[]> {
+    if (!/^[A-Za-z0-9_-]+$/.test(folderId)) throw new Error("Bad folder id");
+    return (await this.children(folderId, "mimeType contains 'audio/'"))
+      .map((f) => ({ id: f.id, name: f.name, mimeType: f.mimeType, size: f.size ? Number(f.size) : null, createdTime: f.createdTime }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  private async children(folderId: string, kinds = "mimeType = 'application/vnd.google-apps.folder' or mimeType contains 'image/' or mimeType contains 'video/'"): Promise<any[]> {
     const out: any[] = [];
     let pageToken: string | undefined;
     do {
       const u = new URL("https://www.googleapis.com/drive/v3/files");
       u.searchParams.set(
         "q",
-        `'${folderId}' in parents and trashed = false and (mimeType = 'application/vnd.google-apps.folder' or mimeType contains 'image/' or mimeType contains 'video/')`,
+        `'${folderId}' in parents and trashed = false and (${kinds})`,
       );
       u.searchParams.set("fields", "nextPageToken, files(id, name, mimeType, size, createdTime)");
       u.searchParams.set("pageSize", "200");

@@ -202,6 +202,13 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     await deps.studio.retry(id, userOf(req)!);
     return deps.pipeline.send(id);
   });
+  // A person asks for a failed video again (a voiced reel is only retried when someone asks).
+  app.post("/api/posts/:id/remake", async (req) => {
+    const id = (req.params as { id: string }).id;
+    const post = await deps.studio.setMediaError(id, null);
+    if (post.mediaRef) throw new RuleError("This post already has its video.");
+    return deps.pipeline.prepareMedia(post);
+  });
   app.post("/api/tick", async () => (await deps.pipeline.tick(), { ok: true }));
 
   // The private render or photo, streamed through the app for signed-in people only.

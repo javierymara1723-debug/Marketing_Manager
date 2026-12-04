@@ -285,6 +285,13 @@ export class Studio {
     });
   }
 
+  /** The video for a post could not be made; kept on the post so it isn't retried (and charged) again on its own. */
+  setMediaError(id: string, error: string | null) {
+    return this.updateInPlace(id, (p) => {
+      p.error = error;
+    });
+  }
+
   private async updateInPlace(id: string, change: (p: Post) => void): Promise<Post> {
     const post = await this.repo.getPost(id);
     if (!post) throw new NotFoundError("Post");

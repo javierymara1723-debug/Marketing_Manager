@@ -1,0 +1,253 @@
+// Builds reels in the approved Marva style (George, Dec 3 2026; rules in reels/marva-reel-edit-rules.md):
+// "¡Qué dice mi gente!" intro WAV, voiceover with lit word captions, Drive music on the beat,
+// snap zooms and slow-mo, logo bug, "¡Puro 956!" outro with the big logo and contact lines.
+// Claude writes the script; vidIQ voices and times it; the video server renders it.
+import { z } from "zod";
+import type { Language } from "../domain/rules.ts";
+import { checkBody, isBlocking } from "../domain/rules.ts";
+import type { MediaItem } from "../domain/types.ts";
+import type { MarvaReelPlan, SourceInfo } from "../integrations/renderer.ts";
+import type { Word } from "../integrations/vidiq.ts";
+
+/** Fixed Drive files (REQUIRED intro/outro masters folder, logo, MusicForSocial). */
+export const KIT_FILES = {
+  intro: "1Dtrp4cmUPYEY3vJuHusbX0fiE_VpKHB-",
+  outro: "1RmqFcv32ayqyFkv4t7ghvHS6CM2F-FjS",
+  logo: "1T2yAEhk2eyoCz5-ZAUGQkXYSyuECDoIn",
+  musicFolder: "1FP3ufS68emepQMCtV1ckgwBDQyXaIn_w",
+} as const;
+
+export const KIT_KEY = "reel_kit";
+export const USAGE_KEY = "clip_usage";
+export const MUSIC_KEY = "music_usage";
+export const REUSE_DAYS = 90;
+const DAY = 86_400_000;
+
+type Src = { driveId: string; sourceId: string; seconds: number };
+type Track = Src & { name: string; beatPeriod: number; beatPhase: number };
+export interface Kit { intro: Src; outro: Src; logo: Src; music: Record<string, Track> }
+
+/** A section of a Drive video used in a reel, kept so it isn't reused in the same language for 90 days. */
+export interface ClipUse { driveId: string; language: Language; start: number; end: number; at: string }
+
+export interface ReelDeps {
+  drive: { download(fileId: string): Promise<Buffer>; listAudio(folderId: string): Promise<{ id: string; name: string }[]> };
+  renderer: { upload(bytes: Buffer): Promise<SourceInfo>; submit(plan: MarvaReelPlan): Promise<string> };
+  voice: { speak(script: string, language: Language): Promise<{ audioUrl: string; seconds: number }>; words(audioUrl: string): Promise<Word[]> };
+  writer: { script(input: ScriptRequest): Promise<Script> };
+  settings: { get(key: string): Promise<unknown>; set(key: string, value: unknown): Promise<void> };
+  fetch?: typeof fetch;
+  now?: () => Date;
+}
+
+// ------------------------------------------------------------------ script
+
+export const ScriptSchema = z.object({
+  hook: z.string().describe("Big on-screen hook, ALL CAPS, 2 lines separated by \\n, each line at most 20 characters."),
+  script: z.string().describe("The voiceover, 4 to 5 short spoken sentences, 40 to 55 words, ending with the call to action."),
+});
+export type Script = z.infer<typeof ScriptSchema>;
+export interface ScriptRequest { language: Language; facts: string[]; caption: string; hook: string; guide: string }
+
+export const SCRIPT_SYSTEM = `You write 15 to 20 second voiceovers for Marva Roofing reels (Rio Grande Valley, Texas). A real crew-member voice reads them over job footage.
+Structure: line 1 says what the viewer is watching ("This is how..."), 2 to 3 lines explain what the crew does and why it matters, then one line on what the homeowner should ask their roofer, then the call to action, exactly: "Comment ROOF for a free inspection." (English) or "Comenta TECHO para una inspección gratis." (Spanish).
+Plain spoken words only: no hashtags, emoji, phone numbers, websites, brand sign-off or stage directions. Spanish is natural Valley Spanish with "tú", written fresh, not translated.
+Describe only what the footage shows. Never name insurance companies, never promise insurance pays, never say Marva files or handles claims or covers deductibles.`;
+
+export function scriptPrompt(r: ScriptRequest): string {
+  return [
+    r.guide.trim() ? `Marva's writing rules (the rules above win on conflict):\n${r.guide.trim()}` : "",
+    `Language: ${r.language === "en" ? "English" : "Spanish"}.`,
+    "What the footage shows (use only these facts):",
+    ...r.facts.map((f, i) => `${i + 1}. ${f}`),
+    r.caption ? `The post caption, for the angle: """${r.caption}"""` : "",
+    r.hook ? `On-screen hook idea: """${r.hook}"""` : "",
+  ].filter(Boolean).join("\n");
+}
+
+const CTA = { en: /comment roof/i, es: /comenta techo/i };
+
+/** Asks for a script and checks it like any post; one retry with the problems listed. */
+export async function writeScript(writer: ReelDeps["writer"], req: ScriptRequest): Promise<Script> {
+  let last = "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const s = await writer.script(attempt ? { ...req, caption: `${req.caption}\nFix these problems in the last try: ${last}` } : req);
+    const problems = checkBody(s.script, req.language).filter((v) => v.severity === "block").map((v) => v.message);
+    if (!CTA[req.language].test(s.script)) problems.push(`End with the exact call to action for ${req.language}.`);
+    const words = s.script.trim().split(/\s+/).length;
+    if (words < 25 || words > 70) problems.push(`Use 40 to 55 words (got ${words}).`);
+    if (!problems.length && !isBlocking(checkBody(s.hook, req.language))) return { hook: cleanHook(s.hook), script: s.script.trim() };
+    last = problems.join(" ");
+  }
+  throw new Error(`The reel script broke a rule: ${last}`);
+}
+
+export const cleanHook = (h: string) =>
+  h.replace(/\\n/g, "\n").split("\n").map((l) => l.replace(/[{}\\]/g, "").trim().toUpperCase()).filter(Boolean).slice(0, 3)
+    .map((l) => (l.length > 30 ? l.slice(0, 30).replace(/\s+\S*$/, "") : l)).join("\n");
+
+// ------------------------------------------------------------------ timing
+
+/** Cuts on word starts about every 2 s: at a sentence or comma break after 1 s, anywhere after 2 s; nothing in the last second. */
+export function planCuts(words: Word[], voiceSeconds: number, maxBody = 17): number[] {
+  const cuts: number[] = [];
+  let last = 0;
+  for (let i = 1; i < words.length; i++) {
+    const t = words[i]![0];
+    if (t <= 0.5 || t >= voiceSeconds - 1.0) continue;
+    const sentence = /[.!?,;:]$/.test(words[i - 1]![2]);
+    const gap = t - last;
+    if ((sentence && gap >= 1.0) || gap >= 2.0) {
+      cuts.push(Math.round(t * 1000) / 1000);
+      last = t;
+    }
+  }
+  return cuts.slice(0, maxBody - 1);
+}
+
+// ------------------------------------------------------------------ shots
+
+// The approved cut's rhythm: punches with a white flash between steadier push-ins and slow-mo pans.
+const BODY_STYLE: [MarvaReelPlan["shots"][number]["motion"], 0.5 | 1, boolean][] = [
+  ["pushin", 1, false], ["pushin", 0.5, false], ["punch", 1, true], ["punchin", 1, false],
+  ["pushin", 0.5, false], ["panleft", 0.5, false], ["punch", 1, true], ["pushin", 1, false], ["panright", 0.5, false],
+];
+
+const overlaps = (a: number, b: number, c: number, d: number) => a < d && c < b;
+
+/**
+ * Picks a fresh section of footage for each shot. Videos first, round robin; a section used in this
+ * reel, or in this language within 90 days, is never used again. Photos fill in, each once.
+ */
+export function pickShots(
+  media: MediaItem[], needs: { seconds: number; motion: MarvaReelPlan["shots"][number]["motion"]; speed: 0.5 | 1; flash: boolean }[],
+  language: Language, usage: ClipUse[], now: Date,
+): { shots: MarvaReelPlan["shots"]; used: ClipUse[] } {
+  const cutoff = now.getTime() - REUSE_DAYS * DAY;
+  const taken = usage.filter((u) => u.language === language && Date.parse(u.at) >= cutoff);
+  const videos = media.filter((m) => m.sourceId && m.kind === "video" && (m.duration ?? 0) >= 1.5);
+  const photos = media.filter((m) => m.sourceId && m.kind === "photo");
+  const used: ClipUse[] = [];
+  const shots: MarvaReelPlan["shots"] = [];
+  let turn = 0;
+  for (const need of needs) {
+    const len = need.seconds * need.speed + 0.4;
+    let pick: MarvaReelPlan["shots"][number] | null = null;
+    for (let k = 0; k < videos.length && !pick; k++) {
+      const v = videos[(turn + k) % videos.length]!;
+      const busy = [...taken, ...used].filter((u) => u.driveId === v.driveFileId);
+      for (let start = 0.2; start + len <= v.duration! - 0.1; start += 0.5)
+        if (!busy.some((u) => overlaps(start, start + len, u.start, u.end))) {
+          pick = { sourceId: v.sourceId!, start: Math.round(start * 1000) / 1000, speed: need.speed, motion: need.motion, flash: need.flash };
+          used.push({ driveId: v.driveFileId, language, start: pick.start, end: Math.round((start + len) * 1000) / 1000, at: now.toISOString() });
+          turn = (turn + k + 1) % videos.length;
+          break;
+        }
+    }
+    if (!pick) {
+      const p = photos.find((ph) => !used.some((u) => u.driveId === ph.driveFileId));
+      if (!p) throw new Error("Not enough fresh footage for this reel. Pick more clips (sections already used in the last 90 days are skipped).");
+      pick = { sourceId: p.sourceId!, start: 0, speed: need.speed, motion: need.motion === "punch" ? "punchin" : need.motion, flash: need.flash };
+      used.push({ driveId: p.driveFileId, language, start: 0, end: 0, at: now.toISOString() });
+    }
+    shots.push(pick);
+  }
+  return { shots, used };
+}
+
+// ------------------------------------------------------------------ kit
+
+export class ReelMaker {
+  private d: ReelDeps;
+  constructor(deps: ReelDeps) {
+    this.d = deps;
+  }
+  private now() {
+    return this.d.now?.() ?? new Date();
+  }
+
+  private async upload(driveId: string): Promise<SourceInfo> {
+    return this.d.renderer.upload(await this.d.drive.download(driveId));
+  }
+
+  /** Intro, outro and logo on the video server (uploaded once, then remembered). */
+  async kit(): Promise<Kit> {
+    const kit = ((await this.d.settings.get(KIT_KEY)) ?? {}) as Partial<Kit>;
+    let changed = false;
+    for (const k of ["intro", "outro", "logo"] as const)
+      if (kit[k]?.driveId !== KIT_FILES[k]) {
+        const s = await this.upload(KIT_FILES[k]);
+        if (k !== "logo" && !s.isAudio) throw new Error(`The ${k} file is not audio.`);
+        kit[k] = { driveId: KIT_FILES[k], sourceId: s.sourceId, seconds: s.duration };
+        changed = true;
+      }
+    kit.music ??= {};
+    if (changed) await this.d.settings.set(KIT_KEY, kit);
+    return kit as Kit;
+  }
+
+  /** The Drive track used longest ago (never used first), uploaded and beat-measured on first use. */
+  async music(kit: Kit): Promise<Track> {
+    const tracks = await this.d.drive.listAudio(KIT_FILES.musicFolder);
+    if (!tracks.length) throw new Error("No music found in the MusicForSocial folder.");
+    const last = ((await this.d.settings.get(MUSIC_KEY)) ?? {}) as Record<string, string>;
+    const pick = [...tracks].sort((a, b) => (last[a.id] ?? "").localeCompare(last[b.id] ?? "") || a.name.localeCompare(b.name))[0]!;
+    let t = kit.music[pick.id];
+    if (!t) {
+      const s = await this.upload(pick.id);
+      t = { driveId: pick.id, name: pick.name, sourceId: s.sourceId, seconds: s.duration, beatPeriod: s.beatPeriod ?? 0.5, beatPhase: s.beatPhase ?? 0 };
+      kit.music[pick.id] = t;
+      await this.d.settings.set(KIT_KEY, kit);
+    }
+    await this.d.settings.set(MUSIC_KEY, { ...last, [pick.id]: this.now().toISOString() });
+    return t;
+  }
+
+  /** Script, voice, music and shots -> a render job on the video server. Returns the job id. */
+  async make(input: { media: MediaItem[]; language: Language; caption: string; hook: string; guide: string }): Promise<string> {
+    const { media, language } = input;
+    const facts = media.map((m) => m.description).filter((x): x is string => !!x);
+    if (!media.some((m) => m.sourceId)) throw new Error("No usable clips for this reel.");
+    const script = await writeScript(this.d.writer, { language, facts, caption: input.caption, hook: input.hook, guide: input.guide });
+    const kit = await this.kit();
+    const vo = await this.d.voice.speak(script.script, language);
+    const [words, audio] = await Promise.all([this.d.voice.words(vo.audioUrl), this.download(vo.audioUrl)]);
+    const voice = await this.d.renderer.upload(audio);
+    const cuts = planCuts(words, voice.duration);
+    const music = await this.music(kit);
+
+    // Shot lengths on the reel clock (renderer.reel_timeline), with room for beat snapping.
+    const voAt = kit.intro.seconds + 0.12;
+    const bounds = [voAt - 0.12, ...cuts.map((c) => voAt + c), voAt + voice.duration + 0.25];
+    const needs = [
+      { seconds: kit.intro.seconds + 0.25, motion: "punch" as const, speed: 1 as const, flash: true },
+      ...bounds.slice(1).map((b, i) => {
+        const [motion, speed, flash] = BODY_STYLE[i % BODY_STYLE.length]!;
+        return { seconds: b - bounds[i]! + 0.25, motion, speed, flash };
+      }),
+      { seconds: kit.outro.seconds + 0.1, motion: "pullout" as const, speed: 0.5 as const, flash: true },
+    ];
+    const usage = (((await this.d.settings.get(USAGE_KEY)) ?? []) as ClipUse[]).filter(
+      (u) => Date.parse(u.at) >= this.now().getTime() - REUSE_DAYS * DAY,
+    );
+    const { shots, used } = pickShots(media, needs, language, usage, this.now());
+    const plan: MarvaReelPlan = {
+      kind: "marva_reel",
+      introSourceId: kit.intro.sourceId, outroSourceId: kit.outro.sourceId, logoSourceId: kit.logo.sourceId,
+      voiceSourceId: voice.sourceId, musicSourceId: music.sourceId,
+      beatPeriod: Math.min(1.5, Math.max(0.25, music.beatPeriod)), musicPhase: Math.max(0, music.beatPhase), musicVolume: 0.2,
+      shots, cuts, words, hook: script.hook,
+      hookUntil: Math.min(4, Math.max(1.5, words.find((w) => /[.!?]$/.test(w[2]))?.[1] ?? 3)),
+      introText: "¡QUÉ DICE MI GENTE!", outroText: "¡PURO 956!", endLines: ["marvaroofing.com", "956-217-9989"],
+    };
+    const jobId = await this.d.renderer.submit(plan);
+    await this.d.settings.set(USAGE_KEY, [...usage, ...used]);
+    return jobId;
+  }
+
+  private async download(url: string): Promise<Buffer> {
+    const res = await (this.d.fetch ?? fetch)(url, { signal: AbortSignal.timeout(120_000) });
+    if (!res.ok) throw new Error(`Could not download the voiceover (${res.status}).`);
+    return Buffer.from(await res.arrayBuffer());
+  }
+}

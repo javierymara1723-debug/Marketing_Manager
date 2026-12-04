@@ -86,3 +86,58 @@ export async function vidiqHealth(key: string | undefined, f: typeof fetch = fet
     return { ok: false, detail: s === 401 || s === 403 ? "vidIQ refused the key (check it in hPanel)" : String((err as Error).message) };
   }
 }
+
+/** Approved voices (Dec 3): Chris for English, Francisco for Spanish. */
+export const VOICES = { en: "iP95p4xoKVk53GoZ742B", es: "EK54is7sa3aPFLD9BwCC" } as const;
+
+export type Word = [start: number, end: number, text: string];
+
+/** vidIQ transcript line "0.04 This 0.22 is 1.76-2.14 down." -> [[0.04, 0.22, "This"], ...]. */
+export function parseWordLine(s: string): Word[] {
+  const toks = s.trim().split(/\s+/);
+  const out: [number, number | null, string][] = [];
+  for (let i = 0; i + 1 < toks.length; i += 2) {
+    const [a, b] = toks[i]!.split("-").map(Number);
+    if (!Number.isFinite(a)) continue;
+    out.push([a!, b !== undefined && Number.isFinite(b) ? b : null, toks[i + 1]!]);
+  }
+  return out.map(([a, b, t], k) => [a, b ?? (out[k + 1]?.[0] ?? a + 0.4), t]);
+}
+
+/** Voice + word timings through vidIQ (about 29 credits per 1,000 characters). */
+export class VidiqVoice {
+  private c: VidiqClient;
+  private ready: Promise<void> | null = null;
+  private sleep: (ms: number) => Promise<void>;
+  constructor(client: VidiqClient, sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))) {
+    this.c = client; this.sleep = sleep;
+  }
+  private connect() {
+    this.ready ??= this.c.connect().catch((e) => { this.ready = null; throw e; });
+    return this.ready;
+  }
+  /** Waits for a background job; gives up after about 6 minutes. */
+  private async finish(started: any): Promise<any> {
+    if (started?.status === "completed" || (started?.result && !String(started?.message ?? "").includes("poll"))) return started.result;
+    for (let i = 0; i < 120; i++) {
+      await this.sleep(i < 10 ? 2000 : 4000);
+      const j = await this.c.call("vidiq_job_poll", { mcpJobId: started.mcpJobId });
+      if (j?.status === "completed") return j.result;
+      if (j?.status === "failed" || j?.refunded) throw new Error(`vidIQ job failed: ${j?.message ?? "no reason given"}`);
+    }
+    throw new Error("vidIQ took too long.");
+  }
+  async speak(script: string, language: "en" | "es"): Promise<{ audioUrl: string; seconds: number }> {
+    await this.connect();
+    const r = await this.finish(await this.c.call("vidiq_voiceover_generate", { script, voiceId: VOICES[language] }));
+    if (!r?.audioUrl) throw new Error("vidIQ sent no voiceover audio.");
+    return { audioUrl: r.audioUrl, seconds: Number(r.durationSeconds) || 0 };
+  }
+  async words(audioUrl: string): Promise<Word[]> {
+    await this.connect();
+    const r = await this.finish(await this.c.call("vidiq_edit_media", { op: "transcribe_media", sourceUrl: audioUrl }));
+    const words = (r?.lines ?? []).flatMap((l: any) => parseWordLine(String(l.words ?? "")));
+    if (!words.length) throw new Error("vidIQ could not time the voiceover words.");
+    return words;
+  }
+}

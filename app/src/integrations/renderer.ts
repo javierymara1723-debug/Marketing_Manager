@@ -20,7 +20,23 @@ export type RenderJob = {
   publicUrl: string | null;
 };
 
-export type SourceInfo = { sourceId: string; width: number; height: number; duration: number; hasAudio: boolean; isImage: boolean };
+export type SourceInfo = {
+  sourceId: string; width: number | null; height: number | null; duration: number; hasAudio: boolean; isImage: boolean;
+  isAudio?: boolean; beatPeriod?: number; beatPhase?: number;
+};
+
+/** The approved Marva reel style, rendered by the video server (renderer.py validate_reel). Times in words/cuts are seconds into the voiceover. */
+export interface MarvaReelPlan {
+  kind: "marva_reel";
+  introSourceId: string; outroSourceId: string; voiceSourceId: string; musicSourceId: string; logoSourceId: string;
+  beatPeriod: number; musicPhase: number; musicVolume: number;
+  shots: { sourceId: string; start: number; speed: 0.5 | 1; motion: "pushin" | "pullout" | "punch" | "punchin" | "panleft" | "panright"; flash: boolean }[];
+  cuts: number[];
+  words: [number, number, string][];
+  hook: string;
+  hookUntil?: number;
+  introText?: string; outroText?: string; endLines?: string[];
+}
 
 export const sha256hex = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
 
@@ -90,7 +106,7 @@ export class RendererClient {
     return data.frames.map((base64) => ({ mediaType: "image/jpeg", base64 }));
   }
 
-  submit(plan: ClipPlan) {
+  submit(plan: ClipPlan | MarvaReelPlan) {
     return this.call<{ jobId: string }>("POST", "/jobs", plan).then((d) => d.jobId);
   }
   job(jobId: string) {
