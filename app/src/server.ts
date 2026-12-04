@@ -22,6 +22,25 @@ const REQUIRED = [
   "GOOGLE_SERVICE_ACCOUNT_B64", "METRICOOL_TOKEN", "METRICOOL_USER_ID", "METRICOOL_BLOG_ID", "APP_USERS", "SESSION_SECRET",
 ];
 
+/** Decodes the key, signs in to Google, and lists the inbox folder. Reports the account email so the folder can be shared with it. */
+async function checkDrive(b64: string, folderId: string | undefined): Promise<{ ok: boolean; detail: string }> {
+  let sa: { client_email?: string; private_key?: string };
+  try {
+    const raw = b64.trim().startsWith("{") ? b64 : Buffer.from(b64.trim(), "base64").toString("utf8");
+    sa = JSON.parse(raw);
+  } catch {
+    return { ok: false, detail: "GOOGLE_SERVICE_ACCOUNT_B64 is not a valid base64 service-account JSON (it may have been cut off when pasting)." };
+  }
+  if (!sa.client_email || !sa.private_key) return { ok: false, detail: "The key JSON has no client_email or private_key; use the service account's JSON key file." };
+  if (!folderId) return { ok: false, detail: `Key OK for ${sa.client_email}; DRIVE_FOLDER_ID is not set.` };
+  try {
+    const files = await new DriveClient({ client_email: sa.client_email, private_key: sa.private_key }).listMedia(folderId.trim());
+    return { ok: true, detail: `Signed in as ${sa.client_email}; inbox folder readable, ${files.length} photos/videos in it.` };
+  } catch (err) {
+    return { ok: false, detail: `Signed in as ${sa.client_email}, but: ${(err as Error).message.slice(0, 200)}. Share the folder with that email as Viewer.` };
+  }
+}
+
 /** Until every setting is in place, show which ones are missing (names only) instead of crashing. */
 async function setupMode(missing: string[]) {
   const { default: Fastify } = await import("fastify");
@@ -35,6 +54,7 @@ async function setupMode(missing: string[]) {
     const e = process.env;
     if (e.METRICOOL_TOKEN && e.METRICOOL_USER_ID && e.METRICOOL_BLOG_ID)
       out.metricool = await new MetricoolClient({ token: e.METRICOOL_TOKEN, userId: e.METRICOOL_USER_ID, blogId: e.METRICOOL_BLOG_ID }).check();
+    if (e.GOOGLE_SERVICE_ACCOUNT_B64) out.drive = await checkDrive(e.GOOGLE_SERVICE_ACCOUNT_B64, e.DRIVE_FOLDER_ID);
     if (e.DB_USER && e.DB_PASSWORD && e.DB_NAME) {
       const pool = createPool();
       out.database = await pool.query("SELECT 1").then(() => ({ ok: true, detail: "connected" }), (err) => ({ ok: false, detail: String(err.message).slice(0, 200) }));
@@ -62,8 +82,8 @@ export async function start() {
   const pipeline = new Pipeline({
     studio,
     repo,
-    folderId: need("DRIVE_FOLDER_ID"),
-    drive: new DriveClient(JSON.parse(Buffer.from(need("GOOGLE_SERVICE_ACCOUNT_B64"), "base64").toString())),
+    folderId: need("DRIVE_FOLDER_ID").trim(),
+    drive: new DriveClient(JSON.parse(need("GOOGLE_SERVICE_ACCOUNT_B64").trim().startsWith("{") ? need("GOOGLE_SERVICE_ACCOUNT_B64") : Buffer.from(need("GOOGLE_SERVICE_ACCOUNT_B64").trim(), "base64").toString())),
     renderer,
     judge: new ClaudeMediaJudge(claude),
     writer: new ClaudeDraftWriter(claude),
