@@ -113,7 +113,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   app.get("/", async (_req, reply) => {
     const html = await readFile(new URL("./ui.html", import.meta.url), "utf8");
     reply.header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; media-src 'self'; img-src 'self' data:");
-    reply.type("text/html").send(html);
+    reply.header("Cache-Control", "no-store").type("text/html").send(html);
   });
 
   const attempts = new Map<string, { n: number; until: number }>();
