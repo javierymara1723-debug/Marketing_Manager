@@ -582,6 +582,22 @@ async function libraryView() {
   const n = (id) => items.filter((m) => inF(m, id)).length;
   const chip = (id, label) => $("button", { class: "chip", "aria-pressed": String(f === id), onclick: () => { S.libFilter = id; show(); } }, label);
   const act = (fn) => async (e) => { e.stopPropagation(); e.target.disabled = true; try { await fn(); show(); } catch (x) { toast(x.message); e.target.disabled = false; } };
+  // Select mode: tick many files, then one action for all of them.
+  const sel = S.libSel || (S.libSel = new Set());
+  const picking = !!S.libPicking;
+  for (const id of [...sel]) if (!shown.some((m) => m.id === id)) sel.delete(id);
+  const bulk = async (keep, reason) => {
+    const ids = [...sel];
+    const r = await api("POST", "/api/media/bulk", { ids, keep, ...(reason ? { reason } : {}) });
+    toast(`${r.changed} file${r.changed === 1 ? "" : "s"} ${keep ? "brought back" : "hidden for good"}.`);
+    sel.clear(); S.libPicking = false; show();
+  };
+  const selBar = picking && $("div", { class: "footer" }, $("div", { class: "in" },
+    $("button", { class: "btn", onclick: () => { sel.clear(); S.libPicking = false; show(); } }, "Cancel"),
+    $("button", { class: "btn", onclick: () => { shown.slice(0, 300).forEach((m) => sel.add(m.id)); show(true); } }, "Select all shown"),
+    $("span", { class: "sp" }), $("span", { class: "muted small note" }, `${sel.size} selected`),
+    f !== "rejected" && $("button", { class: "btn primary big", disabled: !sel.size, onclick: async () => { const reason = await askReason(`Don't use these ${sel.size}?`); if (reason) await bulk(false, "Don't use: " + reason).catch((x) => toast(x.message)); } }, "Don't use"),
+    f === "rejected" && $("button", { class: "btn primary big", disabled: !sel.size, onclick: () => bulk(true).catch((x) => toast(x.message)) }, "Use them anyway")));
   return [
     $("div", { class: "step-head" }, $("h1", {}, "Photo library"), $("p", {}, "Everything from the Drive folder and your uploads. Claude sorts each file into good to post or skipped. If you disagree, change it here. Files in Drive are never deleted.")),
     uploadBox(() => {}, () => { toast("Uploaded. Claude is checking it; look under Still sorting."); show(); }),
@@ -591,8 +607,19 @@ async function libraryView() {
       $("span", { class: "muted small" }, `Videos go first. ${n("new")} still waiting.`)),
     $("div", { class: "chips" }, chip("selected", `Good to post (${n("selected")})`), chip("used", `Used (${n("used")})`), chip("rejected", `Skipped (${n("rejected")})`), chip("new", `Still sorting (${n("new")})`),
       n("failed") > 0 && chip("failed", `Couldn't open (${n("failed")})`),
-      $("button", { class: "chip", onclick: async (e) => { e.target.disabled = true; e.target.textContent = "Checking..."; try { await api("POST", "/api/tick"); show(); } catch (x) { toast(x.message); } } }, "↻ Check Drive now")),
-    shown.length === 0 ? $("div", { class: "card empty" }, "Nothing here.") : $("div", { class: "pics" }, shown.slice(0, 300).map((m) => $("div", { class: "pic" },
+      $("button", { class: "chip", onclick: async (e) => { e.target.disabled = true; e.target.textContent = "Checking..."; try { await api("POST", "/api/tick"); show(); } catch (x) { toast(x.message); } } }, "↻ Check Drive now"),
+      ["selected", "rejected"].includes(f) && !picking && $("button", { class: "chip", onclick: () => { S.libPicking = true; show(true); } }, "☑ Select several")),
+    picking && $("p", { class: "muted" }, "Tap files to tick them, then use the button at the bottom."),
+    shown.length === 0 ? $("div", { class: "card empty" }, "Nothing here.") : $("div", { class: "pics" }, shown.slice(0, 300).map((m) => picking ? $("button", { class: "pic", "aria-pressed": String(sel.has(m.id)), onclick: (e) => {
+        sel.has(m.id) ? sel.delete(m.id) : sel.add(m.id);
+        const c = e.currentTarget; c.setAttribute("aria-pressed", String(sel.has(m.id))); c.querySelector(".num").textContent = sel.has(m.id) ? "✓" : "";
+        const note = document.querySelector(".footer .note"); if (note) note.textContent = `${sel.size} selected`;
+        const go = document.querySelector(".footer .btn.primary"); if (go) go.disabled = !sel.size;
+      } },
+      m.sourceId ? thumbOf(m.id) : $("div", { class: "ph" }), $("span", { class: "kind" }, m.kind === "video" ? "▶ Video" : "Photo"),
+      $("span", { class: "num" }, sel.has(m.id) ? "✓" : ""),
+      $("div", { class: "cap" }, m.status === "rejected" ? (m.rejectReason || "Skipped") : (m.description || m.name)))
+    : $("div", { class: "pic" },
       m.sourceId ? thumbOf(m.id) : $("div", { class: "ph" }), $("span", { class: "kind" }, m.kind === "video" ? "▶ Video" : "Photo"),
       m.usedAt && $("span", { class: "top" }, "✓ Used " + new Date(m.usedAt).toLocaleDateString([], { month: "short", day: "numeric" })),
       $("div", { class: "cap" }, m.status === "rejected" ? (m.rejectReason || "Skipped") : m.status === "failed" ? `${m.name}: ${m.rejectReason || "couldn't open it"}` : (m.description || m.name)),
@@ -601,6 +628,7 @@ async function libraryView() {
         m.status === "selected" && !m.usedAt && $("button", { class: "btn", onclick: act(() => dontUse(m.id)) }, "Don't use"),
         m.status === "failed" && $("button", { class: "btn", onclick: act(() => api("POST", `/api/media/${m.id}/retry`)) }, "Try again"))))),
     shown.length > 300 && $("p", { class: "muted" }, `Showing 300 of ${shown.length}.`),
+    selBar,
   ];
 }
 

@@ -164,6 +164,20 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const { keep, reason } = z.object({ keep: z.boolean(), reason: z.string().max(200).optional() }).parse(req.body);
     return deps.studio.overrideMedia(id, keep, userOf(req)!, reason ?? null);
   });
+  // Many files at once: "Don't use" (with a reason) or "Use it anyway". Files already in that state are skipped.
+  app.post("/api/media/bulk", async (req) => {
+    const { ids, keep, reason } = z.object({ ids: z.array(z.string()).min(1).max(500), keep: z.boolean(), reason: z.string().max(200).optional() }).parse(req.body);
+    let changed = 0;
+    for (const id of ids) {
+      try {
+        await deps.studio.overrideMedia(id, keep, userOf(req)!, reason ?? null);
+        changed++;
+      } catch {
+        // not found, or already in that state
+      }
+    }
+    return { changed, skipped: ids.length - changed };
+  });
   // A photo or video from the person's computer: the raw file is the body.
   app.register(async (scope) => {
     scope.addContentTypeParser(/^(image|video)\//, { parseAs: "buffer", bodyLimit: MAX_UPLOAD_BYTES }, (_req, body, done) => done(null, body));

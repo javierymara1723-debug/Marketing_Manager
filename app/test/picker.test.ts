@@ -170,3 +170,22 @@ test("files from a post that went out are Used and leave step 1", async () => {
   const lib = await h.pipeline.library();
   assert.equal(lib.media.find((m) => m.id === a!.id)!.usedAt, "2026-12-04T15:00:00Z");
 });
+
+test("bulk Don't use hides many files with one reason", async () => {
+  const repo = new MemoryRepository();
+  const studio = new Studio(repo);
+  const ids: string[] = [];
+  for (const n of ["a", "b", "c"]) {
+    const m = await studio.registerMedia({ driveFileId: n, name: `${n}.jpg`, mimeType: "image/jpeg" });
+    await studio.startAnalysis(m.id);
+    await studio.finishAnalysis(m.id, { keep: true, score: 80, description: "", roofSystem: null, reason: null });
+    ids.push(m.id);
+  }
+  await studio.overrideMedia(ids[2]!, false, "george");
+  const app = buildApp({ studio, repo, pipeline: {} as any, users: new Map([["george", hashPassword("correct horse battery")]]),
+    preview: () => ({ url: "", headers: {} }), sessionSecret: "s".repeat(32), secureCookies: true, fetch: fetch });
+  const cookie = `ss2_session=${makeSession("george", "s".repeat(32))}`;
+  const res = await app.inject({ method: "POST", url: "/api/media/bulk", headers: { cookie, "x-requested-with": "ss2" }, payload: { ids, keep: false, reason: "Don't use: Has music" } });
+  assert.deepEqual(res.json(), { changed: 2, skipped: 1 });
+  assert.equal((await repo.getMedia(ids[0]!))!.rejectReason, "Don't use: Has music");
+});
