@@ -111,6 +111,18 @@ export class MetricoolClient {
     return String(id);
   }
 
+  /** Read-only check that the token, user and brand work. Never creates anything. */
+  async check(): Promise<{ ok: boolean; detail: string }> {
+    try {
+      const data = await this.call("GET", "/admin/simpleProfiles");
+      const brands = Array.isArray(data) ? data : (data?.data ?? []);
+      const found = brands.some((b: any) => String(b?.id ?? b?.blogId) === this.cfg.blogId);
+      return { ok: true, detail: found ? "connected, brand found" : `connected (${brands.length} brands)` };
+    } catch (err) {
+      return { ok: false, detail: (err as Error).message.slice(0, 200) };
+    }
+  }
+
   async getStatus(id: string): Promise<string | null> {
     const data = await this.call("GET", `/v2/scheduler/posts/${encodeURIComponent(id)}`);
     const providers = data?.data?.providers ?? data?.providers ?? [];
