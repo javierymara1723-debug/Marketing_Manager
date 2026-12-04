@@ -190,3 +190,21 @@ test("coming back from step 3 keeps reels that worked and redoes only the failed
   assert.equal(again.length, 4);
   assert.ok(again.every((p) => p.mediaRef && !p.error));
 });
+
+test("a finished reel can be redone with more clips; the posts sharing it all get the new one", async () => {
+  const h = harness();
+  await h.pipeline.tick();
+  const [video, photo] = [...(await h.repo.listMedia("selected"))].sort((a) => (a.kind === "video" ? -1 : 1));
+  const made: string[] = [];
+  const released: string[] = [];
+  (h.pipeline as any).d.reels = {
+    make: async (i: { media: { id: string }[] }) => (made.push(String(i.media.length)), `job_${made.length}_aaaaaaaaaaaaaaaaaa`),
+    release: async (j: string) => void released.push(j),
+  };
+  const posts = await h.pipeline.createPosts({ mediaIds: [video!.id], platforms: ["tiktok_video", "youtube_short"], languages: ["en"], angle: null });
+  const ref = (await h.repo.getPost(posts[0]!.id))!.mediaRef;
+  const again = await h.pipeline.continuePosts({ postIds: posts.map((p) => p.id), redoIds: posts.map((p) => p.id), mediaIds: [video!.id, photo!.id], platforms: ["tiktok_video", "youtube_short"], languages: ["en"], angle: null });
+  assert.deepEqual(made, ["1", "2"], "made once, then once more with 2 clips");
+  assert.deepEqual(released, [ref!.slice(4)]);
+  assert.ok(again.every((p) => p.mediaRef === "job:job_2_aaaaaaaaaaaaaaaaaa" && p.mediaIds.length === 2));
+});

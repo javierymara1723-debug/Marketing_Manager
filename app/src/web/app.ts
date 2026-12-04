@@ -40,6 +40,8 @@ const PostInput = z.object({
   angle: z.string().max(300).nullable().default(null),
   /** Set when a person comes back from step 3: keep what worked, redo only what failed. */
   postIds: z.array(z.string()).max(40).optional(),
+  /** Finished reels to make again with the new clips. */
+  redoIds: z.array(z.string()).max(40).optional(),
 });
 const EditInput = z.object({ body: z.string().min(1).max(3000), topicTag: z.string().max(60), sitePath: z.string().max(200).nullable().optional(), hook: z.string().max(120).optional() });
 const ApproveInput = z.object({ scheduledFor: z.string().datetime({ offset: true }).nullable().default(null) });
@@ -211,8 +213,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const input = PostInput.parse(req.body);
     const off = input.platforms.filter((p) => !enabledPlatforms().includes(p));
     if (off.length) throw new RuleError(`Not turned on yet: ${off.map((p) => PLATFORM_INFO[p].label).join(", ")}.`);
-    const { postIds, ...rest } = input;
-    return postIds?.length ? deps.pipeline.continuePosts({ ...rest, postIds }) : deps.pipeline.startPosts(rest);
+    const { postIds, redoIds, ...rest } = input;
+    return postIds?.length ? deps.pipeline.continuePosts({ ...rest, postIds, redoIds }) : deps.pipeline.startPosts(rest);
   });
   // The guided flow polls this while Claude writes and the video renders.
   app.get("/api/posts/:id/progress", async (req) => {

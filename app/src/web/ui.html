@@ -408,7 +408,8 @@ async function step2() {
         e.target.disabled = true; e.target.textContent = "Starting...";
         try {
           // Coming back from step 3 sends the posts already made: good ones are kept, only failed videos are redone.
-          const posts = await api("POST", "/api/posts", { mediaIds: w.mediaIds, platforms: w.platforms, languages: w.languages, angle: w.angle.trim() || null, ...(w.postIds.length ? { postIds: w.postIds } : {}) });
+          const posts = await api("POST", "/api/posts", { mediaIds: w.mediaIds, platforms: w.platforms, languages: w.languages, angle: w.angle.trim() || null, ...(w.postIds.length ? { postIds: w.postIds, redoIds: w.redo || [] } : {}) });
+          w.redo = [];
           w.postIds = posts.map((p) => p.id); w.active = 0; w.step = 3; window.scrollTo(0, 0); rerender();
         } catch (x) { toast(x.message); e.target.disabled = false; e.target.textContent = "Try again"; }
       },
@@ -500,8 +501,16 @@ function postEditor(pr, nextIdx) {
     if (!reason) return;
     try { await api("POST", `/api/posts/${p.id}/reject`, { reason }); rerender(); } catch (x) { toast(x.message); }
   } }, "Remove this post");
+  // A finished reel the person doesn't like: back to step 1 to add clips; every post sharing it gets the new one.
+  const redo = isVideo && media.state === "done" && editable && p.mediaRef?.startsWith("job:") && $("div", { class: "row", style: "margin:8px 0" },
+    $("button", { class: "btn", onclick: () => {
+      w.redo = w.postIds.filter((id) => w.progress[id]?.post.mediaRef === p.mediaRef);
+      w.step = 1; window.scrollTo(0, 0); rerender();
+      toast("Add more photos or videos, then Next and Continue. The voice is reused: no new credits.");
+    } }, "↺ Redo video with more clips"),
+    $("span", { class: "muted small" }, "Keeps the voice, so no new credits."));
   return $("div", { class: "card review" }, phone,
-    $("div", {}, title,
+    $("div", {}, title, redo,
       p.error && $("div", { class: "problems block" }, p.error),
       blocks.length > 0 && $("div", { class: "problems block" }, $("strong", {}, "Fix this before it can post:"), $("ul", {}, blocks.map((v) => $("li", {}, v.message)))),
       warns.length > 0 && $("div", { class: "problems warn" }, $("strong", {}, "Double-check:"), $("ul", {}, warns.map((v) => $("li", {}, v.message)))),

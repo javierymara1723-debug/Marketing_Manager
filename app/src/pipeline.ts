@@ -104,6 +104,8 @@ export class Pipeline {
   private analyzed = { day: "", count: 0 };
   /** Same clips and captions = same video: posts that share them share one render. */
   private renders = new Map<string, Promise<string>>();
+  /** Reels a person asked to redo: never handed out again. */
+  private replaced = new Set<string>();
 
   async reelRules(): Promise<ReelRules> {
     return readReelRules(await this.d.repo.getSetting(REEL_RULES_KEY).catch(() => null));
@@ -311,14 +313,23 @@ export class Pipeline {
    * Posts whose video failed get the new clips and are made again; their paid voice is reused.
    * Places or languages that are new get new posts. Returns the posts in step 3's order.
    */
-  async continuePosts(input: { postIds: string[]; mediaIds: string[]; platforms: Platform[]; languages: Language[]; angle: string | null }) {
+  async continuePosts(input: { postIds: string[]; mediaIds: string[]; platforms: Platform[]; languages: Language[]; angle: string | null; redoIds?: string[] }) {
     const existing = (await Promise.all(input.postIds.map((id) => this.d.repo.getPost(id)))).filter(
       (p): p is Post => !!p && p.status !== "rejected" && input.platforms.includes(p.platform) && input.languages.includes(p.language),
     );
     const out: Post[] = [];
     const redo: Post[] = [];
     for (const p of existing) {
-      if (!p.mediaRef && p.error && ["needs_fix", "ready_for_review"].includes(p.status)) {
+      const open = ["needs_fix", "ready_for_review"].includes(p.status);
+      // A finished reel the person wants redone with these clips: the paid voice is reused, only the edit is new.
+      if (open && p.mediaRef?.startsWith("job:") && input.redoIds?.includes(p.id)) {
+        const old = p.mediaRef.slice(4);
+        if (!this.replaced.has(old)) await this.d.reels?.release?.(old).catch(() => {});
+        this.replaced.add(old);
+        await this.d.studio.setMediaRef(p.id, null);
+        await this.d.studio.setMediaIds(p.id, input.mediaIds);
+        redo.push(await this.d.studio.setMediaError(p.id, null));
+      } else if (!p.mediaRef && p.error && open) {
         await this.d.studio.setMediaIds(p.id, input.mediaIds);
         redo.push(await this.d.studio.setMediaError(p.id, null));
       } else out.push(p);
@@ -391,7 +402,7 @@ export class Pipeline {
       // The promise is stored before awaiting, so posts prepared at the same moment share it.
       let pending = this.renders.get(key);
       const earlier = pending ? await pending.catch(() => null) : null;
-      if (!earlier || (await this.d.renderer.job(earlier).catch(() => null))?.status === "failed") {
+      if (!earlier || this.replaced.has(earlier) || (await this.d.renderer.job(earlier).catch(() => null))?.status === "failed") {
         if (earlier) await this.d.reels?.release?.(earlier).catch(() => {});
         if (pending === this.renders.get(key)) {
           if (this.renders.size > 500) this.renders.clear();
