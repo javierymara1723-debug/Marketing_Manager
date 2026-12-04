@@ -149,7 +149,10 @@
   .slot.picked { background:var(--brand-soft); border-radius:10px; }
   .slot.open.target, .slotchip.target { cursor:pointer; background:var(--ok-soft); border-radius:10px; }
   .slot.open.over, .slotchip.over { background:var(--ok-soft); outline:2px dashed var(--ok); border-radius:10px; }
-  body.dragging .slot.open, body.dragging .slotchip { outline:2px dashed var(--line); border-radius:10px; }
+  body.dragging, body.dragging * { cursor:grabbing !important; user-select:none; }
+  body.dragging [data-drop] { outline:2px dashed var(--line); outline-offset:-2px; border-radius:10px; }
+  [data-drop].over { background:var(--ok-soft) !important; outline:2px dashed var(--ok) !important; }
+  .ghost { position:fixed; z-index:50; pointer-events:none; background:var(--card); border:1px solid var(--line); box-shadow:0 8px 24px rgba(0,0,0,.2); border-radius:10px; padding:6px 10px; font-size:14px; }
   .open-chips { gap:6px; }
   .slotchip { font-size:14px; padding:4px 10px; }
   .pickup { position:sticky; top:0; z-index:6; display:flex; gap:10px; align-items:center; justify-content:space-between; background:var(--ink); color:var(--bg); padding:10px 14px; border-radius:12px; margin-bottom:12px; }
@@ -653,13 +656,49 @@ async function planView() {
     try { const r = await api("POST", "/api/plan/move", { entry, to: at }); toast(`Moved to ${fmtWhen(r.at)}.`); } catch (x) { toast(x.message); }
     show();
   };
-  const dropZone = (at, props, ...kids) => $("div", {
-    ...props,
-    ondragover: (e) => { e.preventDefault(); e.currentTarget.classList.add("over"); },
-    ondragleave: (e) => e.currentTarget.classList.remove("over"),
-    ondrop: (e) => { e.preventDefault(); const id = e.dataTransfer.getData("text/plain"); if (id) moveTo(id, at); },
-    onclick: () => S.pickup && moveTo(S.pickup.entry, at),
-  }, ...kids);
+  const byEntry = new Map(data.days.flatMap((d) => d.items).map((it) => [it.entry, it]));
+  // Dropped on a time: move there. Dropped on another post: swap the two (if that one can move too).
+  const dropOn = async (it, at, targetEntry) => {
+    if (targetEntry === it.entry) return;
+    const other = targetEntry && byEntry.get(targetEntry);
+    S.pickup = null;
+    try {
+      await api("POST", "/api/plan/move", { entry: it.entry, to: at });
+      if (other && other.canMove) { await api("POST", "/api/plan/move", { entry: other.entry, to: it.at }); toast(`Swapped: now at ${timeOf(at)} and ${timeOf(it.at)}.`); }
+      else toast(`Moved to ${fmtWhen(at)}.`);
+    } catch (x) { toast(x.message); }
+    show();
+  };
+  // Mouse drag built from pointer events (works the same in Safari, Chrome, Firefox and Edge).
+  // Phones use the ⇅ Move button and a tap instead, so the page still scrolls normally.
+  const draggable = (el, it) => {
+    el.addEventListener("pointerdown", (e) => {
+      if (e.pointerType !== "mouse" || e.button !== 0 || e.target.closest("button,select,input,a,label,option")) return;
+      e.preventDefault();
+      const sx = e.clientX, sy = e.clientY; let ghost = null, over = null;
+      const move = (ev) => {
+        if (!ghost) {
+          if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 6) return;
+          ghost = $("div", { class: "ghost" }, $("span", { class: "topic", style: `background:${TOPIC_COLOR[it.topic] || "#9ca3af"}` }, it.topicLabel), " ", LANGS[it.lang], " · ", timeOf(it.at));
+          document.body.append(ghost); document.body.classList.add("dragging"); el.classList.add("picked");
+        }
+        ghost.style.left = ev.clientX + 14 + "px"; ghost.style.top = ev.clientY + 14 + "px";
+        const hit = document.elementFromPoint(ev.clientX, ev.clientY)?.closest("[data-drop]");
+        const next = hit && hit !== el ? hit : null;
+        if (next !== over) { over?.classList.remove("over"); over = next; over?.classList.add("over"); }
+        if (ev.clientY < 70) window.scrollBy(0, -24); else if (ev.clientY > window.innerHeight - 120) window.scrollBy(0, 24);
+      };
+      const up = () => {
+        document.removeEventListener("pointermove", move); document.removeEventListener("pointerup", up); document.removeEventListener("pointercancel", up);
+        if (!ghost) return;
+        ghost.remove(); document.body.classList.remove("dragging"); el.classList.remove("picked"); over?.classList.remove("over");
+        if (over) dropOn(it, over.dataset.drop, over.dataset.entry || null);
+      };
+      document.addEventListener("pointermove", move); document.addEventListener("pointerup", up); document.addEventListener("pointercancel", up);
+    });
+    return el;
+  };
+  const dropZone = (at, props, ...kids) => $("div", { ...props, "data-drop": at, onclick: () => S.pickup && moveTo(S.pickup.entry, at) }, ...kids);
   const openRow = (at) => dropZone(at, { class: "slot open" + (S.pickup ? " target" : "") }, $("div", { class: "time" }, timeOf(at)),
     $("span", { class: "muted small" }, S.pickup ? "Tap to put it here" : "Open slot"));
   const row = (it) => {
@@ -667,10 +706,8 @@ async function planView() {
     const platforms = it.posts.length ? [...new Set(it.posts.map((p) => p.platform))] : [];
     const state = { planned: ["Planned", "warn"], sent: ["In Metricool", "ok"], posted: ["Posted", "ok"], other: [it.draft ? "Made elsewhere (Metricool draft)" : "Made elsewhere", ""] }[it.state];
     const picked = S.pickup?.entry === it.entry;
-    return $("div", { class: "slot" + (it.state === "other" ? " ext" : "") + (it.canMove ? " drag" : "") + (picked ? " picked" : ""),
-      draggable: it.canMove ? "true" : false,
-      ondragstart: (e) => { e.dataTransfer.setData("text/plain", it.entry); e.dataTransfer.effectAllowed = "move"; document.body.classList.add("dragging"); },
-      ondragend: () => document.body.classList.remove("dragging") },
+    const el = $("div", { class: "slot" + (it.state === "other" ? " ext" : "") + (it.canMove ? " drag" : "") + (picked ? " picked" : ""),
+      "data-drop": it.state === "planned" || it.state === "other" ? it.at : false, "data-entry": it.entry },
       $("div", { class: "time" }, timeOf(it.at), it.canMove && $("button", { class: "btn small grab", title: "Move to another time", onclick: () => { S.pickup = picked ? null : { entry: it.entry, label: `${it.topicLabel} (${LANGS[it.lang]}) at ${timeOf(it.at)}` }; show(true); } }, picked ? "Cancel" : "⇅ Move")),
       it.mediaId ? thumbOf(it.mediaId) : $("div", { class: "ph" }),
       $("div", { class: "body" },
@@ -688,6 +725,7 @@ async function planView() {
               !it.topic && $("option", { value: "", selected: true, disabled: true }, "Pick one"),
               data.topics.map((t) => $("option", { value: t.id, selected: t.id === it.topic }, t.label)))),
           it.state === "planned" && $("button", { class: "btn small", onclick: busy(async () => { await api("POST", "/api/plan/remove", { piece: it.piece }); toast("Taken out of the plan. It's back under Waiting for your OK on Home."); }) }, "Take out of plan"))));
+    return it.canMove ? draggable(el, it) : el;
   };
   const dayCard = (d) => {
     const near = (t) => d.items.some((it) => Math.abs(Date.parse(it.at) - Date.parse(t)) < 30 * 60e3);
@@ -712,7 +750,7 @@ async function planView() {
         $("li", {}, $("b", {}, "In Metricool: "), "sent. Metricool posts it at that time."),
         $("li", {}, $("b", {}, "Made elsewhere: "), "already in Metricool from another tool or by hand. Claude plans around it. Set its topic so the spacing rules can see it."),
         $("li", {}, $("b", {}, "Open slot: "), "a free time. New posts you approve go into these."),
-        $("li", {}, $("b", {}, "Moving a post yourself: "), "drag it onto an open time, or press ⇅ Move and then tap an open time. If the new time breaks a rule, you'll see ⚠."),
+        $("li", {}, $("b", {}, "Moving a post yourself: "), "drag it onto an open time (or onto another post to swap them), or press ⇅ Move and then tap an open time. If the new time breaks a rule, you'll see ⚠."),
         $("li", {}, $("b", {}, "⚠ "), "two posts are too close, or the same topic runs back to back. Press Move it (or Fix spacing for the whole day) and Claude picks a better open slot."))),
     $("div", { class: "steps-mini", style: "margin-bottom:16px" }, ["Make posts (they land here)", "Look over each day", "Send to Metricool"].map((t, i) => $("span", {}, $("b", {}, i + 1), t))),
     S.pickup && $("div", { class: "pickup" }, $("span", {}, `Moving ${S.pickup.label}. Tap an open time below.`),
