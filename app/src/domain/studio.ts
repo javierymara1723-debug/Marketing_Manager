@@ -1,3 +1,4 @@
+import { applySpanishGlossary } from "./glossary.ts";
 import { randomUUID } from "node:crypto";
 import type { Repository } from "../db/repository.ts";
 import type { MediaItem, MediaKind, Post } from "./types.ts";
@@ -210,6 +211,10 @@ export class Studio {
   }
 
   private applyContent(p: Post, content: DraftContent) {
+    // Marva's Spanish words (e.g. "papel sintético"), whoever wrote the text.
+    if (p.language === "es")
+      content = { ...content, body: applySpanishGlossary(content.body), ...(content.hook !== undefined ? { hook: applySpanishGlossary(content.hook) } : {}),
+        ...(content.title !== undefined ? { title: applySpanishGlossary(content.title) } : {}) };
     p.body = content.body.trim();
     p.topicTag = content.topicTag.trim();
     if (content.sitePath !== undefined) p.sitePath = content.sitePath;

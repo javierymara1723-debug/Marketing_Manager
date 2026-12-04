@@ -5,6 +5,7 @@
 import { z } from "zod";
 import type { Language } from "../domain/rules.ts";
 import { checkBody, isBlocking } from "../domain/rules.ts";
+import { applySpanishGlossary, SPANISH_GLOSSARY } from "../domain/glossary.ts";
 import type { MediaItem } from "../domain/types.ts";
 import type { MarvaReelPlan, SourceInfo } from "../integrations/renderer.ts";
 import type { Word } from "../integrations/vidiq.ts";
@@ -59,7 +60,8 @@ export interface ScriptRequest { language: Language; facts: string[]; caption: s
 export const SCRIPT_SYSTEM = `You write 15 to 20 second voiceovers for Marva Roofing reels (Rio Grande Valley, Texas). A real crew-member voice reads them over job footage.
 Structure: line 1 says what the viewer is watching ("This is how..."), 2 to 3 lines explain what the crew does and why it matters, then one line on what the homeowner should ask their roofer, then the call to action, exactly: "Comment ROOF for a free inspection." (English) or "Comenta TECHO para una inspección gratis." (Spanish).
 Plain spoken words only: no hashtags, emoji, phone numbers, websites, brand sign-off or stage directions. Spanish is natural Valley Spanish with "tú", written fresh, not translated.
-Describe only what the footage shows. Never name insurance companies, never promise insurance pays, never say Marva files or handles claims or covers deductibles.`;
+Describe only what the footage shows. Never name insurance companies, never promise insurance pays, never say Marva files or handles claims or covers deductibles.
+${SPANISH_GLOSSARY}`;
 
 export function scriptPrompt(r: ScriptRequest): string {
   return [
@@ -78,7 +80,8 @@ const CTA = { en: /comment roof/i, es: /comenta techo/i };
 export async function writeScript(writer: ReelDeps["writer"], req: ScriptRequest): Promise<Script> {
   let last = "";
   for (let attempt = 0; attempt < 2; attempt++) {
-    const s = await writer.script(attempt ? { ...req, caption: `${req.caption}\nFix these problems in the last try: ${last}` } : req);
+    let s = await writer.script(attempt ? { ...req, caption: `${req.caption}\nFix these problems in the last try: ${last}` } : req);
+    if (req.language === "es") s = { hook: applySpanishGlossary(s.hook), script: applySpanishGlossary(s.script) };
     const problems = checkBody(s.script, req.language).filter((v) => v.severity === "block").map((v) => v.message);
     if (!CTA[req.language].test(s.script)) problems.push(`End with the exact call to action for ${req.language}.`);
     const words = s.script.trim().split(/\s+/).length;

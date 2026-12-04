@@ -1,3 +1,4 @@
+import { SPANISH_GLOSSARY } from "../domain/glossary.ts";
 import { SCRIPT_SYSTEM, ScriptSchema, scriptPrompt, type Script, type ScriptRequest } from "../reels/marvaReel.ts";
 import { z } from "zod";
 import type { Repository } from "../db/repository.ts";
@@ -100,6 +101,8 @@ export function batchPrompt(r: BatchRequest): string {
 export const DRAFT_SYSTEM = `You write social posts for Marva Roofing, a family- and veteran-owned roofer in Edinburg, Texas, serving the Rio Grande Valley.
 
 ${RULES_FOR_PROMPT}
+
+${SPANISH_GLOSSARY}
 
 Your text is checked automatically after you write it. A post that breaks a rule is sent back to you once with the problems listed; after that a person fixes it by hand.`;
 
