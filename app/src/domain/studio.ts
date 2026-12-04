@@ -103,7 +103,7 @@ export class Studio {
   }
 
   startAnalysis(id: string) {
-    return this.moveMedia(id, "analyzing", "system");
+    return this.moveMedia(id, "analyzing", "system", (m) => { m.rejectReason = null; });
   }
 
   /** Records where the renderer keeps its copy. Only while analyzing. */
@@ -137,13 +137,15 @@ export class Studio {
   }
 
   failAnalysis(id: string, error: string) {
-    return this.moveMedia(id, "failed", "system", () => {}, error);
+    return this.moveMedia(id, "failed", "system", (m) => { m.rejectReason = error.slice(0, 300); }, error);
   }
 
-  overrideMedia(id: string, keep: boolean, actor: string) {
+  /** A person (or a later check) decides. The reason stays with the file, so it is never picked again. */
+  overrideMedia(id: string, keep: boolean, actor: string, reason: string | null = null) {
+    const why = reason?.trim().slice(0, 200) || "Rejected by a person";
     return this.moveMedia(id, keep ? "selected" : "rejected", actor, (m) => {
-      m.rejectReason = keep ? null : "Rejected by a person";
-    });
+      m.rejectReason = keep ? null : why;
+    }, keep ? null : why);
   }
 
   // ---------- posts ----------

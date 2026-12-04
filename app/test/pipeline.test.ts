@@ -29,7 +29,7 @@ function harness() {
       job: async (id) => ({ jobId: id, status: jobs.get(id)!, error: null, duration: 8, publicUrl: null }),
       publishRef: async (ref) => `https://video.marvaroofing.com/out/${ref.length}.mp4`,
     },
-    judge: { judge: async ({ item }) => ({ keep: true, score: 85, description: `Clear shot: ${item.name}`, roofSystem: "shingles", reason: null, privacyConcern: false }) },
+    judge: { judge: async ({ item }) => ({ keep: true, score: 85, description: `Clear shot: ${item.name}`, roofSystem: "shingles", reason: null, privacyConcern: false, bakedInEdits: false }) },
     writer: {
       write: async (r: DraftRequest) => ({ body: r.language === "es" ? "Las ventilas sacan el aire caliente. Pregunta por la ventilación." : "Ridge vents let hot air out. Ask about attic airflow.", topicTag: "Vents", sitePath: null }),
       writeBatch: async () => {

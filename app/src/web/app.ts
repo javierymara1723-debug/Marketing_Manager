@@ -6,7 +6,7 @@ import type { Repository } from "../db/repository.ts";
 import { ConflictError, NotFoundError, RuleError, type Studio } from "../domain/studio.ts";
 import { TransitionError, MEDIA_STATUSES, POST_STATUSES, POST_STATUS_LABEL } from "../domain/status.ts";
 import { LANGUAGES, PLATFORMS, PLATFORM_INFO, type Platform } from "../domain/rules.ts";
-import type { Pipeline } from "../pipeline.ts";
+import { MAX_UPLOAD_BYTES, type Pipeline } from "../pipeline.ts";
 import { DEFAULT_REEL_RULES, REEL_RULES_KEY, ReelRulesSchema } from "../domain/reelRules.ts";
 import { checkPassword, makeSession, readSession, sessionCookie } from "./auth.ts";
 
@@ -16,7 +16,7 @@ const INSTALL_UNTIL = Date.parse("2026-12-07T00:00:00Z");
 export interface AppDeps {
   studio: Studio;
   repo: Repository;
-  pipeline: Pick<Pipeline, "createPosts" | "startPosts" | "prepareMedia" | "reelRules" | "mediaState" | "thumb" | "approveAndSend" | "send" | "tick" | "reanalyze">;
+  pipeline: Pick<Pipeline, "createPosts" | "startPosts" | "prepareMedia" | "reelRules" | "mediaState" | "thumb" | "approveAndSend" | "send" | "tick" | "reanalyze" | "pickable" | "addUpload">;
   preview: (mediaRef: string) => { url: string; headers: Record<string, string> };
   users: Map<string, string>;
   sessionSecret: string;
@@ -151,10 +151,22 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const { status } = z.object({ status: z.enum(MEDIA_STATUSES).optional() }).parse(req.query);
     return deps.repo.listMedia(status);
   });
+  // Step 1's list: good files, one per group of look-alikes.
+  app.get("/api/media/pickable", async () => deps.pipeline.pickable());
   app.post("/api/media/:id/override", async (req) => {
     const { id } = req.params as { id: string };
-    const { keep } = z.object({ keep: z.boolean() }).parse(req.body);
-    return deps.studio.overrideMedia(id, keep, userOf(req)!);
+    const { keep, reason } = z.object({ keep: z.boolean(), reason: z.string().max(200).optional() }).parse(req.body);
+    return deps.studio.overrideMedia(id, keep, userOf(req)!, reason ?? null);
+  });
+  // A photo or video from the person's computer: the raw file is the body.
+  app.register(async (scope) => {
+    scope.addContentTypeParser(/^(image|video)\//, { parseAs: "buffer", bodyLimit: MAX_UPLOAD_BYTES }, (_req, body, done) => done(null, body));
+    scope.post("/api/media/upload", { bodyLimit: MAX_UPLOAD_BYTES }, async (req) => {
+      const mime = String(req.headers["content-type"] ?? "").split(";")[0]!.trim();
+      if (!/^(image|video)\//.test(mime) || !Buffer.isBuffer(req.body)) throw new RuleError("Pick a photo or video file.");
+      const name = decodeURIComponent(String(req.headers["x-file-name"] ?? "Upload"));
+      return deps.pipeline.addUpload(req.body, name, mime);
+    });
   });
   app.get("/api/media/:id/thumb", async (req, reply) => {
     const jpeg = await deps.pipeline.thumb((req.params as { id: string }).id).catch(() => null);

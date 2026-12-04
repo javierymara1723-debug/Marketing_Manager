@@ -126,6 +126,14 @@
   .login { max-width:380px; margin:10vh auto; padding:28px; display:flex; flex-direction:column; gap:12px; }
   .login input { padding:12px 14px; border:1px solid var(--line); border-radius:10px; background:var(--soft); }
   .error { color:var(--bad); }
+  .pw { position:relative; }
+  .pw > .pic { width:100%; height:100%; }
+  .pw .x { position:absolute; right:8px; top:44px; width:30px; height:30px; border-radius:50%; border:none; background:rgba(0,0,0,.6); color:#fff; font-size:15px; }
+  .pic .sim { position:absolute; left:8px; bottom:72px; background:rgba(0,0,0,.65); color:#fff; font-size:12px; padding:2px 8px; border-radius:999px; }
+  .upload { display:flex; align-items:center; gap:12px; flex-wrap:wrap; padding:14px; margin-bottom:14px; }
+  .modal { position:fixed; inset:0; background:rgba(0,0,0,.45); display:grid; place-items:center; z-index:20; padding:16px; }
+  .modal .card { max-width:420px; width:100%; padding:20px; display:flex; flex-direction:column; gap:8px; }
+  .modal .card .btn { text-align:left; }
   #toast { position:fixed; bottom:88px; left:50%; transform:translateX(-50%); background:var(--ink); color:var(--bg); padding:10px 16px; border-radius:10px; display:none; z-index:10; max-width:90vw; }
 </style>
 </head>
@@ -217,6 +225,38 @@ function loginView() {
 }
 
 // ---------------------------------------------------------------- shared bits
+// Why a file should never be used. The reason stays with the file for good.
+const NO_USE_REASONS = ["Has music", "Has captions or text", "Watermark or app logo", "Same as another one", "Bad quality", "Other"];
+function askReason(title = "Why not use it?") {
+  return new Promise((done) => {
+    const close = (v) => { m.remove(); done(v); };
+    const m = $("div", { class: "modal", onclick: (e) => e.target === m && close(null) },
+      $("div", { class: "card" }, $("h2", {}, title), $("p", { class: "muted small" }, "It will be hidden and never picked again. You can bring it back from the Photo library."),
+        NO_USE_REASONS.map((r) => $("button", { class: "btn", onclick: () => close(r) }, r)),
+        $("button", { class: "btn link", onclick: () => close(null) }, "Cancel")));
+    document.body.append(m);
+  });
+}
+const dontUse = async (id) => { const reason = await askReason(); if (!reason) return false; await api("POST", `/api/media/${id}/override`, { keep: false, reason: "Don't use: " + reason }); return true; };
+
+// Upload from the computer: each file goes up as is; Claude checks it like a Drive file.
+async function uploadFiles(files, onEach) {
+  for (const f of files) {
+    if (!/^(image|video)\//.test(f.type)) { toast(`${f.name} is not a photo or video.`); continue; }
+    if (f.size > 300 * 1024 * 1024) { toast(`${f.name} is too big (300 MB at most).`); continue; }
+    toast(`Uploading ${f.name}...`);
+    const res = await fetch("/api/media/upload", { method: "POST", headers: { "Content-Type": f.type, "X-File-Name": encodeURIComponent(f.name), "X-Requested-With": "ss2" }, body: f });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { toast(data.error || `Upload failed (${res.status}).`); continue; }
+    onEach(data);
+  }
+}
+const uploadBox = (onEach, done) => {
+  const input = $("input", { type: "file", accept: "image/*,video/*", multiple: true, style: "display:none", onchange: async () => { await uploadFiles([...input.files], onEach); input.value = ""; done(); } });
+  return $("div", { class: "card upload" }, input,
+    $("button", { class: "btn", onclick: () => input.click() }, "⬆ Upload from your computer"),
+    $("span", { class: "muted small" }, "Raw photos or videos only: no music, captions or logos. Claude checks each one in about a minute."));
+};
 const thumbOf = (mediaId) => $("img", { src: `/api/media/${mediaId}/thumb`, alt: "", loading: "lazy", onerror: (e) => e.target.replaceWith($("div", { class: "ph" })) });
 const platformName = (id) => (S.meta.platforms.find((p) => p.id === id) || {}).label || id;
 const mark = (id, size = 42) => $("span", { class: "ic", style: `background:${LOOK[id]?.color || "#555"};width:${size}px;height:${size}px;font-size:${Math.round(size * 0.43)}px` }, LOOK[id]?.mark || "•");
@@ -289,7 +329,22 @@ async function wizardView() {
 // Step 1: pick photos and videos
 async function step1() {
   const w = W();
-  const media = (await api("GET", "/api/media?status=selected")).sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || b.createdAt.localeCompare(a.createdAt));
+  // One per group of look-alikes; the best of each group is shown.
+  const media = await api("GET", "/api/media/pickable");
+  // Uploads Claude has finished checking are picked for you; ones still being checked are polled.
+  w.uploads = w.uploads || [];
+  let checking = 0;
+  if (w.uploads.length) {
+    const all = await api("GET", "/api/media");
+    for (const id of [...w.uploads]) {
+      const m = all.find((x) => x.id === id);
+      if (!m || ["new", "analyzing"].includes(m.status)) { checking++; continue; }
+      w.uploads.splice(w.uploads.indexOf(id), 1);
+      if (m.status === "selected") { if (!w.mediaIds.includes(id) && w.mediaIds.length < 12) w.mediaIds.push(id); if (!media.some((x) => x.id === id)) media.unshift({ ...m, similar: 0 }); }
+      else toast(`${m.name}: ${m.rejectReason || "Claude couldn't use it."}`);
+    }
+    if (checking) poller = setInterval(() => show(true), 6000);
+  }
   const shown = media.filter((m) => w.filter === "all" || (w.filter === "video" ? m.kind === "video" : m.kind === "photo"));
   const count = $("span");
   const sync = () => { count.textContent = w.mediaIds.length ? `${w.mediaIds.length} picked` : "Tap the ones you want"; const n = document.getElementById("next"); if (n) n.disabled = !w.mediaIds.length; };
@@ -300,14 +355,22 @@ async function step1() {
       if (i >= 0) w.mediaIds.splice(i, 1); else if (w.mediaIds.length < 12) w.mediaIds.push(m.id); else return toast("12 is the most for one post.");
       refresh(); sync();
     } }, thumbOf(m.id), $("span", { class: "kind" }, m.kind === "video" ? `▶ Video${m.duration ? " · " + Math.round(m.duration) + "s" : ""}` : "Photo"),
-      (m.score ?? 0) >= 85 && $("span", { class: "top" }, "★ Top pick"), num, $("div", { class: "cap" }, m.description || m.name));
-    card._num = num; card._id = m.id; return card;
+      (m.score ?? 0) >= 85 && $("span", { class: "top" }, "★ Top pick"), m.similar > 0 && $("span", { class: "sim" }, `+${m.similar} look-alike${m.similar > 1 ? "s" : ""} hidden`),
+      num, $("div", { class: "cap" }, m.description || m.name));
+    card._num = num; card._id = m.id;
+    const x = $("button", { class: "x", title: "Don't use this", "aria-label": "Don't use this", onclick: async (e) => {
+      e.stopPropagation();
+      try { if (await dontUse(m.id)) { const i = w.mediaIds.indexOf(m.id); if (i >= 0) w.mediaIds.splice(i, 1); toast("Hidden for good."); rerender(); } } catch (err) { toast(err.message); }
+    } }, "✕");
+    return Object.assign($("div", { class: "pw" }, card, x), { _num: num, _id: m.id, _card: card });
   });
-  const refresh = () => cards.forEach((c) => { const i = w.mediaIds.indexOf(c._id); c.setAttribute("aria-pressed", String(i >= 0)); c._num.textContent = i >= 0 ? i + 1 : ""; });
+  const refresh = () => cards.forEach((c) => { const i = w.mediaIds.indexOf(c._id); c._card.setAttribute("aria-pressed", String(i >= 0)); c._num.textContent = i >= 0 ? i + 1 : ""; });
   refresh(); setTimeout(sync);
   const filt = (id, label) => $("button", { class: "chip", "aria-pressed": String(w.filter === id), onclick: () => { w.filter = id; rerender(); } }, label);
   return [
-    $("div", { class: "step-head" }, $("h1", {}, "Which photos or videos?"), $("p", {}, "Claude picked these from the Drive folder as good to post. Tap to choose. The order you tap is the order they play.")),
+    $("div", { class: "step-head" }, $("h1", {}, "Which photos or videos?"), $("p", {}, "Claude picked these from the Drive folder as good to post. Look-alikes are hidden so you see each shot once. Tap to choose; the order you tap is the order they play. Tap ✕ on anything with music, captions or a logo so it's never used.")),
+    uploadBox((m) => { w.uploads = w.uploads || []; if (!w.uploads.includes(m.id)) w.uploads.push(m.id); }, () => rerender()),
+    checking > 0 && $("div", { class: "card empty" }, `Claude is checking ${checking} upload${checking > 1 ? "s" : ""}. ${checking > 1 ? "They" : "It"} will show up here and be picked for you.`),
     $("div", { class: "chips" }, filt("all", `All (${media.length})`), filt("video", "Videos"), filt("photo", "Photos")),
     media.length === 0 ? $("div", { class: "card empty" }, "No photos are ready yet. Claude is still going through the Drive folder. Check back in a few minutes.") : $("div", { class: "pics" }, cards),
     footer(null, { label: "Next →", disabled: !w.mediaIds.length, note: count, onclick: () => {
@@ -518,16 +581,17 @@ async function libraryView() {
   const chip = (id, label) => $("button", { class: "chip", "aria-pressed": String(f === id), onclick: () => { S.libFilter = id; show(); } }, label);
   const act = (fn) => async (e) => { e.stopPropagation(); e.target.disabled = true; try { await fn(); show(); } catch (x) { toast(x.message); e.target.disabled = false; } };
   return [
-    $("div", { class: "step-head" }, $("h1", {}, "Photo library"), $("p", {}, "Everything from the Drive folder. Claude sorts each file into good to post or skipped. If you disagree, change it here.")),
+    $("div", { class: "step-head" }, $("h1", {}, "Photo library"), $("p", {}, "Everything from the Drive folder and your uploads. Claude sorts each file into good to post or skipped. If you disagree, change it here. Files in Drive are never deleted.")),
+    uploadBox(() => {}, () => { toast("Uploaded. Claude is checking it; look under Still sorting."); show(); }),
     $("div", { class: "chips" }, chip("selected", `Good to post (${n("selected")})`), chip("rejected", `Skipped (${n("rejected")})`), chip("new", `Still sorting (${n("new")})`),
       n("failed") > 0 && chip("failed", `Couldn't open (${n("failed")})`),
       $("button", { class: "chip", onclick: async (e) => { e.target.disabled = true; e.target.textContent = "Checking..."; try { await api("POST", "/api/tick"); show(); } catch (x) { toast(x.message); } } }, "↻ Check Drive now")),
     shown.length === 0 ? $("div", { class: "card empty" }, "Nothing here.") : $("div", { class: "pics" }, shown.slice(0, 300).map((m) => $("div", { class: "pic" },
       m.sourceId ? thumbOf(m.id) : $("div", { class: "ph" }), $("span", { class: "kind" }, m.kind === "video" ? "▶ Video" : "Photo"),
-      $("div", { class: "cap" }, m.status === "rejected" ? (m.rejectReason || "Skipped") : (m.description || m.name)),
+      $("div", { class: "cap" }, m.status === "rejected" ? (m.rejectReason || "Skipped") : m.status === "failed" ? `${m.name}: ${m.rejectReason || "couldn't open it"}` : (m.description || m.name)),
       $("div", { style: "padding:0 10px 10px" },
         m.status === "rejected" && $("button", { class: "btn", onclick: act(() => api("POST", `/api/media/${m.id}/override`, { keep: true })) }, "Use it anyway"),
-        m.status === "selected" && $("button", { class: "btn", onclick: act(() => api("POST", `/api/media/${m.id}/override`, { keep: false })) }, "Don't use"),
+        m.status === "selected" && $("button", { class: "btn", onclick: act(() => dontUse(m.id)) }, "Don't use"),
         m.status === "failed" && $("button", { class: "btn", onclick: act(() => api("POST", `/api/media/${m.id}/retry`)) }, "Try again"))))),
     shown.length > 300 && $("p", { class: "muted" }, `Showing 300 of ${shown.length}.`),
   ];

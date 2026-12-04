@@ -5,7 +5,8 @@ import type { Repository } from "./db/repository.ts";
 import type { Studio } from "./domain/studio.ts";
 import type { MediaItem, Post } from "./domain/types.ts";
 import { PLATFORM_INFO, type Language, type Platform } from "./domain/rules.ts";
-import { analyzeMedia, type MediaJudge } from "./ai/selection.ts";
+import { analyzeMedia, EDITED_NAME, EDITED_REASON, type MediaJudge } from "./ai/selection.ts";
+import { fingerprint, groupSimilar } from "./domain/fingerprint.ts";
 import { draftBatch, draftPost, type DraftWriter } from "./ai/drafts.ts";
 import { SITE_PAGES } from "./domain/sitePages.ts";
 import { DEFAULT_REEL_RULES, REEL_RULES_KEY, readReelRules, type ReelRules } from "./domain/reelRules.ts";
@@ -17,6 +18,16 @@ import { sendApproved, syncStatuses, type MetricoolClient } from "./integrations
 
 export const MAX_SOURCE_BYTES = 1024 ** 3;
 export const MAX_REEL_SECONDS = 45;
+/** Media id -> picture fingerprint ("" when the preview could not be read). */
+export const FINGERPRINTS_KEY = "media_fingerprints";
+/** Media ids already given the second look for baked-in edits. */
+export const EDIT_CHECKED_KEY = "edit_checked";
+/** Files sorted after this already went through the edit rule. */
+export const EDIT_RULE_SINCE = "2026-12-04T07:00:00.000Z";
+/** Largest file a person can upload from the page. */
+export const MAX_UPLOAD_BYTES = 300 * 1024 ** 2;
+
+export type PickableMedia = MediaItem & { similar: number };
 
 export interface PipelineDeps {
   studio: Studio;
@@ -137,19 +148,94 @@ export class Pipeline {
     return (await this.d.repo.getMedia(mediaId))!;
   }
 
-  private analyzeOne(item: MediaItem) {
+  private analyzeOne(item: MediaItem, bytes?: Buffer) {
     return analyzeMedia(
       {
         studio: this.d.studio,
         judge: this.d.judge,
         loadImages: async (m) => {
-          const src = await this.d.renderer.upload(await this.d.drive.download(m.driveFileId));
+          if (!bytes && m.driveFileId.startsWith("upload:")) {
+            // An uploaded file lives only on the renderer: look at the copy there again.
+            if (!m.sourceId) throw new Error("This upload did not finish. Upload it again.");
+            await this.d.studio.setMediaSource(m.id, m.sourceId, m.duration ?? 0);
+            return this.d.renderer.frames(m.sourceId, m.kind === "video" ? 8 : 1);
+          }
+          const src = await this.d.renderer.upload(bytes ?? (await this.d.drive.download(m.driveFileId)));
           await this.d.studio.setMediaSource(m.id, src.sourceId, src.isImage ? 0 : src.duration);
           return this.d.renderer.frames(src.sourceId, m.kind === "video" ? 8 : 1);
         },
       },
       item,
     );
+  }
+
+  /**
+   * A person uploads a photo or video from their computer. The same file twice is one item.
+   * Claude checks it in the background, like a Drive file; the page polls until it is sorted.
+   */
+  async addUpload(bytes: Buffer, name: string, mimeType: string): Promise<MediaItem> {
+    if (bytes.length === 0) throw new Error("The file is empty.");
+    if (bytes.length > MAX_UPLOAD_BYTES) throw new Error("That file is too big (300 MB at most).");
+    const driveFileId = `upload:${createHash("sha256").update(bytes).digest("hex").slice(0, 40)}`;
+    const existing = await this.d.repo.getMediaByDriveId(driveFileId);
+    if (existing && existing.status !== "failed") return existing;
+    const item = existing ?? (await this.d.studio.registerMedia({ driveFileId, name: name.slice(0, 200) || "Upload", mimeType }));
+    this.background = this.analyzeOne(item, bytes).catch((err) => this.log(`upload: ${(err as Error).message}`));
+    return (await this.d.repo.getMedia(item.id)) ?? item;
+  }
+
+  /**
+   * What step 1 offers: selected files, one per group of look-alikes (the best one),
+   * with how many look-alikes it stands for.
+   */
+  async pickable(): Promise<PickableMedia[]> {
+    const media = await this.d.repo.listMedia("selected");
+    const prints = ((await this.d.repo.getSetting(FINGERPRINTS_KEY).catch(() => null)) ?? {}) as Record<string, string>;
+    const lead = groupSimilar(media.map((m) => ({ ...m, fingerprint: prints[m.id] || null })));
+    const count = new Map<string, number>();
+    for (const l of lead.values()) count.set(l, (count.get(l) ?? 0) + 1);
+    return media
+      .filter((m) => lead.get(m.id) === m.id)
+      .map((m) => ({ ...m, similar: (count.get(m.id) ?? 1) - 1 }))
+      .sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || b.createdAt.localeCompare(a.createdAt));
+  }
+
+  /** Fingerprints selected files that have none yet, a few per run (previews are kept, so this is cheap). */
+  async fingerprintSome(limit = 40): Promise<number> {
+    const prints = ((await this.d.repo.getSetting(FINGERPRINTS_KEY).catch(() => null)) ?? {}) as Record<string, string>;
+    const todo = (await this.d.repo.listMedia("selected")).filter((m) => m.sourceId && !(m.id in prints)).slice(0, limit);
+    for (const m of todo) {
+      try {
+        const jpeg = await this.thumb(m.id);
+        prints[m.id] = jpeg ? fingerprint(jpeg) : "";
+      } catch {
+        prints[m.id] = "";
+      }
+    }
+    if (todo.length) await this.d.repo.setSetting(FINGERPRINTS_KEY, prints, "system");
+    return todo.length;
+  }
+
+  /**
+   * Files picked before the "no edited footage" rule get one more look: export names from
+   * editing apps are skipped at once, the rest get a quick Claude check of a few frames.
+   */
+  async recheckEdits(limit = 15): Promise<number> {
+    const done = new Set(((await this.d.repo.getSetting(EDIT_CHECKED_KEY).catch(() => null)) ?? []) as string[]);
+    const todo = (await this.d.repo.listMedia("selected")).filter((m) => !done.has(m.id) && m.updatedAt < EDIT_RULE_SINCE).slice(0, limit);
+    for (const m of todo) {
+      try {
+        let edited = EDITED_NAME.test(m.name);
+        if (!edited && this.d.judge.edited && m.sourceId)
+          edited = await this.d.judge.edited(await this.d.renderer.frames(m.sourceId, m.kind === "video" ? 4 : 1));
+        if (edited) await this.d.studio.overrideMedia(m.id, false, "ai", EDITED_REASON);
+        done.add(m.id);
+      } catch (err) {
+        this.log(`edit check: ${(err as Error).message}`);
+      }
+    }
+    if (todo.length) await this.d.repo.setSetting(EDIT_CHECKED_KEY, [...done], "system");
+    return todo.length;
   }
 
   /** One post per platform and language from the chosen media, each drafted and checked. */
@@ -291,6 +377,8 @@ export class Pipeline {
           return this.analyzePending();
         }],
         ["drafts", () => this.failStuckDrafts()],
+        ["edits", () => this.recheckEdits()],
+        ["similar", () => this.fingerprintSome()],
         ["renders", async () => {
           for (const status of ["ready_for_review", "needs_fix"] as const)
             for (const p of await this.d.repo.listPosts(status)) if (!p.mediaRef && !p.error) await this.prepareMedia(p);

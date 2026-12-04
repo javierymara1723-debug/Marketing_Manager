@@ -34,6 +34,8 @@ const files = [
   { id: "f4", name: "metal-roof-finished.jpg", mimeType: "image/jpeg", size: 1, createdTime: "" },
   { id: "f5", name: "tear-off-day-1.mp4", mimeType: "video/mp4", size: 1, createdTime: "" },
   { id: "f6", name: "new-shingles-mcallen.jpg", mimeType: "image/jpeg", size: 1, createdTime: "" },
+  { id: "f7", name: "hail-bruise-closeup-2.jpg", mimeType: "image/jpeg", size: 1, createdTime: "" },
+  { id: "f8", name: "CapCut_roof_promo.mp4", mimeType: "video/mp4", size: 1, createdTime: "" },
 ];
 const DESCRIPTIONS: Record<string, string> = {
   f1: "Crew installing a ridge vent on a shingle roof, wearing harnesses",
@@ -41,6 +43,7 @@ const DESCRIPTIONS: Record<string, string> = {
   f4: "Finished standing-seam metal roof on a one-story home",
   f5: "Crew tearing off old shingles, dumpster in the driveway",
   f6: "New architectural shingles, clean ridge line, blue sky",
+  f7: "Close-up of asphalt shingles with round hail bruises, second shot",
 };
 const sent: unknown[] = [];
 const jobsStarted = new Map<string, number>();
@@ -52,8 +55,8 @@ const pipeline = new Pipeline({
   studio, repo, folderId: "demo",
   drive: { listMedia: async () => files, download: async (id) => Buffer.from(id) },
   renderer: {
-    upload: async (b) => ({ sourceId: `src_${b}_demo000000000`, width: 1, height: 1, duration: String(b).match(/f[15]/) ? 24 : 0, hasAudio: true, isImage: !String(b).match(/f[15]/) }),
-    frames: async (sid) => [{ mediaType: "image/jpeg", base64: readFileSync(join(dir, `p${Number(sid.slice(5, 6)) % 6}.jpg`)).toString("base64") }],
+    upload: async (b) => (b.length > 64 ? { sourceId: "src_u3upload_demo0", width: 1, height: 1, duration: 0, hasAudio: false, isImage: true } : { sourceId: `src_${b}_demo000000000`, width: 1, height: 1, duration: String(b).match(/f[15]/) ? 24 : 0, hasAudio: true, isImage: !String(b).match(/f[15]/) }),
+    frames: async (sid) => [{ mediaType: "image/jpeg", base64: readFileSync(join(dir, `p${sid.startsWith("src_f7") ? 2 : Number(sid.slice(5, 6)) % 6}.jpg`)).toString("base64") }],
     submit: async () => { jobsStarted.set(`job_demo_${jobsStarted.size}_00000000000`, Date.now()); return `job_demo_${jobsStarted.size - 1}_00000000000`; },
     job: async (id) => ({ jobId: id, status: Date.now() - (jobsStarted.get(id) ?? 0) > 8000 ? "done" : "rendering", error: null, duration: 8, publicUrl: null }),
     publishRef: async () => "https://video.marvaroofing.com/out/demo.mp4",
@@ -61,8 +64,8 @@ const pipeline = new Pipeline({
   judge: {
     judge: async ({ item }) =>
       item.name.includes("blurry")
-        ? { keep: false, score: 20, description: "Blurry photo of a work truck", roofSystem: "unknown", reason: "Too blurry to use.", privacyConcern: false }
-        : { keep: true, score: item.driveFileId === "f6" ? 72 : 90, description: DESCRIPTIONS[item.driveFileId]!, roofSystem: "shingles", reason: null, privacyConcern: false },
+        ? { keep: false, score: 20, description: "Blurry photo of a work truck", roofSystem: "unknown", reason: "Too blurry to use.", privacyConcern: false, bakedInEdits: false }
+        : { keep: true, score: item.driveFileId === "f6" ? 72 : 90, description: DESCRIPTIONS[item.driveFileId] ?? item.name, roofSystem: "shingles", reason: null, privacyConcern: false, bakedInEdits: false },
   },
   writer: {
     write: async (r: DraftRequest) => (await new Promise((ok) => setTimeout(ok, 2500)), write(r)),

@@ -60,7 +60,7 @@ test("two bad drafts land in needs_fix, and an API error marks the post failed",
 test("selection rejects privacy problems and records failures", async () => {
   const repo = new MemoryRepository();
   const studio = new Studio(repo);
-  const verdict: Verdict = { keep: true, score: 90, description: "Front of house with metal roof", roofSystem: "metal", reason: null, privacyConcern: true };
+  const verdict: Verdict = { keep: true, score: 90, description: "Front of house with metal roof", roofSystem: "metal", reason: null, privacyConcern: true, bakedInEdits: false };
   const m = await studio.registerMedia({ driveFileId: "a", name: "a.jpg", mimeType: "image/jpeg" });
   const judged = await analyzeMedia({ studio, judge: { judge: async () => verdict }, loadImages: async () => [{ mediaType: "image/jpeg", base64: "x" }] }, m);
   assert.equal(judged.status, "rejected");
