@@ -28,7 +28,7 @@ const writerFrom = (drafts: Draft[], seen: DraftRequest[] = []) => ({
 test("a clean first draft goes straight to review", async () => {
   const { repo, studio, post } = await setup();
   const seen: DraftRequest[] = [];
-  const out = await draftPost({ repo, studio, writer: writerFrom([{ body: "Hail can bruise shingles without breaking them. Ask for photos of every slope.", topicTag: "HailDamage", sitePath: null }], seen) }, post.id);
+  const out = await draftPost({ repo, studio, writer: writerFrom([{ body: "Hail can bruise shingles without breaking them. Ask for photos of every slope.", topicTag: "HailDamage", sitePath: null, title: "" }], seen) }, post.id);
   assert.equal(out.status, "ready_for_review");
   assert.equal(seen.length, 1);
   assert.deepEqual(seen[0]!.mediaFacts, ["Close-up of shingles with round hail bruises"]);
@@ -38,8 +38,8 @@ test("a rule-breaking draft gets one retry with the problems listed", async () =
   const { repo, studio, post } = await setup();
   const seen: DraftRequest[] = [];
   const out = await draftPost({ repo, studio, writer: writerFrom([
-    { body: "We handle your insurance claim for you.", topicTag: "Hail", sitePath: null },
-    { body: "Hail can bruise shingles. We document damage with photos you can share with your insurance company.", topicTag: "Hail", sitePath: null },
+    { body: "We handle your insurance claim for you.", topicTag: "Hail", sitePath: null, title: "" },
+    { body: "Hail can bruise shingles. We document damage with photos you can share with your insurance company.", topicTag: "Hail", sitePath: null, title: "" },
   ], seen) }, post.id);
   assert.equal(seen.length, 2);
   assert.ok(seen[1]!.fixThese!.some((v) => v.rule === "texas-claims-law"));
@@ -49,7 +49,7 @@ test("a rule-breaking draft gets one retry with the problems listed", async () =
 
 test("two bad drafts land in needs_fix, and an API error marks the post failed", async () => {
   const a = await setup();
-  const bad = { body: "Your insurance will pay for a new roof.", topicTag: "Hail", sitePath: null };
+  const bad = { body: "Your insurance will pay for a new roof.", topicTag: "Hail", sitePath: null, title: "" };
   assert.equal((await draftPost({ ...a, writer: writerFrom([bad, bad]) }, a.post.id)).status, "needs_fix");
   const b = await setup();
   const failed = await draftPost({ ...b, writer: writerFrom([]) }, b.post.id);
@@ -72,11 +72,11 @@ test("selection rejects privacy problems and records failures", async () => {
 
 test("the Claude adapter sends the right request and handles refusals", async () => {
   const calls: any[] = [];
-  let reply: any = { stop_reason: "end_turn", parsed_output: { body: "b", topicTag: "t", sitePath: null } };
+  let reply: any = { stop_reason: "end_turn", parsed_output: { body: "b", topicTag: "t", sitePath: null, title: "" } };
   const fake = { beta: { messages: { parse: async (p: any) => (calls.push(p), reply) } } };
   const writer = new ClaudeDraftWriter(new ClaudeClient(fake as any));
   const req: DraftRequest = { platform: "tiktok_video", language: "es", mediaFacts: ["x"], angle: null, fixThese: null, previousBody: null };
-  assert.deepEqual(await writer.write(req), { body: "b", topicTag: "t", sitePath: null });
+  assert.deepEqual(await writer.write(req), { body: "b", topicTag: "t", sitePath: null, title: "" });
   const p = calls[0];
   assert.equal(p.model, "claude-opus-5-5");
   assert.equal(p.fallbacks, "default");

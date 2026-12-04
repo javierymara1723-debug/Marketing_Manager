@@ -36,6 +36,8 @@ export interface Post {
   sitePath: string | null;
   /** Big on-screen text for the first seconds of a reel. Empty = the first sentence of the body. */
   hook: string;
+  /** Search title for video platforms (YouTube Shorts, Facebook Reels). Empty = built from the hook. */
+  title: string;
   /** Final text sent to Metricool. */
   text: string;
   violations: Violation[];

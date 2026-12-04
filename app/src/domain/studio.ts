@@ -31,6 +31,7 @@ export interface DraftContent {
   topicTag: string;
   sitePath?: string | null;
   hook?: string;
+  title?: string;
 }
 
 /**
@@ -169,6 +170,7 @@ export class Studio {
       topicTag: "",
       sitePath: null,
       hook: "",
+      title: "",
       text: "",
       violations: [],
       mediaRef: null,
@@ -212,6 +214,7 @@ export class Studio {
     p.topicTag = content.topicTag.trim();
     if (content.sitePath !== undefined) p.sitePath = content.sitePath;
     if (content.hook !== undefined) p.hook = content.hook.trim().slice(0, 120);
+    if (content.title !== undefined) p.title = content.title.replace(/\s*\|\s*Marva Roofing\s*$/i, "").trim().slice(0, 100);
     const compose = {
       platform: p.platform,
       language: p.language,
@@ -220,7 +223,7 @@ export class Studio {
       sitePath: p.sitePath ?? undefined,
     };
     p.text = composePost(compose);
-    p.violations = checkPost({ ...compose, text: p.text, hook: p.hook });
+    p.violations = checkPost({ ...compose, text: p.text, hook: p.hook, title: p.title });
     // The on-screen hook is burned into the video, so it gets the same honesty and insurance checks.
     if (p.hook && PLATFORM_INFO[p.platform].video)
       p.violations.push(

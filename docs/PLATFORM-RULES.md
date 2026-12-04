@@ -24,10 +24,13 @@ Metricool. A post that breaks a rule can't be approved or sent.
 - Reels: 3-90 seconds, 9:16, 1080x1920 recommended. Meta caps API Reels at 30 per Page per day; we stop at 25.
 - Stories: no caption; video 3-60 seconds.
 - 4 hashtags (Meta flags long captions with lots of hashtags as spam; 5 or fewer is their own advice).
-- Call to action: "Send us a message for a free inspection" instead of "Comment ROOF" (Meta calls asking for a comment word "comment baiting" and shows those posts to fewer people). Pending George's answer.
+- Call to action: "Send us a message for a free inspection" instead of "Comment ROOF" (Meta calls asking for a comment word "comment baiting" and shows those posts to fewer people). Decided by George Dec 4.
+- Reach (2026): original footage, short vertical video, shares to DMs and real comments count most; captions open with the words homeowners search (roof leak, hail damage, the city) and may end with one real question about their roof.
+- Mentions: Metricool can tag up to 3 Facebook Pages per post (not personal profiles), written as @[page id]. Only tag a manufacturer when the job really used their product.
 - Reels carry a video title (`facebookData.title`, up to 100 characters).
 
 ## TikTok
+- 5 hashtags, always #MarvaRoofing #RGV #956 #RioGrandeValley plus the topic (the pattern on our best TikToks).
 - Caption up to 2,000 characters through Metricool (TikTok's own API: 2,200). Written as one line because the API drops line breaks.
 - Video 3 seconds to 10 minutes, 9:16.
 - "Your brand" disclosure on (`commercialContentOwnBrand`): required when a business promotes itself; TikTok labels it "Promotional content".
@@ -38,9 +41,10 @@ Metricool. A post that breaks a rule can't be approved or sent.
 
 ## YouTube Shorts
 - Up to 3 minutes, vertical or square. Music claims block Shorts over 1 minute.
-- Title: Marva rule under 60 characters ending "| Marva Roofing" (YouTube's limit is 100; no < or >).
+- Title: an AI-written search question (what a homeowner would type), under 60 characters ending "| Marva Roofing" (YouTube's limit is 100; no < or >). Modeled on our best Shorts ("¿Tu techo está listo para el calor de Texas?").
+- Tags: the same 32-tag set every time (496 of YouTube's 500 characters), the set that scored 100% in vidIQ on the Nov 22-24 Shorts. It lives in YOUTUBE_TAGS in metricool.ts.
 - Description up to 5,000; 6 hashtags (YouTube ignores all hashtags past 60; 3 show above the title).
-- Uploaded **Private**, Made for kids = No, category Howto & Style, 10-15 tags. The twice-daily finishing task makes them Public.
+- Uploaded **Private**, Made for kids = No, category Howto & Style. The twice-daily finishing task makes them Public.
 - No AI disclosure needed: AI captions, titles, color grading and narration over real job footage are exempt under YouTube's rules.
 - Metricool allows 20 uploads a day; we stop at 8.
 

@@ -68,3 +68,5 @@ CREATE TABLE IF NOT EXISTS ss2_settings (
 
 -- Dec 2026: on-screen reel hook (from Marva Post Studio's hook rules).
 ALTER TABLE ss2_posts ADD COLUMN IF NOT EXISTS hook VARCHAR(200) NOT NULL DEFAULT '' AFTER site_path;
+-- Dec 2026: search-ranked video title (YouTube Shorts, Facebook Reels).
+ALTER TABLE ss2_posts ADD COLUMN IF NOT EXISTS title VARCHAR(160) NOT NULL DEFAULT '' AFTER hook;

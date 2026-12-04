@@ -47,7 +47,7 @@ const PostInput = z.object({
   /** Finished reels to make again with the new clips. */
   redoIds: z.array(z.string()).max(40).optional(),
 });
-const EditInput = z.object({ body: z.string().min(1).max(3000), topicTag: z.string().max(60), sitePath: z.string().max(200).nullable().optional(), hook: z.string().max(120).optional() });
+const EditInput = z.object({ body: z.string().min(1).max(3000), topicTag: z.string().max(60), sitePath: z.string().max(200).nullable().optional(), hook: z.string().max(120).optional(), title: z.string().max(100).optional() });
 const ApproveInput = z.object({ scheduledFor: z.string().datetime({ offset: true }).nullable().default(null) });
 
 function statusFor(err: unknown): number {

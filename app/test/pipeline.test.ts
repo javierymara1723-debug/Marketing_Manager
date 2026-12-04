@@ -31,10 +31,10 @@ function harness() {
     },
     judge: { judge: async ({ item }) => ({ keep: true, score: 85, description: `Clear shot: ${item.name}`, roofSystem: "shingles", reason: null, privacyConcern: false, bakedInEdits: false }) },
     writer: {
-      write: async (r: DraftRequest) => ({ body: r.language === "es" ? "Las ventilas sacan el aire caliente. Pregunta por la ventilación." : "Ridge vents let hot air out. Ask about attic airflow.", topicTag: "Vents", sitePath: null }),
+      write: async (r: DraftRequest) => ({ body: r.language === "es" ? "Las ventilas sacan el aire caliente. Pregunta por la ventilación." : "Ridge vents let hot air out. Ask about attic airflow.", topicTag: "Vents", sitePath: null, title: "" }),
       writeBatch: async () => {
         const pair = { en: "Ridge vents let hot air out. Ask about attic airflow.", es: "Las ventilas sacan el aire caliente. Pregunta por la ventilación." };
-        return { tags: { en: "RoofVents", es: "VentilasDelTecho" }, link: "roof-ventilation-mcallen", body: { facebook: pair, google: pair, reel: pair },
+        return { tags: { en: "RoofVents", es: "VentilasDelTecho" }, link: "roof-ventilation-mcallen", body: { facebook: pair, google: pair, reel: pair }, titles: { en: "Do ridge vents cool your attic?", es: "¿Las ventilas enfrían tu ático?" },
           hooks: [{ text: "YOUR ATTIC RIGHT NOW:", say: "Walk in", textEs: "TU ÁTICO AHORITA:", sayEs: "Entra" }] };
       },
     },
