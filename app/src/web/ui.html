@@ -152,6 +152,8 @@
   body.dragging, body.dragging * { cursor:grabbing !important; user-select:none; }
   body.dragging [data-drop] { outline:2px dashed var(--line); outline-offset:-2px; border-radius:10px; }
   [data-drop].over { background:var(--ok-soft) !important; outline:2px dashed var(--ok) !important; }
+  .slot.landed { animation:landed 1.2s ease-out; }
+  @keyframes landed { from { background:var(--ok-soft); } to { background:transparent; } }
   .ghost { position:fixed; z-index:50; pointer-events:none; background:var(--card); border:1px solid var(--line); box-shadow:0 8px 24px rgba(0,0,0,.2); border-radius:10px; padding:6px 10px; font-size:14px; }
   .open-chips { gap:6px; }
   .slotchip { font-size:14px; padding:4px 10px; }
@@ -644,7 +646,7 @@ const shiftDay = (day, n) => { const d = new Date(day + "T12:00:00Z"); d.setUTCD
 async function planView() {
   S.planStart = S.planStart || todayCT();
   const data = await api("GET", `/api/plan?start=${S.planStart}&days=7`);
-  const busy = (fn) => async (e) => { const el = e.target; el.disabled = true; try { await fn(el); } catch (x) { toast(x.message); } show(); };
+  const busy = (fn) => async (e) => { const el = e.target; el.disabled = true; try { await fn(el); } catch (x) { toast(x.message); } show(true); };
   const sendDay = (day, n) => busy(async () => {
     const r = await api("POST", "/api/plan/send", { day });
     toast(r.errors.length ? `${r.sent} sent. Not sent: ${r.errors.join(" ")}` : `${r.sent} post${r.sent === 1 ? "" : "s"} sent to Metricool.`);
@@ -654,7 +656,7 @@ async function planView() {
   const moveTo = async (entry, at) => {
     S.pickup = null;
     try { const r = await api("POST", "/api/plan/move", { entry, to: at }); toast(`Moved to ${fmtWhen(r.at)}.`); } catch (x) { toast(x.message); }
-    show();
+    show(true);
   };
   const byEntry = new Map(data.days.flatMap((d) => d.items).map((it) => [it.entry, it]));
   // Dropped on a time: move there. Dropped on another post: swap the two (if that one can move too).
@@ -662,12 +664,24 @@ async function planView() {
     if (targetEntry === it.entry) return;
     const other = targetEntry && byEntry.get(targetEntry);
     S.pickup = null;
+    // Show the result right away, where the person is looking; the server confirms in the background.
+    const src = document.querySelector(`[data-entry="${CSS.escape(it.entry)}"]`);
+    const dst = document.querySelector(`[data-drop="${CSS.escape(at)}"]${targetEntry ? `[data-entry="${CSS.escape(targetEntry)}"]` : ":not([data-entry])"}`);
+    if (src && dst) {
+      const setTime = (el, iso) => { const t = el.querySelector(".time"); if (t && t.firstChild) t.firstChild.textContent = timeOf(iso); };
+      const mark = document.createComment("");
+      src.replaceWith(mark);
+      if (other && other.canMove && dst.classList.contains("slot")) { dst.replaceWith(src); mark.replaceWith(dst); setTime(dst, it.at); }
+      else { dst.replaceWith(src); mark.remove(); }
+      setTime(src, at);
+      src.classList.add("landed");
+    }
     try {
       await api("POST", "/api/plan/move", { entry: it.entry, to: at });
       if (other && other.canMove) { await api("POST", "/api/plan/move", { entry: other.entry, to: it.at }); toast(`Swapped: now at ${timeOf(at)} and ${timeOf(it.at)}.`); }
       else toast(`Moved to ${fmtWhen(at)}.`);
     } catch (x) { toast(x.message); }
-    show();
+    show(true);
   };
   // Mouse drag built from pointer events (works the same in Safari, Chrome, Firefox and Edge).
   // Phones use the ⇅ Move button and a tap instead, so the page still scrolls normally.
@@ -758,9 +772,9 @@ async function planView() {
     data.warning && $("div", { class: "problems warn" }, data.warning),
     data.moved > 0 && $("div", { class: "problems warn" }, `${data.moved} planned piece${data.moved === 1 ? "" : "s"} missed ${data.moved === 1 ? "its" : "their"} time and moved to the next open slot.`),
     $("div", { class: "row", style: "margin-bottom:14px" },
-      $("button", { class: "btn", onclick: () => { S.planStart = shiftDay(S.planStart, -7); show(); } }, "← Earlier"),
-      $("button", { class: "btn", onclick: () => { S.planStart = todayCT(); show(); } }, "This week"),
-      $("button", { class: "btn", onclick: () => { S.planStart = shiftDay(S.planStart, 7); show(); } }, "Later →")),
+      $("button", { class: "btn", onclick: () => { S.planStart = shiftDay(S.planStart, -7); show(true); } }, "← Earlier"),
+      $("button", { class: "btn", onclick: () => { S.planStart = todayCT(); show(true); } }, "This week"),
+      $("button", { class: "btn", onclick: () => { S.planStart = shiftDay(S.planStart, 7); show(true); } }, "Later →")),
     data.days.map(dayCard),
     totalToSend > 0 && $("div", { style: "height:90px" }),
     totalToSend > 0 && $("div", { class: "footer" }, $("div", { class: "in" },
