@@ -223,6 +223,33 @@ def probe(path: Path) -> dict:
     }
 
 
+def beat_grid(path: Path) -> dict:
+    """Tempo of a music track (same method as the approved reels): spectral-flux onsets,
+    autocorrelation over 70-180 BPM, then the beat phase. Empty if numpy is missing."""
+    try:
+        import numpy as np
+    except ImportError:
+        return {}
+    sr, hop, n = 22050, 512, 1024
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-t", "120", "-ac", "1", "-ar", str(sr),
+                          "-f", "f32le", "-"], capture_output=True, timeout=120).stdout
+    x = np.frombuffer(raw, dtype=np.float32)
+    if len(x) < sr * 8:
+        return {}
+    fr = np.lib.stride_tricks.sliding_window_view(x, n)[::hop] * np.hanning(n)
+    spec = np.log1p(np.abs(np.fft.rfft(fr, axis=1)))
+    on = np.maximum(0, np.diff(spec, axis=0)).sum(1)
+    on = (on - on.mean()) / (on.std() or 1)
+    fps = sr / hop
+    ac = np.correlate(on, on, "full")[len(on) - 1:]
+    lags = np.arange(1, len(ac)) / fps
+    ok = (60 / lags > 70) & (60 / lags < 180)
+    period = float(lags[ok][np.argmax(ac[1:][ok])])
+    p = int(round(period * fps))
+    phase = max(range(p), key=lambda ph: on[ph::p].sum()) if p > 0 else 0
+    return {"beatPeriod": round(period, 3), "beatPhase": round(phase / fps, 3)}
+
+
 def extract_frames(path: Path, duration: float, count: int, tmp: Path) -> list[str]:
     count = max(1, min(count, 12))
     frames = []
@@ -501,6 +528,8 @@ class Renderer:
 
     def add_source(self, tmp_file: Path) -> dict:
         info = probe(tmp_file)
+        if info.get("isAudio") and info["duration"] >= 8:
+            info.update(beat_grid(tmp_file))
         sid = secrets.token_urlsafe(18)
         shutil.move(str(tmp_file), self.source_path(sid))
         self.store.q("INSERT INTO sources VALUES (?,?,?)", (sid, json.dumps(info), time.time()))
