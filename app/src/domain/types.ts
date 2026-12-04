@@ -34,6 +34,8 @@ export interface Post {
   body: string;
   topicTag: string;
   sitePath: string | null;
+  /** Big on-screen text for the first seconds of a reel. Empty = the first sentence of the body. */
+  hook: string;
   /** Final text sent to Metricool. */
   text: string;
   violations: Violation[];

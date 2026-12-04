@@ -30,7 +30,14 @@ function harness() {
       publishRef: async (ref) => `https://video.marvaroofing.com/out/${ref.length}.mp4`,
     },
     judge: { judge: async ({ item }) => ({ keep: true, score: 85, description: `Clear shot: ${item.name}`, roofSystem: "shingles", reason: null, privacyConcern: false }) },
-    writer: { write: async (r: DraftRequest) => ({ body: r.language === "es" ? "Las ventilas sacan el aire caliente. Pregunta por la ventilación." : "Ridge vents let hot air out. Ask about attic airflow.", topicTag: "Vents", sitePath: null }) },
+    writer: {
+      write: async (r: DraftRequest) => ({ body: r.language === "es" ? "Las ventilas sacan el aire caliente. Pregunta por la ventilación." : "Ridge vents let hot air out. Ask about attic airflow.", topicTag: "Vents", sitePath: null }),
+      writeBatch: async () => {
+        const pair = { en: "Ridge vents let hot air out. Ask about attic airflow.", es: "Las ventilas sacan el aire caliente. Pregunta por la ventilación." };
+        return { tags: { en: "RoofVents", es: "VentilasDelTecho" }, link: "roof-ventilation-mcallen", body: { facebook: pair, google: pair, reel: pair },
+          hooks: [{ text: "YOUR ATTIC RIGHT NOW:", say: "Walk in", textEs: "TU ÁTICO AHORITA:", sayEs: "Entra" }] };
+      },
+    },
     metricool: { createPost: async (p) => (sent.push(p), "mc_1"), getStatus: async () => "PENDING" },
   });
   return { repo, studio, pipeline, plans, sent, jobs };
@@ -120,4 +127,44 @@ test("guided flow: posts come back at once, get written in the background, and r
   h.jobs.set(done[0]!.mediaRef!.slice(4), "done");
   assert.equal((await h.pipeline.mediaState(done[0]!)).state, "done");
   assert.equal((await h.pipeline.thumb(video.id))!.toString("base64"), (await h.pipeline.thumb(video.id))!.toString("base64"));
+});
+
+test("one Claude call for the whole set (like Post Studio), and shared reels render once", async () => {
+  const h = harness();
+  await h.pipeline.tick();
+  const video = (await h.repo.listMedia("selected")).find((m) => m.kind === "video")!;
+  let calls = 0;
+  const writer = (h.pipeline as any).d.writer;
+  const orig = writer.write.bind(writer);
+  writer.write = async (r: any) => (calls++, orig(r));
+  const origB = writer.writeBatch.bind(writer);
+  writer.writeBatch = async (r: any) => (calls++, origB(r));
+  const posts = await h.pipeline.startPosts({ mediaIds: [video.id], platforms: ["tiktok_video", "facebook_reel", "youtube_short"], languages: ["en", "es"], angle: null });
+  await h.pipeline.background;
+  assert.equal(calls, 1);
+  const p0 = (await h.repo.getPost(posts[0]!.id))!;
+  assert.equal(p0.hook, "YOUR ATTIC RIGHT NOW:");
+  assert.equal(h.plans[0]!.captions[0]!.text, "YOUR ATTIC RIGHT NOW:");
+  const refs = new Set((await Promise.all(posts.map((p) => h.repo.getPost(p.id)))).map((p) => p!.mediaRef));
+  assert.equal(refs.size, 2);
+  assert.equal(h.plans.length, 2);
+});
+
+test("reel rules change the cut: shorter clips, custom ending line", async () => {
+  const { DEFAULT_REEL_RULES } = await import("../src/domain/reelRules.ts");
+  const mk = (i: number): MediaItem => ({ id: `m${i}`, driveFileId: `d${i}`, name: "x", kind: "video", mimeType: "", status: "selected", score: 90, description: "", roofSystem: null, rejectReason: null, sourceId: `s${i}`, duration: 60, createdAt: "", updatedAt: "" });
+  const plan = planReel([mk(1), mk(2)], "Hook here. More.", "en", { ...DEFAULT_REEL_RULES, clipSeconds: 5, ctaEn: "Call us today" });
+  assert.equal(plan.clips[0]!.end - plan.clips[0]!.start, 5);
+  assert.equal(plan.captions.at(-1)!.text, "Call us today");
+});
+
+test("Google Business link comes from the site page list; unknown pages fall back", async () => {
+  const h = harness();
+  await h.pipeline.tick();
+  const photo = (await h.repo.listMedia("selected")).find((m) => m.kind === "photo")!;
+  const [gbp] = await h.pipeline.startPosts({ mediaIds: [photo.id], platforms: ["gbp_post"], languages: ["en"], angle: null });
+  await h.pipeline.background;
+  const p = (await h.repo.getPost(gbp!.id))!;
+  assert.equal(p.sitePath, "/roof-ventilation-mcallen/");
+  assert.match(p.text, /https:\/\/marvaroofing\.com\/roof-ventilation-mcallen\/$/);
 });

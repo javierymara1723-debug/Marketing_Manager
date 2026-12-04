@@ -192,9 +192,10 @@ function show() {
       $("span", { class: "sp" }),
       S.view !== "home" && $("button", { class: "link", onclick: () => go("home") }, "Home"),
       S.view !== "library" && $("button", { class: "link", onclick: () => go("library") }, "Photo library"),
+      S.view !== "rules" && $("button", { class: "link", onclick: () => go("rules") }, "Reel rules"),
       $("button", { class: "link", onclick: async () => { await api("POST", "/logout"); S.user = null; show(); } }, `Sign out (${S.user})`)),
     $("main", { id: "main" }, $("p", { class: "muted" }, "Loading...")));
-  const views = { home: homeView, wizard: wizardView, library: libraryView };
+  const views = { home: homeView, wizard: wizardView, library: libraryView, rules: rulesView };
   Promise.resolve(views[S.view]()).then((v) => document.getElementById("main").replaceChildren(...[v].flat(3).filter(Boolean))).catch((e) => toast(e.message));
 }
 const go = (view) => { S.view = view; window.scrollTo(0, 0); show(); };
@@ -409,13 +410,15 @@ function postEditor(pr, nextIdx) {
   const editable = ["needs_fix", "ready_for_review"].includes(p.status);
   const text = $("textarea", { class: "post", "aria-label": "Post text", value: p.body, disabled: !editable });
   const tag = $("input", { class: "wide", type: "text", "aria-label": "Topic hashtag", value: p.topicTag, disabled: !editable, style: "max-width:260px" });
+  const vid = PLATFORM_IS_VIDEO(p.platform);
+  const hook = $("input", { class: "wide", type: "text", maxlength: "120", "aria-label": "On-screen hook", value: p.hook || "", disabled: !editable, placeholder: "Big text in the first seconds of the video" });
   const save = $("button", { class: "btn primary", style: "display:none", onclick: async (e) => {
     e.target.disabled = true; e.target.textContent = "Checking...";
-    try { await api("PUT", `/api/posts/${p.id}`, { body: text.value, topicTag: tag.value.replace(/^#/, "") }); toast("Saved and checked again."); rerender(); }
+    try { await api("PUT", `/api/posts/${p.id}`, { body: text.value, topicTag: tag.value.replace(/^#/, ""), ...(vid ? { hook: hook.value } : {}) }); toast(vid ? "Saved. Making the video again with your changes." : "Saved and checked again."); rerender(); }
     catch (x) { toast(x.message); e.target.disabled = false; e.target.textContent = "Save changes"; }
   } }, "Save changes");
-  const dirty = () => { save.style.display = text.value !== p.body || tag.value !== p.topicTag ? "" : "none"; };
-  text.addEventListener("input", dirty); tag.addEventListener("input", dirty);
+  const dirty = () => { save.style.display = text.value !== p.body || tag.value !== p.topicTag || hook.value !== (p.hook || "") ? "" : "none"; };
+  text.addEventListener("input", dirty); tag.addEventListener("input", dirty); hook.addEventListener("input", dirty);
   const blocks = p.violations.filter((v) => v.severity === "block"), warns = p.violations.filter((v) => v.severity !== "block");
   const remove = $("button", { class: "link", onclick: async () => {
     const reason = prompt("Remove this post? Say why in a few words:", "Don't need this one");
@@ -428,7 +431,8 @@ function postEditor(pr, nextIdx) {
       blocks.length > 0 && $("div", { class: "problems block" }, $("strong", {}, "Fix this before it can post:"), $("ul", {}, blocks.map((v) => $("li", {}, v.message)))),
       warns.length > 0 && $("div", { class: "problems warn" }, $("strong", {}, "Double-check:"), $("ul", {}, warns.map((v) => $("li", {}, v.message)))),
       !p.violations.length && $("div", { class: "good" }, "✓ Follows the posting rules"),
-      p.platform === "facebook_story" ? $("p", { class: "muted" }, "Stories post the video only, with no text.") : [text,
+      vid && $("div", { style: "margin:12px 0" }, $("strong", {}, "On-screen hook"), $("span", { class: "muted small" }, " (big text in the first seconds)"), hook),
+      p.platform === "facebook_story" ? $("p", { class: "muted" }, "Stories post the video only, with no text.") : [$("strong", {}, "Caption"), text,
         $("div", { class: "row", style: "margin-top:10px" }, $("span", { class: "muted small" }, "Hashtag #"), tag, save)],
       $("details", { class: "final" }, $("summary", {}, "See exactly what will post (with phone number and hashtags)"), $("pre", {}, p.text)),
       $("div", { class: "row", style: "margin-top:16px" },
@@ -454,7 +458,7 @@ async function step4() {
   const at = whenISO(w);
   const badTime = w.when === "custom" && (!at || Date.parse(at) < Date.now() + 10 * 60e3);
   return [
-    $("div", { class: "step-head" }, $("h1", {}, "When should it go out?"), $("p", {}, `You're approving ${live.length} post${live.length === 1 ? "" : "s"}. They go to Metricool, which posts them at that time.`)),
+    $("div", { class: "step-head" }, $("h1", {}, "When should it go out?"), $("p", {}, `You're approving ${live.length} post${live.length === 1 ? "" : "s"}. They go to Metricool, which posts them at that time. Spanish goes out 30 minutes after English.`)),
     $("div", { class: "when" },
       opt("tomorrow_am", "Tomorrow morning", tmr(9)),
       opt("tomorrow_pm", "Tomorrow evening", tmr(18)),
@@ -469,7 +473,9 @@ async function step4() {
         const when = whenISO(w); let ok = 0; const errors = [];
         for (const id of live) {
           const p = w.progress[id].post;
-          try { await api("POST", `/api/posts/${id}/approve`, { scheduledFor: when }); ok++; }
+          // Marva rule: Spanish goes out 30 minutes after English.
+          const at = when && p.language === "es" ? new Date(Date.parse(when) + 30 * 60e3).toISOString() : when;
+          try { await api("POST", `/api/posts/${id}/approve`, { scheduledFor: at }); ok++; }
           catch (x) { errors.push(`${platformName(p.platform)} (${p.language.toUpperCase()}): ${x.message}`); }
         }
         w.sent = ok; w.errors = errors; w.step = 5; window.scrollTo(0, 0); rerender();
@@ -513,6 +519,39 @@ async function libraryView() {
         m.status === "selected" && $("button", { class: "btn", onclick: act(() => api("POST", `/api/media/${m.id}/override`, { keep: false })) }, "Don't use"),
         m.status === "failed" && $("button", { class: "btn", onclick: act(() => api("POST", `/api/media/${m.id}/retry`)) }, "Try again"))))),
     shown.length > 300 && $("p", { class: "muted" }, `Showing 300 of ${shown.length}.`),
+  ];
+}
+
+// ---------------------------------------------------------------- reel rules
+async function rulesView() {
+  const { rules, defaults } = await api("GET", "/api/settings/reel-rules");
+  const r = { ...rules };
+  const num = (key, label, hint, min, max, step = 1) => $("label", { class: "card", style: "padding:14px;display:flex;flex-direction:column;gap:6px" },
+    $("strong", {}, label), $("span", { class: "muted small" }, hint),
+    $("input", { class: "wide", type: "number", min, max, step, value: r[key], oninput: (e) => (r[key] = Number(e.target.value)) }));
+  const txt = (key, label) => $("label", { style: "display:flex;flex-direction:column;gap:6px;flex:1;min-width:240px" }, $("strong", {}, label),
+    $("input", { class: "wide", type: "text", maxlength: "60", value: r[key], oninput: (e) => (r[key] = e.target.value) }));
+  const guide = $("textarea", { class: "post", style: "min-height:320px", maxlength: "8000", value: r.writingGuide, oninput: (e) => (r.writingGuide = e.target.value) });
+  const cta = $("input", { type: "checkbox", checked: r.showCta, onchange: (e) => (r.showCta = e.target.checked), style: "width:20px;height:20px" });
+  const save = async (e) => {
+    e.target.disabled = true; e.target.textContent = "Saving...";
+    try { await api("PUT", "/api/settings/reel-rules", r); toast("Saved. New posts use these rules."); show(); }
+    catch (x) { toast(x.message); e.target.disabled = false; e.target.textContent = "Save rules"; }
+  };
+  return [
+    $("div", { class: "step-head" }, $("h1", {}, "Reel rules"), $("p", {}, "How reels are cut and how Claude writes. Changes apply to the next posts you make. The insurance and honesty rules always apply on top of these and can't be turned off here.")),
+    $("div", { class: "group" }, $("h3", {}, "Marva posting rules (Claude follows these every time)"),
+      $("p", { class: "muted small", style: "margin:0 0 8px" }, "One rule per line. These came over from Marva Post Studio. Add, change or remove any line."), guide),
+    $("div", { class: "group" }, $("h3", {}, "Cutting the video"), $("div", { class: "tiles" },
+      num("maxSeconds", "Longest reel", "Seconds, 10 to 90", 10, 90),
+      num("clipSeconds", "Each video clip", "Seconds taken from each video", 2, 20, 0.5),
+      num("photoSeconds", "Each photo", "Seconds on screen", 1, 8, 0.5),
+      num("hookSeconds", "Opening hook", "Seconds the first line stays up", 1, 8, 0.5))),
+    $("div", { class: "group" }, $("h3", {}, "Ending line on the video"),
+      $("label", { class: "row", style: "margin-bottom:10px" }, cta, "Show an ending line in the last 3 seconds"),
+      $("div", { class: "row", style: "align-items:flex-end" }, txt("ctaEn", "English"), txt("ctaEs", "Español"))),
+    footer({ label: "Reset to defaults", onclick: async () => { if (!confirm("Put every rule back to the defaults?")) return; try { await api("PUT", "/api/settings/reel-rules", defaults); toast("Back to the defaults."); show(); } catch (x) { toast(x.message); } } },
+      { label: "Save rules", onclick: save }),
   ];
 }
 

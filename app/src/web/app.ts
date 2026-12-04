@@ -7,6 +7,7 @@ import { ConflictError, NotFoundError, RuleError, type Studio } from "../domain/
 import { TransitionError, MEDIA_STATUSES, POST_STATUSES, POST_STATUS_LABEL } from "../domain/status.ts";
 import { LANGUAGES, PLATFORMS, PLATFORM_INFO, type Platform } from "../domain/rules.ts";
 import type { Pipeline } from "../pipeline.ts";
+import { DEFAULT_REEL_RULES, REEL_RULES_KEY, ReelRulesSchema } from "../domain/reelRules.ts";
 import { checkPassword, makeSession, readSession, sessionCookie } from "./auth.ts";
 
 const INSTALL_KEY_SHA256 = "6f2f0173db5a6a6d1f6d173fe87c980b46c3ee30e9d4ffe86b357cb13cb8eb68";
@@ -15,7 +16,7 @@ const INSTALL_UNTIL = Date.parse("2026-12-07T00:00:00Z");
 export interface AppDeps {
   studio: Studio;
   repo: Repository;
-  pipeline: Pick<Pipeline, "createPosts" | "startPosts" | "prepareMedia" | "mediaState" | "thumb" | "approveAndSend" | "send" | "tick" | "reanalyze">;
+  pipeline: Pick<Pipeline, "createPosts" | "startPosts" | "prepareMedia" | "reelRules" | "mediaState" | "thumb" | "approveAndSend" | "send" | "tick" | "reanalyze">;
   preview: (mediaRef: string) => { url: string; headers: Record<string, string> };
   users: Map<string, string>;
   sessionSecret: string;
@@ -38,7 +39,7 @@ const PostInput = z.object({
   languages: z.array(z.enum(LANGUAGES)).min(1),
   angle: z.string().max(300).nullable().default(null),
 });
-const EditInput = z.object({ body: z.string().min(1).max(3000), topicTag: z.string().max(60), sitePath: z.string().max(200).nullable().optional() });
+const EditInput = z.object({ body: z.string().min(1).max(3000), topicTag: z.string().max(60), sitePath: z.string().max(200).nullable().optional(), hook: z.string().max(120).optional() });
 const ApproveInput = z.object({ scheduledFor: z.string().datetime({ offset: true }).nullable().default(null) });
 
 function statusFor(err: unknown): number {
@@ -136,6 +137,15 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     platforms: enabledPlatforms().map((p) => ({ id: p, ...PLATFORM_INFO[p] })),
     postStatuses: POST_STATUSES.map((s) => ({ id: s, label: POST_STATUS_LABEL[s] })),
   }));
+
+  // The Reel rules page: how reels are cut and Claude's writing guide. The posting
+  // rules (insurance law, no invented damage) are separate and can't be turned off here.
+  app.get("/api/settings/reel-rules", async () => ({ rules: await deps.pipeline.reelRules(), defaults: DEFAULT_REEL_RULES }));
+  app.put("/api/settings/reel-rules", async (req) => {
+    const rules = ReelRulesSchema.parse(req.body);
+    await deps.repo.setSetting(REEL_RULES_KEY, rules, userOf(req)!);
+    return { rules };
+  });
 
   app.get("/api/media", async (req) => {
     const { status } = z.object({ status: z.enum(MEDIA_STATUSES).optional() }).parse(req.query);

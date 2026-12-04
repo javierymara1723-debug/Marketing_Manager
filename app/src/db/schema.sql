@@ -57,3 +57,14 @@ CREATE TABLE IF NOT EXISTS ss2_thumbs (
   media_id CHAR(36) PRIMARY KEY,
   jpeg MEDIUMBLOB NOT NULL
 ) ENGINE=InnoDB;
+
+-- Settings people change in the app, e.g. the reel rules.
+CREATE TABLE IF NOT EXISTS ss2_settings (
+  k VARCHAR(64) PRIMARY KEY,
+  v JSON NOT NULL,
+  updated_by VARCHAR(128) NOT NULL,
+  updated_at VARCHAR(32) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Dec 2026: on-screen reel hook (from Marva Post Studio's hook rules).
+ALTER TABLE ss2_posts ADD COLUMN IF NOT EXISTS hook VARCHAR(200) NOT NULL DEFAULT '' AFTER site_path;

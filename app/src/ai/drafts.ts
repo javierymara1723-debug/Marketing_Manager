@@ -27,10 +27,65 @@ export interface DraftRequest {
   /** Set on the second attempt: what the rule check found in the first. */
   fixThese: Violation[] | null;
   previousBody: string | null;
+  /** Marva's own writing guide from the Reel rules page. */
+  guide?: string | null;
+  /** Other places the same text will post (one draft is shared across them). */
+  alsoFor?: Platform[];
 }
 
 export interface DraftWriter {
   write(req: DraftRequest): Promise<Draft>;
+  /** Everything for one set of photos in one call, the way Marva Post Studio does it. */
+  writeBatch?(req: BatchRequest): Promise<Batch>;
+}
+
+const Pair = z.object({ en: z.string(), es: z.string() });
+export const BatchSchema = z.object({
+  tags: Pair.describe("One topic hashtag per language, CamelCase, no accents, e.g. MetalRoofing / TechosMetalicos."),
+  link: z.string().describe("The ONE marvaroofing.com page path from the list that best matches the post, e.g. /roof-ventilation-mcallen/."),
+  body: z.object({
+    facebook: Pair.describe("Facebook post body. Empty strings if not requested."),
+    google: Pair.describe("Google Business post body. Empty strings if not requested."),
+    reel: Pair.describe("Reel caption body. Empty strings if not requested."),
+  }),
+  hooks: z
+    .array(z.object({ text: z.string(), say: z.string(), textEs: z.string(), sayEs: z.string() }))
+    .describe("3 video hooks: on-screen text (short, can be caps) and a spoken first line or first-image direction, in both languages. Best one first."),
+});
+export type Batch = z.infer<typeof BatchSchema>;
+export type BodyKind = "facebook" | "google" | "reel";
+export const kindOf = (p: Platform): BodyKind => (PLATFORM_INFO[p].video ? "reel" : p === "gbp_post" ? "google" : "facebook");
+
+export interface BatchRequest {
+  kinds: BodyKind[];
+  languages: Language[];
+  mediaFacts: string[];
+  angle: string | null;
+  guide: string | null;
+  sitePages: readonly string[];
+}
+
+/** Adapted from Marva Post Studio's writing prompt. */
+export function batchPrompt(r: BatchRequest): string {
+  const want = (k: BodyKind) => r.kinds.includes(k);
+  const langs = r.languages.map((l) => (l === "en" ? "English (en)" : "natural Valley Spanish (es) using \"tú\"")).join(" and ");
+  return [
+    r.guide?.trim() ? `FOLLOW EVERY ONE OF THESE MARVA RULES (the posting rules in the system prompt still win if they conflict):\n${r.guide.trim()}` : "",
+    "",
+    "What the photos or video show (use only these facts; never invent damage, findings or numbers):",
+    ...r.mediaFacts.map((f, i) => `${i + 1}. ${f}`),
+    r.angle ? `\nIdea from the owner: """${r.angle}"""` : "",
+    "",
+    "Write ONLY the post BODY text. Do NOT write the brand line, phone, website, \"Comment ROOF/Comenta TECHO\" or any hashtags: the app adds those automatically.",
+    want("facebook") ? "- facebook: 2 to 4 short sentences, helpful and educational. End with what a homeowner should ask or check." : "- facebook: leave both empty.",
+    want("google") ? "- google: 2 to 3 plain sentences, search-friendly, may name Valley cities. No links, no emoji." : "- google: leave both empty.",
+    want("reel") ? "- reel: 1 to 2 punchy sentences for a short video caption." : "- reel: leave both empty.",
+    `Write each in ${langs}. ${r.languages.length > 1 ? "Spanish is written fresh, not a word-for-word translation. " : ""}Leave any language not listed empty.`,
+    `Also pick "link": the ONE page from Marva's site below that best matches this post (exact path from the list). Prefer a specific article or service page over the home page.`,
+    `Site pages: ${r.sitePages.join(" ")}`,
+    "",
+    "Also give one topic hashtag in English and one in Spanish, and 3 video hooks. Every video hook has three layers in the first second: big on-screen text, a spoken first line and a strong first image.",
+  ].filter((l) => l !== "").join("\n");
 }
 
 export const DRAFT_SYSTEM = `You write social posts for Marva Roofing, a family- and veteran-owned roofer in Edinburg, Texas, serving the Rio Grande Valley.
@@ -41,15 +96,21 @@ Your text is checked automatically after you write it. A post that breaks a rule
 
 export function draftPrompt(req: DraftRequest): string {
   const info = PLATFORM_INFO[req.platform];
+  const all = [req.platform, ...(req.alsoFor ?? [])];
+  const room = Math.min(...all.map((p) => PLATFORM_INFO[p].maxChars).filter((n) => n > 0).map((n) => Math.max(150, Math.min(600, n - 250))));
   const lines = [
-    `Platform: ${info.label}${info.video ? " (vertical video; the caption sits under the video)" : ""}.`,
+    all.length > 1
+      ? `Platforms (the same text posts on all of them): ${all.map((p) => PLATFORM_INFO[p].label).join(", ")}.`
+      : `Platform: ${info.label}${info.video ? " (vertical video; the caption sits under the video)" : ""}.`,
     `Language: ${req.language === "es" ? "Spanish (tú)" : "English"}.`,
-    `Room for the body: about ${Math.max(150, Math.min(600, info.maxChars - 250))} characters.`,
+    `Room for the body: about ${Number.isFinite(room) ? room : 300} characters.`,
     "",
     "What the photos or video show (use only these facts):",
     ...req.mediaFacts.map((f, i) => `${i + 1}. ${f}`),
   ];
   if (req.angle) lines.push("", `Angle: ${req.angle}`);
+  if (req.guide?.trim())
+    lines.push("", "Marva's own writing guide. Follow it, except where it conflicts with the posting rules, which always win:", req.guide.trim());
   if (req.fixThese?.length) {
     lines.push("", "Your previous body was:", req.previousBody ?? "", "", "The rule check found these problems. Rewrite so none of them remain:");
     lines.push(...req.fixThese.map((v) => `- ${v.message}`));
@@ -58,12 +119,17 @@ export function draftPrompt(req: DraftRequest): string {
 }
 
 export class ClaudeDraftWriter implements DraftWriter {
-  private claude: { structured: (o: { system: string; prompt: string; schema: typeof DraftSchema }) => Promise<Draft> };
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private claude: { structured: (o: { system: string; prompt: string; schema: any; effort: "low"; maxTokens: number }) => Promise<any> };
   constructor(claude: ClaudeDraftWriter["claude"]) {
     this.claude = claude;
   }
   write(req: DraftRequest) {
-    return this.claude.structured({ system: DRAFT_SYSTEM, prompt: draftPrompt(req), schema: DraftSchema });
+    // Low effort: a short post needs little thinking, and people are waiting on the screen.
+    return this.claude.structured({ system: DRAFT_SYSTEM, prompt: draftPrompt(req), schema: DraftSchema, effort: "low", maxTokens: 3000 }) as Promise<Draft>;
+  }
+  writeBatch(req: BatchRequest) {
+    return this.claude.structured({ system: DRAFT_SYSTEM, prompt: batchPrompt(req), schema: BatchSchema, effort: "low", maxTokens: 6000 }) as Promise<Batch>;
   }
 }
 
@@ -81,6 +147,7 @@ export async function draftPost(
   deps: { studio: Studio; repo: Repository; writer: DraftWriter },
   postId: string,
   angle: string | null = null,
+  guide: string | null = null,
 ): Promise<Post> {
   const post = await deps.repo.getPost(postId);
   if (!post) throw new Error("Post not found");
@@ -88,7 +155,7 @@ export async function draftPost(
   const mediaFacts = media.map((m) => m?.description).filter((d): d is string => !!d);
   try {
     if (mediaFacts.length === 0) throw new Error("The selected media has no description to write from.");
-    const base = { platform: post.platform, language: post.language, mediaFacts, angle };
+    const base = { platform: post.platform, language: post.language, mediaFacts, angle, guide };
     let draft = await deps.writer.write({ ...base, fixThese: null, previousBody: null });
     const problems = check(post, draft);
     if (isBlocking(problems)) {
@@ -103,4 +170,88 @@ export async function draftPost(
     const message = err instanceof Error ? err.message : String(err);
     return deps.studio.failDraft(postId, message);
   }
+}
+
+/**
+ * Writes one draft for several posts in the same language (one Claude call instead of one
+ * per platform). Each post is still checked against its own platform's rules; a post the
+ * shared text doesn't fit gets its own draft.
+ */
+export async function draftGroup(
+  deps: { studio: Studio; repo: Repository; writer: DraftWriter },
+  postIds: string[],
+  angle: string | null = null,
+  guide: string | null = null,
+): Promise<Post[]> {
+  const posts = (await Promise.all(postIds.map((id) => deps.repo.getPost(id)))).filter((p): p is Post => !!p);
+  if (posts.length <= 1) return Promise.all(posts.map((p) => draftPost(deps, p.id, angle, guide)));
+  const media = await Promise.all(posts[0]!.mediaIds.map((id) => deps.repo.getMedia(id)));
+  const mediaFacts = media.map((m) => m?.description).filter((d): d is string => !!d);
+  let draft: Draft;
+  try {
+    if (mediaFacts.length === 0) throw new Error("The selected media has no description to write from.");
+    // Stories carry no caption, so they don't shape the shared text.
+    const writers = posts.filter((p) => PLATFORM_INFO[p.platform].maxChars > 0);
+    const [lead, ...rest] = writers.length ? writers : posts;
+    draft = await deps.writer.write({
+      platform: lead!.platform, alsoFor: rest.map((p) => p.platform), language: lead!.language,
+      mediaFacts, angle, guide, fixThese: null, previousBody: null,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return Promise.all(posts.map((p) => deps.studio.failDraft(p.id, message)));
+  }
+  return Promise.all(
+    posts.map((p) => (isBlocking(check(p, draft)) ? draftPost(deps, p.id, angle, guide) : deps.studio.applyDraft(p.id, draft))),
+  );
+}
+
+/**
+ * One Claude call for every post made from the same photos (all places, both languages),
+ * like Marva Post Studio. Each post is then checked on its own; one that breaks a rule
+ * gets one more try by itself.
+ */
+export async function draftBatch(
+  deps: { studio: Studio; repo: Repository; writer: DraftWriter },
+  postIds: string[],
+  angle: string | null,
+  guide: string | null,
+  sitePages: readonly string[],
+): Promise<Post[]> {
+  const posts = (await Promise.all(postIds.map((id) => deps.repo.getPost(id)))).filter((p): p is Post => !!p);
+  if (!deps.writer.writeBatch || posts.length === 0) return Promise.all(posts.map((p) => draftPost(deps, p.id, angle, guide)));
+  const media = await Promise.all(posts[0]!.mediaIds.map((id) => deps.repo.getMedia(id)));
+  const mediaFacts = media.map((m) => m?.description).filter((d): d is string => !!d);
+  let batch: Batch;
+  try {
+    if (mediaFacts.length === 0) throw new Error("The selected media has no description to write from.");
+    batch = await deps.writer.writeBatch({
+      kinds: [...new Set(posts.map((p) => kindOf(p.platform)))],
+      languages: [...new Set(posts.map((p) => p.language))],
+      mediaFacts, angle, guide, sitePages,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return Promise.all(posts.map((p) => deps.studio.failDraft(p.id, message)));
+  }
+  const path = (x: string) => {
+    let v = x.trim().replace(/^https?:\/\/(www\.)?marvaroofing\.com/i, "");
+    if (v && !v.startsWith("/")) v = "/" + v;
+    if (v && !v.endsWith("/")) v += "/";
+    return sitePages.includes(v) ? v : "/free-roof-inspection-mcallen/";
+  };
+  return Promise.all(
+    posts.map(async (p) => {
+      const kind = kindOf(p.platform);
+      const hook = batch.hooks[0];
+      const draft = {
+        body: (batch.body[kind][p.language] || batch.body.reel[p.language] || batch.body.facebook[p.language] || "").trim(),
+        topicTag: batch.tags[p.language].replace(/^#/, ""),
+        sitePath: p.platform === "gbp_post" ? path(batch.link) : null,
+        hook: PLATFORM_INFO[p.platform].video && hook ? (p.language === "es" ? hook.textEs : hook.text) : "",
+      };
+      if (!draft.body || isBlocking(check(p, draft))) return draftPost(deps, p.id, angle, guide);
+      return deps.studio.applyDraft(p.id, draft);
+    }),
+  );
 }

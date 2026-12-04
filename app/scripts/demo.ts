@@ -66,6 +66,13 @@ const pipeline = new Pipeline({
   },
   writer: {
     write: async (r: DraftRequest) => (await new Promise((ok) => setTimeout(ok, 2500)), write(r)),
+    writeBatch: async () => {
+      await new Promise((ok) => setTimeout(ok, 2500));
+      const en = write({ language: "en" } as DraftRequest).body, es = write({ language: "es" } as DraftRequest).body;
+      const pair = { en, es };
+      return { tags: { en: "RoofVentilation", es: "VentilacionDelTecho" }, link: "/roof-ventilation-mcallen/", body: { facebook: pair, google: pair, reel: pair },
+        hooks: [{ text: "YOUR ATTIC RIGHT NOW:", say: "Walk in, let the camera fog.", textEs: "TU ÁTICO AHORITA:", sayEs: "Entra, deja que la cámara se empañe." }] };
+    },
   },
   metricool: { createPost: async (p) => (sent.push(p), "demo-1"), getStatus: async () => "PENDING" },
   log: console.log,

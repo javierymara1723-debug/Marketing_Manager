@@ -15,6 +15,9 @@ export interface Repository {
   insertPost(post: Post): Promise<void>;
   updatePost(post: Post, expectedStatus: PostStatus): Promise<boolean>;
 
+  getSetting(key: string): Promise<unknown>;
+  setSetting(key: string, value: unknown, actor: string): Promise<void>;
+
   getThumb(mediaId: string): Promise<Buffer | null>;
   setThumb(mediaId: string, jpeg: Buffer): Promise<void>;
 
@@ -29,6 +32,14 @@ export class MemoryRepository implements Repository {
   private posts = new Map<string, Post>();
   private events: StatusEvent[] = [];
   private thumbs = new Map<string, Buffer>();
+  private settings = new Map<string, unknown>();
+
+  async getSetting(key: string) {
+    return this.settings.has(key) ? clone(this.settings.get(key)) : null;
+  }
+  async setSetting(key: string, value: unknown) {
+    this.settings.set(key, clone(value));
+  }
 
   async getThumb(mediaId: string) {
     return this.thumbs.get(mediaId) ?? null;

@@ -13,6 +13,7 @@ async function setup() {
     createPosts: async () => [],
     startPosts: async () => [],
     prepareMedia: async (p: any) => p,
+    reelRules: async () => (await import("../src/domain/reelRules.ts")).readReelRules(await repo.getSetting("reel_rules")),
     mediaState: async () => ({ state: "done", error: null }),
     thumb: async () => Buffer.from("JPEG"),
     approveAndSend: async (id: string, actor: string) => (calls.push(`approve ${id} ${actor}`), (await repo.getPost(id))!),
@@ -98,4 +99,17 @@ test("Instagram is off by default and refused by the API", async () => {
     payload: { mediaIds: [m.id], platforms: ["instagram_reel"], languages: ["en"] } });
   assert.equal(r.statusCode, 422);
   assert.match(r.json().error, /Not turned on yet/);
+});
+
+test("reel rules: read defaults, save valid changes, refuse bad ones", async () => {
+  const { app } = await setup();
+  const login = await app.inject({ method: "POST", url: "/login", payload: { user: "george", password: "correct horse battery" } });
+  const cookie = String(login.headers["set-cookie"]).split(";")[0]!;
+  const h = { cookie, "x-requested-with": "ss2" };
+  const first = (await app.inject({ method: "GET", url: "/api/settings/reel-rules", headers: h })).json();
+  assert.equal(first.rules.maxSeconds, 45);
+  const changed = { ...first.rules, maxSeconds: 30, writingGuide: "Start with a question." };
+  assert.equal((await app.inject({ method: "PUT", url: "/api/settings/reel-rules", headers: h, payload: changed })).statusCode, 200);
+  assert.equal((await app.inject({ method: "GET", url: "/api/settings/reel-rules", headers: h })).json().rules.maxSeconds, 30);
+  assert.equal((await app.inject({ method: "PUT", url: "/api/settings/reel-rules", headers: h, payload: { ...changed, maxSeconds: 999 } })).statusCode, 422);
 });

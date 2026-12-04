@@ -56,6 +56,7 @@ function toPost(r: RowDataPacket): Post {
     body: r.body,
     topicTag: r.topic_tag,
     sitePath: r.site_path,
+    hook: r.hook ?? "",
     text: r.text,
     violations: json(r.violations),
     mediaRef: r.media_ref,
@@ -75,14 +76,14 @@ const mediaCols = (m: MediaItem) => [
   m.roofSystem, m.rejectReason, m.sourceId, m.duration, m.createdAt, m.updatedAt,
 ];
 const postCols = (p: Post) => [
-  JSON.stringify(p.mediaIds), p.platform, p.language, p.status, p.body, p.topicTag, p.sitePath,
+  JSON.stringify(p.mediaIds), p.platform, p.language, p.status, p.body, p.topicTag, p.sitePath, p.hook,
   p.text, JSON.stringify(p.violations), p.mediaRef, p.mediaUrl, p.scheduledFor, p.approvedBy, p.approvedAt,
   p.metricoolPostId, p.error, p.createdAt, p.updatedAt,
 ];
 const MEDIA_SET =
   "drive_file_id=?, name=?, kind=?, mime_type=?, status=?, score=?, description=?, roof_system=?, reject_reason=?, source_id=?, duration=?, created_at=?, updated_at=?";
 const POST_SET =
-  "media_ids=?, platform=?, language=?, status=?, body=?, topic_tag=?, site_path=?, text=?, violations=?, media_ref=?, media_url=?, scheduled_for=?, approved_by=?, approved_at=?, metricool_post_id=?, error=?, created_at=?, updated_at=?";
+  "media_ids=?, platform=?, language=?, status=?, body=?, topic_tag=?, site_path=?, hook=?, text=?, violations=?, media_ref=?, media_url=?, scheduled_for=?, approved_by=?, approved_at=?, metricool_post_id=?, error=?, created_at=?, updated_at=?";
 
 export class MysqlRepository implements Repository {
   private pool: Pool;
@@ -121,6 +122,16 @@ export class MysqlRepository implements Repository {
       ...mediaCols(m), m.id, expectedStatus,
     ]);
     return res.affectedRows === 1;
+  }
+
+  async getSetting(key: string) {
+    const [r] = await this.rows("SELECT v FROM ss2_settings WHERE k=?", [key]);
+    return r ? json<unknown>(r.v) : null;
+  }
+  async setSetting(key: string, value: unknown, actor: string) {
+    await this.exec("REPLACE INTO ss2_settings (k, v, updated_by, updated_at) VALUES (?, ?, ?, ?)", [
+      key, JSON.stringify(value), actor, new Date().toISOString(),
+    ]);
   }
 
   async getThumb(mediaId: string) {

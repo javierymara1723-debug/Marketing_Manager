@@ -6,7 +6,10 @@ import type { Studio } from "./domain/studio.ts";
 import type { MediaItem, Post } from "./domain/types.ts";
 import { PLATFORM_INFO, type Language, type Platform } from "./domain/rules.ts";
 import { analyzeMedia, type MediaJudge } from "./ai/selection.ts";
-import { draftPost, type DraftWriter } from "./ai/drafts.ts";
+import { draftBatch, draftPost, type DraftWriter } from "./ai/drafts.ts";
+import { SITE_PAGES } from "./domain/sitePages.ts";
+import { DEFAULT_REEL_RULES, REEL_RULES_KEY, readReelRules, type ReelRules } from "./domain/reelRules.ts";
+import { createHash } from "node:crypto";
 import type { DriveFile } from "./integrations/drive.ts";
 import type { ClipPlan, RenderJob, SourceInfo } from "./integrations/renderer.ts";
 import type { ImageInput } from "./ai/claude.ts";
@@ -44,25 +47,26 @@ const firstSentence = (body: string) => {
 };
 
 /** A simple, predictable reel: the middle of each video, photos as 3-second stills, a hook and a CTA. */
-export function planReel(media: MediaItem[], body: string, language: Language): ClipPlan {
+export function planReel(media: MediaItem[], body: string, language: Language, rules: ReelRules = DEFAULT_REEL_RULES, hookText = ""): ClipPlan {
   const clips: ClipPlan["clips"] = [];
   let total = 0;
+  const maxTotal = Math.min(rules.maxSeconds, 90);
   for (const m of media) {
     if (!m.sourceId) continue;
     const isPhoto = m.kind === "photo" || !m.duration;
-    const len = isPhoto ? 3 : Math.min(8, m.duration!);
-    if (len < 0.5 || total + len > MAX_REEL_SECONDS) continue;
+    const len = isPhoto ? rules.photoSeconds : Math.min(rules.clipSeconds, m.duration!);
+    if (len < 0.5 || total + len > maxTotal) continue;
     const start = isPhoto ? 0 : Math.round(((m.duration! - len) / 2) * 1000) / 1000;
     clips.push({ sourceId: m.sourceId, start, end: Math.round((start + len) * 1000) / 1000 });
     total += len;
   }
   if (clips.length === 0) throw new Error("No usable clips for this reel.");
   const captions: ClipPlan["captions"] = [];
-  const hook = firstSentence(body);
-  if (hook) captions.push({ text: hook, start: 0, end: Math.min(4, total) });
-  if (total >= 7)
+  const hook = hookText.trim() || firstSentence(body);
+  if (hook) captions.push({ text: hook, start: 0, end: Math.min(rules.hookSeconds, total) });
+  if (rules.showCta && total >= rules.hookSeconds + 3)
     captions.push({
-      text: language === "es" ? "Comenta TECHO para una inspección gratis" : "Comment ROOF for a free inspection",
+      text: language === "es" ? rules.ctaEs : rules.ctaEn,
       start: Math.round((total - 3) * 1000) / 1000,
       end: Math.round(total * 1000) / 1000,
     });
@@ -73,6 +77,12 @@ export class Pipeline {
   private d: PipelineDeps;
   private running = false;
   private analyzed = { day: "", count: 0 };
+  /** Same clips and captions = same video: posts that share them share one render. */
+  private renders = new Map<string, Promise<string>>();
+
+  async reelRules(): Promise<ReelRules> {
+    return readReelRules(await this.d.repo.getSetting(REEL_RULES_KEY).catch(() => null));
+  }
   constructor(deps: PipelineDeps) {
     this.d = deps;
   }
@@ -144,7 +154,7 @@ export class Pipeline {
     for (const platform of input.platforms)
       for (const language of input.languages) {
         const post = await this.d.studio.createPost({ mediaIds: input.mediaIds, platform, language });
-        const drafted = await draftPost({ studio: this.d.studio, repo: this.d.repo, writer: this.d.writer }, post.id, input.angle);
+        const drafted = await draftPost({ studio: this.d.studio, repo: this.d.repo, writer: this.d.writer }, post.id, input.angle, (await this.reelRules()).writingGuide);
         posts.push(await this.prepareMedia(drafted));
       }
     return posts;
@@ -158,16 +168,17 @@ export class Pipeline {
     const posts: Post[] = [];
     for (const platform of input.platforms)
       for (const language of input.languages) posts.push(await this.d.studio.createPost({ mediaIds: input.mediaIds, platform, language }));
-    const work = Promise.all(
-      posts.map(async (post) => {
-        try {
-          const drafted = await draftPost({ studio: this.d.studio, repo: this.d.repo, writer: this.d.writer }, post.id, input.angle);
-          await this.prepareMedia(drafted);
-        } catch (err) {
-          this.log(`draft ${post.id}: ${(err as Error).message}`);
-        }
-      }),
-    );
+    // One Claude call for the whole set, like Marva Post Studio.
+    const guide = (await this.reelRules()).writingGuide;
+    const deps = { studio: this.d.studio, repo: this.d.repo, writer: this.d.writer };
+    const work = (async () => {
+      try {
+        const drafted = await draftBatch(deps, posts.map((p) => p.id), input.angle, guide, SITE_PAGES);
+        await Promise.all(drafted.map((p) => this.prepareMedia(p)));
+      } catch (err) {
+        this.log(`draft batch: ${(err as Error).message}`);
+      }
+    })();
     this.background = work;
     return posts;
   }
@@ -215,7 +226,19 @@ export class Pipeline {
         if (!media[0]) throw new Error("No usable photo.");
         return await this.d.studio.setMediaRef(post.id, `source:${media[0].sourceId}`);
       }
-      const jobId = await this.d.renderer.submit(planReel(media, post.body, post.language));
+      const plan = planReel(media, post.body, post.language, await this.reelRules(), post.hook);
+      const key = createHash("sha256").update(JSON.stringify(plan)).digest("hex");
+      // The promise is stored before awaiting, so posts prepared at the same moment share it.
+      let pending = this.renders.get(key);
+      const earlier = pending ? await pending.catch(() => null) : null;
+      if (!earlier || (await this.d.renderer.job(earlier).catch(() => null))?.status === "failed") {
+        if (pending === this.renders.get(key)) {
+          if (this.renders.size > 500) this.renders.clear();
+          pending = this.d.renderer.submit(plan);
+          this.renders.set(key, pending);
+        } else pending = this.renders.get(key)!;
+      }
+      const jobId = await pending!;
       return await this.d.studio.setMediaRef(post.id, `job:${jobId}`);
     } catch (err) {
       this.log(`media for post ${post.id}: ${(err as Error).message}`);

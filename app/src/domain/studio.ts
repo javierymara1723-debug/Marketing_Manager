@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Repository } from "../db/repository.ts";
 import type { MediaItem, MediaKind, Post } from "./types.ts";
 import { assertMediaMove, assertPostMove, type MediaStatus, type PostStatus } from "./status.ts";
-import { checkPost, composePost, isBlocking, PLATFORM_INFO, type Language, type Platform } from "./rules.ts";
+import { checkPost, checkBody, composePost, isBlocking, PLATFORM_INFO, type Language, type Platform } from "./rules.ts";
 
 export class ConflictError extends Error {
   constructor(message = "Someone else changed this item. Reload and try again.") {
@@ -29,6 +29,7 @@ export interface DraftContent {
   body: string;
   topicTag: string;
   sitePath?: string | null;
+  hook?: string;
 }
 
 /**
@@ -164,6 +165,7 @@ export class Studio {
       body: "",
       topicTag: "",
       sitePath: null,
+      hook: "",
       text: "",
       violations: [],
       mediaRef: null,
@@ -206,6 +208,7 @@ export class Studio {
     p.body = content.body.trim();
     p.topicTag = content.topicTag.trim();
     if (content.sitePath !== undefined) p.sitePath = content.sitePath;
+    if (content.hook !== undefined) p.hook = content.hook.trim().slice(0, 120);
     const compose = {
       platform: p.platform,
       language: p.language,
@@ -215,6 +218,13 @@ export class Studio {
     };
     p.text = composePost(compose);
     p.violations = checkPost({ ...compose, text: p.text });
+    // The on-screen hook is burned into the video, so it gets the same honesty and insurance checks.
+    if (p.hook && PLATFORM_INFO[p.platform].video)
+      p.violations.push(
+        ...checkBody(p.hook, p.language)
+          .filter((v) => v.severity === "block")
+          .map((v) => ({ ...v, message: `On-screen hook: ${v.message}` })),
+      );
     // A reel has the text burned in, so new text means a new render.
     if (PLATFORM_INFO[p.platform].video) p.mediaRef = null;
     // Any content change voids an earlier approval.
