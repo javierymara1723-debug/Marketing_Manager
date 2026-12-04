@@ -1,0 +1,56 @@
+# Platform posting rules (built into the Studio)
+
+Researched December 4, 2026. The numbers live in `app/src/domain/platformRules.ts`; every
+draft is written with them, checked against them, and checked again right before it goes to
+Metricool. A post that breaks a rule can't be approved or sent.
+
+## Every platform
+- Caption must match the photo or video. No unrelated hashtags.
+- No engagement bait: never "like/share/tag/comment YES if...". (Meta, TikTok, YouTube all demote it.)
+- No reused captions: the same text can't go to the same platform twice within 90 days.
+- No fake reviews, fake urgency, ALL-CAPS strings or repeated punctuation.
+- Only marvaroofing.com links. Marva's Texas insurance rules (rules.ts) apply on top of all of this.
+- Footage must be our own and clean: no other app's watermark (CapCut, TikTok, InShot), no baked-in music.
+
+## Google Business Profile
+- Up to 1,500 characters; Marva writes 2-3 plain sentences.
+- **No phone numbers in the text** (Google rejects posts with contact info it can't verify; the profile's Call button covers it). No hashtags, no emoji.
+- **Learn more button:** the matching marvaroofing.com page goes alone on the last line. Metricool turns it into Google's Learn more button and removes it from the text. Checked on 67 live posts: every post with the link on its own last line got the button; every post with the link anywhere else did not.
+- Photo only (JPG/PNG, under 5 MB). Metricool can't attach a video to a post.
+- Sent as `gmbData.type = "publication"`. Event and offer posts aren't available through Metricool.
+- At most 2 a day.
+
+## Facebook (posts, Reels, Stories)
+- Reels: 3-90 seconds, 9:16, 1080x1920 recommended. Meta caps API Reels at 30 per Page per day; we stop at 25.
+- Stories: no caption; video 3-60 seconds.
+- 4 hashtags (Meta flags long captions with lots of hashtags as spam; 5 or fewer is their own advice).
+- Call to action: "Send us a message for a free inspection" instead of "Comment ROOF" (Meta calls asking for a comment word "comment baiting" and shows those posts to fewer people). Pending George's answer.
+- Reels carry a video title (`facebookData.title`, up to 100 characters).
+
+## TikTok
+- Caption up to 2,000 characters through Metricool (TikTok's own API: 2,200). Written as one line because the API drops line breaks.
+- Video 3 seconds to 10 minutes, 9:16.
+- "Your brand" disclosure on (`commercialContentOwnBrand`): required when a business promotes itself; TikTok labels it "Promotional content".
+- AI label on (`isAigc`): reels use an AI voiceover, and TikTok requires a label on realistic AI audio.
+- Business accounts may only use TikTok's Commercial Music Library or music we hold a commercial license for. Our Drive music must be licensed for business use.
+- About 15 API posts per account per day (shared by every app); we stop at 12, at least 5 minutes apart.
+- Don't push people off TikTok ("link in bio" is fine; no URLs in the caption).
+
+## YouTube Shorts
+- Up to 3 minutes, vertical or square. Music claims block Shorts over 1 minute.
+- Title: Marva rule under 60 characters ending "| Marva Roofing" (YouTube's limit is 100; no < or >).
+- Description up to 5,000; 6 hashtags (YouTube ignores all hashtags past 60; 3 show above the title).
+- Uploaded **Private**, Made for kids = No, category Howto & Style, 10-15 tags. The twice-daily finishing task makes them Public.
+- No AI disclosure needed: AI captions, titles, color grading and narration over real job footage are exempt under YouTube's rules.
+- Metricool allows 20 uploads a day; we stop at 8.
+
+## Instagram (off for now)
+- Max 5 hashtags (since Dec 2025), caption 2,200, Reels 3 s-15 min. Links in captions aren't clickable.
+
+## Sources
+- Google: support.google.com/business/answer/7213077 and /7342169
+- Meta: developers.facebook.com/docs/video-api/guides/reels-publishing, developers.facebook.com/documentation/video-api/page-stories-api, creators.facebook.com/blog/combating-unoriginal-content (Jul 2025), Meta engagement-bait guidelines (transparency.meta.com), TechCrunch Apr 24 2025 on Meta spam rules
+- TikTok: developers.tiktok.com/doc/content-posting-api-reference-direct-post and /content-sharing-guidelines (Nov 2026), support.tiktok.com AI-generated content, ads.tiktok.com Commercial Music Library
+- YouTube: support.google.com/youtube/answer/15424877, /10059070, /14328491, /6390658, /9528076; inauthentic-content update Jul 15 2025
+- Metricool: help.metricool.com daily posting limits (Nov 2026), character limits, publishing requirements, API limitations; Metricool's createScheduledPost API description for field names
+- Instagram 5-hashtag cap: Social Media Today, Dec 2025

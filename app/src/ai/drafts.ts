@@ -7,6 +7,7 @@ import {
   checkPost, composePost, isBlocking, PLATFORM_INFO, RULES_FOR_PROMPT,
   type Language, type Platform, type Violation,
 } from "../domain/rules.ts";
+import { PLATFORM_RULES } from "../domain/platformRules.ts";
 
 export const DraftSchema = z.object({
   body: z.string().describe("The post body only: 2 to 4 short sentences. No phone, links, sign-off or hashtags."),
@@ -78,9 +79,11 @@ export function batchPrompt(r: BatchRequest): string {
     r.angle ? `\nIdea from the owner: """${r.angle}"""` : "",
     "",
     "Write ONLY the post BODY text. Do NOT write the brand line, phone, website, \"Comment ROOF/Comenta TECHO\" or any hashtags: the app adds those automatically.",
-    want("facebook") ? "- facebook: 2 to 4 short sentences, helpful and educational. End with what a homeowner should ask or check." : "- facebook: leave both empty.",
-    want("google") ? "- google: 2 to 3 plain sentences, search-friendly, may name Valley cities. No links, no emoji." : "- google: leave both empty.",
-    want("reel") ? "- reel: 1 to 2 punchy sentences for a short video caption." : "- reel: leave both empty.",
+    want("facebook") ? `- facebook: ${PLATFORM_RULES.facebook_post.writing} End with what a homeowner should ask or check.` : "- facebook: leave both empty.",
+    want("google") ? `- google: ${PLATFORM_RULES.gbp_post.writing}` : "- google: leave both empty.",
+    want("reel")
+      ? `- reel: one caption shared by Facebook Reels, TikTok and YouTube Shorts: 1 to 2 punchy sentences, under ${PLATFORM_RULES.tiktok_video.bodyTarget.maxChars} characters, no links, no "comment" requests.`
+      : "- reel: leave both empty.",
     `Write each in ${langs}. ${r.languages.length > 1 ? "Spanish is written fresh, not a word-for-word translation. " : ""}Leave any language not listed empty.`,
     `Also pick "link": the ONE page from Marva's site below that best matches this post (exact path from the list). Prefer a specific article or service page over the home page.`,
     `Site pages: ${r.sitePages.join(" ")}`,
@@ -98,13 +101,14 @@ Your text is checked automatically after you write it. A post that breaks a rule
 export function draftPrompt(req: DraftRequest): string {
   const info = PLATFORM_INFO[req.platform];
   const all = [req.platform, ...(req.alsoFor ?? [])];
-  const room = Math.min(...all.map((p) => PLATFORM_INFO[p].maxChars).filter((n) => n > 0).map((n) => Math.max(150, Math.min(600, n - 250))));
+  const room = Math.min(...all.map((p) => PLATFORM_RULES[p].bodyTarget.maxChars).filter((n) => n > 0));
   const lines = [
     all.length > 1
       ? `Platforms (the same text posts on all of them): ${all.map((p) => PLATFORM_INFO[p].label).join(", ")}.`
       : `Platform: ${info.label}${info.video ? " (vertical video; the caption sits under the video)" : ""}.`,
     `Language: ${req.language === "es" ? "Spanish (tú)" : "English"}.`,
-    `Room for the body: about ${Number.isFinite(room) ? room : 300} characters.`,
+    `Room for the body: at most ${Number.isFinite(room) ? room : 300} characters.`,
+    ...all.map((p) => `Platform rule: ${PLATFORM_RULES[p].writing}`),
     "",
     "What the photos or video show (use only these facts):",
     ...req.mediaFacts.map((f, i) => `${i + 1}. ${f}`),
