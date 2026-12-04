@@ -139,6 +139,48 @@ class RendererTest(unittest.TestCase):
         with urllib.request.urlopen(self.c.base + "/out/" + pub["publicUrl"].rsplit("/", 1)[1]) as res:
             self.assertEqual(res.headers["Content-Type"], "image/jpeg")
 
+    def test_marva_reel(self):
+        v1, v2, img = self.media
+        run = lambda *a: subprocess.run(["ffmpeg", "-loglevel", "error", "-y", *a], check=True)  # noqa: E731
+        wavs = {}
+        for name, freq, secs in (("intro", 300, 1.5), ("outro", 500, 1.2), ("voice", 700, 6), ("music", 200, 20)):
+            f = self.tmp / f"{name}.wav"
+            run("-f", "lavfi", "-i", f"sine=frequency={freq}:duration={secs}", str(f))
+            wavs[name] = f
+        logo = self.tmp / "logo.png"
+        run("-f", "lavfi", "-i", "color=c=green:size=300x300", "-frames:v", "1", str(logo))
+        ids = {}
+        for k, f in [*wavs.items(), ("logo", logo), ("a", v1), ("b", v2), ("img", img)]:
+            status, data = self.c.upload(f)
+            self.assertEqual(status, 201, (k, data))
+            ids[k] = data["sourceId"]
+        self.assertTrue(self.r.source_info(ids["voice"])["isAudio"])
+        shots = [{"sourceId": ids["a"], "start": 0, "motion": "punch", "flash": True},
+                 {"sourceId": ids["b"], "start": 0.2, "motion": "pushin"},
+                 {"sourceId": ids["img"], "start": 0, "motion": "panleft", "speed": 0.5},
+                 {"sourceId": ids["a"], "start": 1, "motion": "punchin", "flash": True},
+                 {"sourceId": ids["b"], "start": 0, "motion": "pullout"}]
+        plan = {"kind": "marva_reel", "introSourceId": ids["intro"], "outroSourceId": ids["outro"],
+                "voiceSourceId": ids["voice"], "musicSourceId": ids["music"], "logoSourceId": ids["logo"],
+                "beatPeriod": 0.4, "shots": shots, "cuts": [2.0, 4.0],
+                "words": [[0.1, 0.5, "HOW"], [0.5, 0.9, "A"], [0.9, 1.5, "ROOF"], [4.5, 5.5, "WORKS"]],
+                "hook": "HOW A ROOF\nWORKS"}
+        bad = dict(plan, cuts=[2.0])
+        status, _ = self.c.req("POST", "/jobs", json.dumps(bad).encode())
+        self.assertEqual(status, 422)
+        status, data = self.c.req("POST", "/jobs", json.dumps(plan).encode())
+        self.assertEqual(status, 202, data)
+        while self.r.run_one():
+            pass
+        status, job = self.c.req("GET", f"/jobs/{data['jobId']}")
+        self.assertEqual(job["status"], "done", job)
+        info = R.probe(self.r.render_path(data["jobId"]))
+        self.assertEqual((info["width"], info["height"], info["hasAudio"]), (1080, 1920, True))
+        self.assertAlmostEqual(info["duration"], 1.5 + 0.12 + 6 + 0.25 + 1.2, delta=0.3)
+        a = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=duration",
+                            "-of", "csv=p=0", str(self.r.render_path(data["jobId"]))], capture_output=True, text=True)
+        self.assertAlmostEqual(float(a.stdout.strip()), info["duration"], delta=0.3)  # audio not sped up
+
     def test_bad_upload_is_refused(self):
         bad = self.tmp / "bad.mp4"
         bad.write_bytes(b"not a video")

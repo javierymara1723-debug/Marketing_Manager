@@ -206,10 +206,13 @@ def probe(path: Path) -> dict:
     info = json.loads(out.stdout or "{}")
     streams = info.get("streams", [])
     video = next((s for s in streams if s.get("codec_type") == "video"), None)
-    if not video:
-        raise PlanError("No video stream found.")
     fmt = info.get("format", {})
     dur = fmt.get("duration")
+    if not video:
+        if any(s.get("codec_type") == "audio" for s in streams):  # voiceover, music, signature WAVs
+            return {"isImage": False, "isAudio": True, "width": None, "height": None,
+                    "duration": float(dur) if dur not in (None, "N/A") else 0.0, "hasAudio": True}
+        raise PlanError("No video stream found.")
     is_image = any(k in fmt.get("format_name", "") for k in ("image2", "_pipe", "png", "webp"))
     return {
         "isImage": is_image,
@@ -237,6 +240,232 @@ def extract_frames(path: Path, duration: float, count: int, tmp: Path) -> list[s
 
 
 # ---------------------------------------------------------------- jobs
+
+
+# ---------------------------------------------------------------- Marva reel (approved Dec 3, 2026)
+# The look George approved: cinematic grade, beat-snapped cuts, punch-ins and 0.5x slow-motion pans,
+# the exact "Que dice mi gente" / "Puro 956" WAVs alone (never under music), Drive music under the voice,
+# word-synced outlined captions in Marva green (no text boxes), logo bug, big end logo.
+# Source of truth: reels/marva-reel-edit-rules.md in project files.
+
+REEL_FONT = "Inter Display Black"
+REEL_GREEN = "&H000BB02A&"  # #2AB00B as ASS BGR
+REEL_MOTIONS = ("pushin", "pullout", "punch", "punchin", "panleft", "panright")
+REEL_GRADE = ("eq=contrast=1.13:saturation=1.28:gamma=0.96:brightness=-0.01,"
+              "colorbalance=rs=-0.05:gs=0.0:bs=0.06:rm=0.02:bm=-0.02:rh=0.06:gh=0.02:bh=-0.05,"
+              "curves=master='0/0.02 0.25/0.21 0.5/0.5 0.75/0.8 1/0.98',"
+              "unsharp=5:5:0.55,vignette=angle=PI/4.6")
+ASS_UNSAFE = re.compile(r"[{}\\\n\r]")
+
+
+def esc(path) -> str:
+    """Quote a file path for an ffmpeg filter argument."""
+    return "'" + str(path).replace("\\", "\\\\").replace("'", "'\\\\\\''").replace(":", "\\:") + "'"
+
+
+def _ass_text(t: str, limit: int) -> str:
+    t = ASS_UNSAFE.sub(" ", str(t)).strip()
+    if not t or len(t) > limit:
+        raise PlanError("Reel text missing or too long.")
+    return t
+
+
+def validate_reel(plan: dict, source_info) -> dict:
+    """Checks a reel plan. Times in words/cuts/hookUntil are seconds from the start of the voiceover."""
+    def src(key, want):
+        sid = plan.get(key)
+        info = source_info(sid) if isinstance(sid, str) and ID_RE.match(sid) else None
+        if not info or (want == "audio" and not info.get("hasAudio")) or (want == "image" and not info.get("isImage")):
+            raise PlanError(f"{key}: unknown or wrong kind of source.")
+        return sid, info
+    out = {"kind": "marva_reel"}
+    for k in ("introSourceId", "outroSourceId", "voiceSourceId", "musicSourceId"):
+        out[k], info = src(k, "audio")
+        out[k.replace("SourceId", "Seconds")] = round(info["duration"], 3)
+    out["logoSourceId"], _ = src("logoSourceId", "image")
+    if not 2 <= out["voiceSeconds"] <= 60:
+        raise PlanError("Voiceover must be 2 to 60 seconds.")
+    try:
+        out["beatPeriod"] = float(plan.get("beatPeriod", 0.5))
+        out["musicPhase"] = float(plan.get("musicPhase", 0))
+        out["musicVolume"] = float(plan.get("musicVolume", 0.2))
+    except (TypeError, ValueError):
+        raise PlanError("Beat and music numbers must be numbers.")
+    if not 0.25 <= out["beatPeriod"] <= 1.5 or out["musicPhase"] < 0 or not 0 <= out["musicVolume"] <= 1:
+        raise PlanError("Beat period 0.25-1.5 s, phase 0 or more, music volume 0-1.")
+    shots = plan.get("shots")
+    if not isinstance(shots, list) or not 3 <= len(shots) <= 20:
+        raise PlanError("A reel needs 3 to 20 shots (intro, body, outro).")
+    clean = []
+    for i, sh in enumerate(shots):
+        sid = sh.get("sourceId")
+        info = source_info(sid) if isinstance(sid, str) and ID_RE.match(sid) else None
+        if not info or info.get("isAudio"):
+            raise PlanError(f"Shot {i + 1}: unknown video.")
+        try:
+            start, speed = float(sh.get("start", 0)), float(sh.get("speed", 1))
+        except (TypeError, ValueError):
+            raise PlanError(f"Shot {i + 1}: start and speed must be numbers.")
+        if sh.get("motion") not in REEL_MOTIONS or speed not in (0.5, 1.0) or start < 0:
+            raise PlanError(f"Shot {i + 1}: motion, speed (0.5 or 1) or start is wrong.")
+        if not info.get("isImage") and start >= info["duration"]:
+            raise PlanError(f"Shot {i + 1}: starts past the end of its video.")
+        clean.append({"sourceId": sid, "start": round(start, 3), "speed": speed, "motion": sh["motion"],
+                      "flash": bool(sh.get("flash")), "srcSeconds": info["duration"], "isImage": bool(info.get("isImage"))})
+    out["shots"] = clean
+    cuts = plan.get("cuts")
+    if not isinstance(cuts, list) or len(cuts) != len(clean) - 3:
+        raise PlanError("cuts: one time per change between body shots (shots minus 3).")
+    try:
+        cuts = [round(float(c), 3) for c in cuts]
+    except (TypeError, ValueError):
+        raise PlanError("cuts must be numbers.")
+    if cuts != sorted(cuts) or (cuts and (cuts[0] <= 0.5 or cuts[-1] >= out["voiceSeconds"] - 0.5)):
+        raise PlanError("cuts must rise and sit inside the voiceover.")
+    out["cuts"] = cuts
+    words = plan.get("words")
+    if not isinstance(words, list) or not 1 <= len(words) <= 400:
+        raise PlanError("words: 1 to 400 timed words.")
+    cw = []
+    for w in words:
+        try:
+            a, b, t = float(w[0]), float(w[1]), _ass_text(w[2], 30)
+        except (TypeError, ValueError, IndexError):
+            raise PlanError("Each word is [start, end, text].")
+        if not 0 <= a <= b <= out["voiceSeconds"] + 0.5:
+            raise PlanError("A word sits outside the voiceover.")
+        cw.append([round(a, 3), round(b, 3), t])
+    out["words"] = cw
+    hook = str(plan.get("hook", ""))
+    out["hook"] = "\\N".join(_ass_text(x, 30) for x in hook.split("\n")[:3])
+    try:
+        out["hookUntil"] = min(max(float(plan.get("hookUntil", 3)), 0.5), 10.0)
+    except (TypeError, ValueError):
+        raise PlanError("hookUntil must be a number.")
+    out["introText"] = _ass_text(plan.get("introText", "¡QUÉ DICE MI GENTE!"), 40)
+    out["outroText"] = _ass_text(plan.get("outroText", "¡PURO 956!"), 40)
+    out["endLines"] = [_ass_text(x, 40) for x in (plan.get("endLines") or ["marvaroofing.com", "956-217-9989"])][:3]
+    total = out["introSeconds"] + 0.12 + out["voiceSeconds"] + 0.25 + out["outroSeconds"]
+    if total > MAX_TOTAL_SECONDS:
+        raise PlanError("Reel too long.")
+    out["duration"] = round(total, 3)
+    return out
+
+
+def _reel_motion(kind: str, d: float):
+    p = f"min(it/{d:.3f},1)"
+    ease = f"(1-pow(1-{p},3))"
+    x, y = "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"
+    z = {"pushin": f"1.04+0.16*{p}", "pullout": f"1.22-0.18*{p}",
+         "punch": f"1.0+0.28*pow(1-min(it/0.35,1),3)+0.06*{p}", "punchin": f"1.02+0.22*{ease}"}.get(kind, "1.18")
+    if kind == "panleft":
+        x = f"(iw-iw/zoom)*(1-{p})"
+    if kind == "panright":
+        x = f"(iw-iw/zoom)*{p}"
+    return z, x, y
+
+
+def _ts(t: float) -> str:
+    t = max(0.0, t)
+    return f"{int(t // 3600)}:{int(t % 3600 // 60):02d}:{t % 60:05.2f}"
+
+
+def _run(cmd, timeout=1800):
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    if res.returncode != 0:
+        raise RuntimeError((res.stderr or "ffmpeg failed").strip()[-800:])
+
+
+def reel_timeline(plan: dict) -> dict:
+    """Shot boundaries on the reel clock: intro shot, body shots cut on words snapped to the beat, outro shot."""
+    intro, vo_at = plan["introSeconds"], plan["introSeconds"] + 0.12
+    outro_at = vo_at + plan["voiceSeconds"] + 0.25
+    total = outro_at + plan["outroSeconds"]
+    per = plan["beatPeriod"]
+
+    def snap(t):
+        b = intro + round((t - intro) / per) * per
+        return b if abs(b - t) <= 0.22 else t
+    bounds = [0.0, intro] + [snap(vo_at + c - 0.08) for c in plan["cuts"]] + [outro_at, total]
+    for a, b in zip(bounds, bounds[1:]):
+        if b - a < 0.3:
+            raise PlanError("Two cuts are too close together.")
+    return {"intro": intro, "voAt": vo_at, "outroAt": outro_at, "total": total, "bounds": bounds}
+
+
+def render_reel(plan: dict, source_path, td: Path, out: Path) -> None:
+    tl = reel_timeline(plan)
+    bounds, vo_at, outro_at, total, intro = tl["bounds"], tl["voAt"], tl["outroAt"], tl["total"], tl["intro"]
+    clips = []
+    for i, sh in enumerate(plan["shots"]):
+        d = bounds[i + 1] - bounds[i]
+        z, x, y = _reel_motion(sh["motion"], d)
+        vf = (f"setpts=PTS/{sh['speed']},fps={FPS},"
+              f"scale={int(W * 1.5)}:{int(H * 1.5)}:force_original_aspect_ratio=increase:flags=lanczos,"
+              f"crop={int(W * 1.5)}:{int(H * 1.5)},zoompan=z='{z}':x='{x}':y='{y}':d=1:s={W}x{H}:fps={FPS},"
+              f"{REEL_GRADE},format=yuv420p" + (",fade=t=in:st=0:d=0.18:color=white" if sh["flash"] else ""))
+        src = ["-loop", "1", "-i", str(source_path(sh["sourceId"]))] if sh["isImage"] else \
+            ["-ss", str(sh["start"]), "-t", f"{d * sh['speed'] + 0.1:.3f}", "-i", str(source_path(sh["sourceId"]))]
+        o = td / f"shot{i:02d}.mp4"
+        _run(["ffmpeg", "-v", "error", "-y", *src, "-an", "-vf", vf, "-t", f"{d:.4f}", "-r", str(FPS),
+              "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", str(o)])
+        clips.append(o)
+    lst = td / "list.txt"
+    lst.write_text("".join(f"file '{c}'\n" for c in clips))
+    base = td / "base.mp4"
+    _run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(base)])
+
+    pop = r"{\fscx70\fscy70\t(0,120,\fscx100\fscy100)}"
+    ass = ["[Script Info]", "ScriptType: v4.00+", f"PlayResX: {W}", f"PlayResY: {H}", "WrapStyle: 0", "", "[V4+ Styles]",
+           "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+           f"Style: Cap,{REEL_FONT},84,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,6,3,2,70,70,560,1",
+           f"Style: Hook,{REEL_FONT},96,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,7,4,8,60,60,250,1",
+           f"Style: Sig,{REEL_FONT},112,{REEL_GREEN},&H00FFFFFF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,7,4,2,60,60,560,1",
+           f"Style: Url,{REEL_FONT},68,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,5,3,8,60,60,1040,1",
+           "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+           f"Dialogue: 1,{_ts(0)},{_ts(intro)},Sig,,0,0,0,,{pop}{plan['introText']}",
+           f"Dialogue: 1,{_ts(outro_at)},{_ts(total)},Sig,,0,0,0,,{pop}{plan['outroText']}",
+           f"Dialogue: 2,{_ts(0.05)},{_ts(vo_at + plan['hookUntil'])},Hook,,0,0,0,,{{\\fscx60\\fscy60\\t(0,160,\\fscx100\\fscy100)}}{plan['hook']}",
+           f"Dialogue: 2,{_ts(outro_at + 0.15)},{_ts(total)},Url,,0,0,0,,{{\\fad(150,0)}}" + "\\N".join(plan["endLines"])]
+    chunks, cur = [], []
+    for w in plan["words"]:
+        cur.append(w)
+        if len(cur) == 3 or w[2][-1] in ".,!?":
+            chunks.append(cur)
+            cur = []
+    if cur:
+        chunks.append(cur)
+    for ci, ch in enumerate(chunks):
+        nxt = chunks[ci + 1][0][0] if ci + 1 < len(chunks) else ch[-1][1] + 0.3
+        for wi, w in enumerate(ch):
+            en = ch[wi + 1][0] if wi + 1 < len(ch) else min(nxt, ch[-1][1] + 0.35)
+            txt = " ".join((f"{{\\c{REEL_GREEN}}}{x[2].upper()}{{\\c&H00FFFFFF&}}" if j == wi else x[2].upper()) for j, x in enumerate(ch))
+            ass.append(f"Dialogue: 0,{_ts(vo_at + w[0])},{_ts(vo_at + en)},Cap,,0,0,0,,{pop if wi == 0 else ''}{txt}")
+    assp = td / "caps.ass"
+    assp.write_text("\n".join(ass) + "\n", encoding="utf-8")
+
+    mix = td / "mix.wav"
+    mus_len = outro_at - 0.1 - intro
+    ph = plan["musicPhase"]
+    _run(["ffmpeg", "-v", "error", "-y", "-i", str(source_path(plan["introSourceId"])), "-i", str(source_path(plan["voiceSourceId"])),
+          "-i", str(source_path(plan["musicSourceId"])), "-i", str(source_path(plan["outroSourceId"])), "-filter_complex",
+          f"[0:a]aresample=48000,aformat=channel_layouts=stereo[i];"
+          f"[1:a]aresample=48000,aformat=channel_layouts=stereo,adelay={int(vo_at * 1000)}:all=1[v];"
+          f"[2:a]aresample=48000,aformat=channel_layouts=stereo,atrim={ph}:{ph + mus_len},asetpts=PTS-STARTPTS,"
+          f"volume={plan['musicVolume']},afade=t=in:d=0.08,afade=t=out:st={mus_len - 0.7}:d=0.7,adelay={int(intro * 1000)}:all=1[m];"
+          f"[3:a]aresample=48000,aformat=channel_layouts=stereo,adelay={int(round(outro_at * 1000))}:all=1[o];"
+          f"[i][v][m][o]amix=inputs=4:normalize=0:duration=longest,atrim=0:{total:.3f}[a]",
+          "-map", "[a]", "-c:a", "pcm_s16le", str(mix)])
+
+    logo = str(source_path(plan["logoSourceId"]))
+    fc = (f"[0:v]ass={esc(assp)}[c];[1:v]scale=150:150,format=rgba,colorchannelmixer=aa=0.92[bug];[2:v]scale=520:520,format=rgba[big];"
+          f"[c][bug]overlay=W-w-40:150:enable='between(t,{intro},{outro_at})'[c2];"
+          f"[c2][big]overlay=(W-w)/2:'480-60*max(0,1-(t-{outro_at})/0.25)':enable='gte(t,{outro_at})'[v]")
+    _run(["ffmpeg", "-v", "error", "-y", "-i", str(base), "-loop", "1", "-i", logo, "-loop", "1", "-i", logo, "-i", str(mix),
+          "-filter_complex", fc, "-map", "[v]", "-map", "3:a", "-t", f"{total:.3f}", "-c:v", "libx264", "-preset", "slow",
+          "-crf", "18", "-profile:v", "high", "-pix_fmt", "yuv420p", "-r", str(FPS), "-c:a", "aac", "-b:a", "192k",
+          "-ar", "48000", "-movflags", "+faststart", str(out)])
+
 
 class Store:
     def __init__(self, path: Path):
@@ -278,6 +507,13 @@ class Renderer:
         return {"sourceId": sid, **info}
 
     def submit(self, plan: dict) -> str:
+        if plan.get("kind") == "marva_reel":
+            clean = validate_reel(plan, self.source_info)
+            jid = secrets.token_urlsafe(18)
+            now = time.time()
+            self.store.q("INSERT INTO jobs VALUES (?,?,?,?,?,?,?)", (jid, json.dumps(clean), "queued", None, None, now, now))
+            self.wake.set()
+            return jid
         clean = validate_plan(plan, lambda s: self.source_info(s) is not None)
         for c in clean["clips"]:
             info = self.source_info(c["sourceId"])
@@ -339,6 +575,13 @@ class Renderer:
         jid, plan = rows[0][0], json.loads(rows[0][1])
         self.store.q("UPDATE jobs SET status='rendering', updated=? WHERE id=?", (time.time(), jid))
         try:
+            if plan.get("kind") == "marva_reel":
+                with tempfile.TemporaryDirectory(dir=self.cfg.data / "tmp") as td:
+                    out = Path(td) / "out.mp4"
+                    render_reel(plan, self.source_path, Path(td), out)
+                    shutil.move(str(out), self.render_path(jid))
+                self.store.q("UPDATE jobs SET status='done', updated=? WHERE id=?", (time.time(), jid))
+                return True
             with tempfile.TemporaryDirectory(dir=self.cfg.data / "tmp") as td:
                 caption_files = []
                 for i, cap in enumerate(plan["captions"]):

@@ -4,7 +4,7 @@
 set -euo pipefail
 echo "== packages"
 DEBIAN_FRONTEND=noninteractive apt-get update -qq
-DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg python3 fonts-dejavu-core >/dev/null
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg python3 fonts-dejavu-core fonts-inter >/dev/null
 id marva-renderer >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin marva-renderer
 mkdir -p /opt/marva-renderer /srv/marva-renderer
 chown marva-renderer: /srv/marva-renderer
