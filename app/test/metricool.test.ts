@@ -33,7 +33,9 @@ test("payload: no approved time means a Metricool draft", async () => {
   assert.equal(p.draft, true);
   assert.equal(p.autoPublish, false);
   assert.deepEqual(p.providers, [{ network: "youtube" }]);
-  assert.equal(p.youtubeData.title, "Metal roofs reflect Valley heat.");
+  assert.equal(p.youtubeData.title, "Metal roofs reflect Valley heat. | Marva Roofing");
+  assert.equal(p.youtubeData.privacy, "private");
+  assert.equal(p.youtubeData.madeForKids, false);
   assert.deepEqual(p.media, ["https://video.marvaroofing.com/out/abc.mp4"]);
 });
 
@@ -44,8 +46,11 @@ test("payload: an approved time schedules it", async () => {
   assert.deepEqual(p.publicationDate, { dateTime: "2026-12-05T09:00:00", timezone: "America/Chicago" });
 });
 
-test("youtube titles are capped at 100 characters", () => {
-  assert.ok(youtubeTitle("x".repeat(150)).length <= 100);
+test("youtube titles stay under 60 characters and end with the brand", () => {
+  const t = youtubeTitle("Valley hail can crack old shingles in ways you never see from the ground below.");
+  assert.ok(t.length < 60, t);
+  assert.match(t, /\| Marva Roofing$/);
+  assert.doesNotMatch(youtubeTitle("Use <b>tags</b>"), /[<>]/);
 });
 
 test("client sends auth header and ids, and reads the new post id", async () => {

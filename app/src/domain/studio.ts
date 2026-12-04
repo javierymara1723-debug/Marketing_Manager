@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Repository } from "../db/repository.ts";
 import type { MediaItem, MediaKind, Post } from "./types.ts";
 import { assertMediaMove, assertPostMove, type MediaStatus, type PostStatus } from "./status.ts";
+import { captionFingerprint, PLATFORM_RULES } from "./platformRules.ts";
 import { checkPost, checkBody, composePost, isBlocking, PLATFORM_INFO, type Language, type Platform } from "./rules.ts";
 
 export class ConflictError extends Error {
@@ -219,7 +220,7 @@ export class Studio {
       sitePath: p.sitePath ?? undefined,
     };
     p.text = composePost(compose);
-    p.violations = checkPost({ ...compose, text: p.text });
+    p.violations = checkPost({ ...compose, text: p.text, hook: p.hook });
     // The on-screen hook is burned into the video, so it gets the same honesty and insurance checks.
     if (p.hook && PLATFORM_INFO[p.platform].video)
       p.violations.push(
@@ -311,6 +312,7 @@ export class Studio {
     if (!post.mediaRef) throw new RuleError("This post has no finished photo or video yet.");
     if (scheduledFor && new Date(scheduledFor).getTime() <= this.now().getTime())
       throw new RuleError("The scheduled time must be in the future.");
+    await this.checkSchedule(post, scheduledFor);
     const at = this.stamp();
     return this.movePost(
       id,
@@ -324,6 +326,30 @@ export class Studio {
       null,
       "ready_for_review",
     );
+  }
+
+  /**
+   * Platform spam rules that depend on other posts: no caption reused on the same platform
+   * within 90 days, the platform's daily cap, and TikTok's minimum gap between posts.
+   */
+  private async checkSchedule(post: Post, scheduledFor: string | null) {
+    const rule = PLATFORM_RULES[post.platform];
+    const live = (await this.repo.listPosts()).filter(
+      (p) => p.id !== post.id && p.platform === post.platform && ["approved", "sending", "scheduled", "published"].includes(p.status),
+    );
+    const mine = captionFingerprint(post.text);
+    const since = this.now().getTime() - 90 * 24 * 3600e3;
+    if (mine && live.some((p) => captionFingerprint(p.text) === mine && new Date(p.approvedAt ?? p.createdAt).getTime() >= since))
+      throw new RuleError(`The same ${rule.label} text was already used in the last 90 days. Platforms hide repeated posts; write it fresh.`);
+    if (!scheduledFor) return;
+    const at = new Date(scheduledFor).getTime();
+    const day = (t: number) => new Date(t).toLocaleDateString("en-US", { timeZone: "America/Chicago" });
+    const timed = live.filter((p) => p.scheduledFor).map((p) => new Date(p.scheduledFor!).getTime());
+    if (timed.filter((t) => day(t) === day(at)).length >= rule.maxPerDay)
+      throw new RuleError(`${rule.label} already has ${rule.maxPerDay} posts that day, the safe daily limit. Pick another day.`);
+    const gap = rule.minGapMinutes ?? 0;
+    if (gap && timed.some((t) => Math.abs(t - at) < gap * 60e3))
+      throw new RuleError(`${rule.label} posts need at least ${gap} minutes between them. Pick another time.`);
   }
 
   reject(id: string, actor: string, reason: string) {

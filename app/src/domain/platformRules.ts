@@ -1,0 +1,307 @@
+// Each platform's own posting rules, researched Dec 4 2026 from the platforms' official docs
+// and Metricool's API. Marva's business rules (Texas insurance law, tone, sign-off) live in
+// rules.ts; this file is about what each platform allows, what gets posts demoted or removed,
+// and what Metricool needs to publish correctly. docs/PLATFORM-RULES.md has the plain-language
+// version with sources. Change a number here and every check, prompt and payload follows it.
+import type { Platform } from "./rules.ts";
+
+export interface PlatformRule {
+  label: string;
+  /** Metricool provider network. */
+  network: "facebook" | "instagram" | "tiktok" | "youtube" | "gmb";
+  /** Hard limit on the text sent (caption / description / post text). 0 = no text is sent. */
+  maxChars: number;
+  /** Marva's target for the written body, well under the hard limit. */
+  bodyTarget: { minSentences: number; maxSentences: number; maxChars: number };
+  /** Separate title field (YouTube, Facebook video), and its hard limit. 0 = none. */
+  titleMax: number;
+  /** Exact hashtag count Marva uses, and the most the platform tolerates before it hurts. */
+  hashtags: { use: number; max: number };
+  /**
+   * How links may appear. "none": no link at all. "plain-site": only marvaroofing.com in the
+   * sign-off. "cta-last-line": exactly one marvaroofing.com page URL alone on the last line;
+   * Metricool turns it into Google's "Learn more" button and removes it from the text.
+   */
+  links: "none" | "plain-site" | "cta-last-line";
+  /** May the text include Marva's phone number? */
+  phoneInText: boolean;
+  /** Emoji allowed in the text. */
+  emoji: boolean;
+  /** Media the post must carry. */
+  media: "photo" | "video" | "photo-or-video";
+  /** Video length the platform accepts through the API, in seconds. */
+  videoSeconds: { min: number; max: number } | null;
+  /** Shape the video must be. */
+  aspect: "9:16" | null;
+  /** The most posts of this kind we let go out per day (platform cap with a safety margin). */
+  maxPerDay: number;
+  /** Minimum time between two posts of this kind. */
+  minGapMinutes?: number;
+  /** False when the API collapses line breaks (TikTok): the text is joined on one line. */
+  lineBreaks?: boolean;
+  /** The words the Studio adds to ask for action (none = no CTA line in the text). */
+  cta: { en: string; es: string } | null;
+  /** Plain-language rules handed to Claude when it writes for this platform. */
+  writing: string;
+}
+
+const COMMENT_CTA = { en: "Comment ROOF for a free inspection.", es: "Comenta TECHO para una inspección gratis." };
+// Meta demotes posts that ask people to comment a specific word ("comment baiting"), so Facebook
+// captions ask for a message instead. The on-screen CTA in the video is set on the Reel rules page.
+const MESSAGE_CTA = {
+  en: "Send us a message for a free inspection.",
+  es: "Mándanos un mensaje para una inspección gratis.",
+};
+
+export const PLATFORM_RULES: Record<Platform, PlatformRule> = {
+  facebook_post: {
+    label: "Facebook post",
+    network: "facebook",
+    maxChars: 2000, // Facebook allows ~63,000; long captions with many hashtags are flagged as spam (Meta, Apr 2025).
+    bodyTarget: { minSentences: 2, maxSentences: 4, maxChars: 500 },
+    titleMax: 0,
+    hashtags: { use: 4, max: 5 },
+    links: "plain-site",
+    phoneInText: true,
+    emoji: true,
+    media: "photo-or-video",
+    videoSeconds: null,
+    aspect: null,
+    maxPerDay: 6,
+    cta: null,
+    writing:
+      "Facebook post: 2 to 4 short sentences that teach one thing. Never ask people to like, share, tag, vote or comment a word (Meta demotes engagement bait). The caption must match the photo.",
+  },
+  facebook_reel: {
+    label: "Facebook Reel",
+    network: "facebook",
+    maxChars: 2000,
+    bodyTarget: { minSentences: 1, maxSentences: 2, maxChars: 220 },
+    titleMax: 100,
+    hashtags: { use: 4, max: 5 },
+    links: "plain-site",
+    phoneInText: true,
+    emoji: true,
+    media: "video",
+    videoSeconds: { min: 3, max: 90 }, // Meta Reels Publishing API.
+    aspect: "9:16",
+    maxPerDay: 25, // Meta: 30 API-published reels per Page per 24 h.
+    cta: MESSAGE_CTA,
+    writing:
+      "Facebook Reel caption: 1 to 2 punchy sentences about what the video shows. Never ask people to like, share, tag or comment a word (Meta demotes engagement bait).",
+  },
+  facebook_story: {
+    label: "Facebook Story",
+    network: "facebook",
+    maxChars: 0, // Stories carry no caption.
+    bodyTarget: { minSentences: 0, maxSentences: 0, maxChars: 0 },
+    titleMax: 0,
+    hashtags: { use: 0, max: 0 },
+    links: "none",
+    phoneInText: false,
+    emoji: false,
+    media: "photo-or-video",
+    videoSeconds: { min: 3, max: 60 }, // Meta Page Stories API: a reel shared as a story can't pass 60 s.
+    aspect: "9:16",
+    maxPerDay: 10,
+    cta: null,
+    writing: "Facebook Story: no caption. Anything to say goes on the video itself.",
+  },
+  instagram_reel: {
+    label: "Instagram Reel",
+    network: "instagram",
+    maxChars: 2200,
+    bodyTarget: { minSentences: 1, maxSentences: 2, maxChars: 220 },
+    titleMax: 0,
+    hashtags: { use: 4, max: 5 }, // Instagram caps posts at 5 hashtags since Dec 2025.
+    links: "plain-site", // Links in Instagram captions aren't clickable.
+    phoneInText: true,
+    emoji: true,
+    media: "video",
+    videoSeconds: { min: 3, max: 900 }, // Metricool: Instagram Reels 3 s to 15 min.
+    aspect: "9:16",
+    maxPerDay: 25, // Instagram: 50 to 100 API posts per 24 h.
+    cta: COMMENT_CTA,
+    writing: "Instagram Reel caption: 1 to 2 punchy sentences. At most 5 hashtags in total (Instagram's limit).",
+  },
+  tiktok_video: {
+    label: "TikTok video",
+    network: "tiktok",
+    maxChars: 2000, // TikTok API allows 2,200 UTF-16 characters; Metricool's auto-publish limit is 2,000.
+    bodyTarget: { minSentences: 1, maxSentences: 2, maxChars: 220 },
+    titleMax: 0,
+    hashtags: { use: 4, max: 6 },
+    links: "plain-site", // TikTok links aren't clickable; pushing people off TikTok hurts reach.
+    phoneInText: true,
+    emoji: true,
+    media: "video",
+    videoSeconds: { min: 3, max: 600 },
+    aspect: "9:16",
+    maxPerDay: 12, // TikTok: ~15 API posts per creator per day, shared by every app that posts.
+    minGapMinutes: 5, // Metricool: TikTok errors when videos are scheduled closer than 5 minutes.
+    lineBreaks: false, // Metricool: TikTok's API drops line breaks between paragraphs.
+    cta: COMMENT_CTA,
+    writing:
+      "TikTok caption: 1 to 2 punchy sentences, talk like a person, no sales pitch. Don't tell people to leave TikTok or visit a link.",
+  },
+  youtube_short: {
+    label: "YouTube Short",
+    network: "youtube",
+    maxChars: 5000, // YouTube description limit.
+    bodyTarget: { minSentences: 1, maxSentences: 2, maxChars: 300 },
+    titleMax: 100, // YouTube's hard limit; Marva's own rule is under 60 with "| Marva Roofing".
+    hashtags: { use: 6, max: 15 }, // Over 60 and YouTube ignores all of them; 3 show above the title.
+    links: "plain-site",
+    phoneInText: true,
+    emoji: true,
+    media: "video",
+    videoSeconds: { min: 3, max: 180 }, // Shorts: square or vertical, up to 3 minutes.
+    aspect: "9:16",
+    maxPerDay: 8, // Metricool: 20 YouTube uploads a day on paid plans (quota based).
+    cta: COMMENT_CTA,
+    writing:
+      "YouTube Short description: line 1 a one-sentence hook about what the clip shows, line 2 one practical tip. No clickbait; every hashtag must relate to the video.",
+  },
+  gbp_post: {
+    label: "Google Business post",
+    network: "gmb",
+    maxChars: 1500, // Google / Metricool limit for a Business Profile update.
+    bodyTarget: { minSentences: 2, maxSentences: 3, maxChars: 600 },
+    titleMax: 0,
+    hashtags: { use: 0, max: 0 },
+    links: "cta-last-line",
+    // Google: posts with phone numbers in the text may be rejected; the profile's own Call button covers it.
+    phoneInText: false,
+    emoji: false,
+    media: "photo", // JPG/PNG up to 5 MB. Metricool can only add a video to the gallery, not to a post.
+    videoSeconds: null,
+    aspect: null,
+    maxPerDay: 2,
+    cta: null,
+    writing:
+      "Google Business post: 2 to 3 plain sentences, search-friendly, may name Valley cities. No links, no phone numbers, no emoji, no hashtags, no ALL CAPS, no gimmicks. The app adds the matching marvaroofing.com page as the Learn more button.",
+  },
+};
+
+export const SITE_HOST = "marvaroofing.com";
+
+export function ruleFor(p: Platform): PlatformRule {
+  return PLATFORM_RULES[p];
+}
+
+/** Rules every platform shares, for Claude's system prompt. */
+export const SHARED_PLATFORM_RULES = `Platform rules that apply everywhere (breaking them gets posts hidden, removed or the account restricted):
+- The text must describe the photo or video it goes with. No unrelated captions or hashtags.
+- Never ask people to like, share, tag, vote, or "comment YES" to spread a post (engagement bait). The app adds the only call to action.
+- No fake urgency, fake reviews, fake testimonials or made-up results.
+- No ALL-CAPS sentences, no strings of emoji, no repeated hashtags.
+- Every post must be new writing. Never reuse an earlier caption word for word.`;
+
+const EMOJI = /\p{Extended_Pictographic}/u;
+const HASHTAG = /#[\p{L}\p{N}_]+/gu;
+const ANY_URL = /\bhttps?:\/\/\S+|\bwww\.\S+/gi;
+const PHONE = /\(?\b\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}\b/;
+const BAIT =
+  /\b(like|share|tag|comment|vote)\b[^.!?\n]{0,25}\b(if you|if this|a friend|someone who|for (a )?chance|to win)\b|\b(dale like|comparte si|etiqueta a|comenta si)\b/i;
+
+export interface PlatformViolation {
+  rule: string;
+  severity: "block" | "warn";
+  message: string;
+}
+
+/**
+ * Checks the final text (what Metricool will publish) against the platform's own rules.
+ * `body` is the AI-written part, so bait or emoji in the app-added lines don't count twice.
+ */
+export function checkPlatformText(platform: Platform, text: string, body: string, title = ""): PlatformViolation[] {
+  const r = PLATFORM_RULES[platform];
+  const v: PlatformViolation[] = [];
+  const block = (rule: string, message: string) => v.push({ rule, severity: "block", message });
+  const warn = (rule: string, message: string) => v.push({ rule, severity: "warn", message });
+
+  if (r.maxChars === 0) {
+    if (text.trim()) block("no-caption", `${r.label} can't carry a caption.`);
+    return v;
+  }
+  if (!text.trim()) block("empty", "The post has no text.");
+  // TikTok counts UTF-16 units; String.length is UTF-16 too.
+  if (text.length > r.maxChars)
+    block("length", `Too long for ${r.label}: ${text.length} of ${r.maxChars} characters.`);
+  if (body.length > r.bodyTarget.maxChars)
+    warn("body-length", `Longer than Marva's target for ${r.label} (${body.length} of ${r.bodyTarget.maxChars} characters).`);
+
+  const tags = text.match(HASHTAG) ?? [];
+  if (tags.length > r.hashtags.max)
+    block("hashtag-limit", `${r.label} allows at most ${r.hashtags.max} hashtags; this has ${tags.length}.`);
+  else if (r.hashtags.use > 0 && tags.length !== r.hashtags.use)
+    block("hashtag-count", `${r.label} needs exactly ${r.hashtags.use} hashtags, has ${tags.length}.`);
+  const lower = tags.map((t) => t.toLowerCase());
+  if (new Set(lower).size !== lower.length) block("hashtag-repeat", "The same hashtag appears twice.");
+
+  const urls = text.match(ANY_URL) ?? [];
+  if (r.links === "none" && urls.length) block("no-links", `${r.label} can't have links.`);
+  if (r.links === "cta-last-line") {
+    const lines = text.trimEnd().split("\n");
+    const last = lines[lines.length - 1]!.trim();
+    const lastIsSitePage = /^https:\/\/marvaroofing\.com\/[\w\-/]*$/.test(last);
+    if (urls.length !== 1 || !lastIsSitePage)
+      block(
+        "gbp-learn-more",
+        "Google Business posts need exactly one marvaroofing.com page link, alone on the last line (it becomes the Learn more button).",
+      );
+  }
+  if (r.links === "plain-site")
+    for (const u of urls)
+      if (!/^(https?:\/\/)?(www\.)?marvaroofing\.com(\/|$)/i.test(u))
+        block("outside-link", `Only marvaroofing.com links are allowed (found ${u}).`);
+
+  if (!r.phoneInText && PHONE.test(text))
+    block("no-phone", `${r.label} rejects phone numbers in the text. Customers use the profile's Call button.`);
+  if (!r.emoji && EMOJI.test(text)) block("no-emoji", `${r.label} should have no emoji.`);
+
+  if (BAIT.test(body)) block("engagement-bait", "Asks people to like, share, tag or comment to spread the post (engagement bait).");
+  const capsWords = body.match(/\b[A-ZÁÉÍÓÚÑ]{4,}\b/g) ?? [];
+  if (capsWords.length >= 3) warn("all-caps", "Several words in ALL CAPS read as spam.");
+  if (/(.)\1{4,}/u.test(body) || /[!?]{3,}/.test(body)) warn("gimmicky", "Repeated letters or punctuation read as spam.");
+
+  if (r.titleMax > 0 && title) {
+    if (title.length > r.titleMax) block("title-length", `Title is over ${r.titleMax} characters.`);
+    if (/[<>]/.test(title)) block("title-characters", "Titles can't contain < or >.");
+  }
+  return v;
+}
+
+/** Media checks: kind, and video length once it is known. */
+export function checkPlatformMedia(
+  platform: Platform,
+  media: { kind: "photo" | "video" | null; seconds?: number | null },
+): PlatformViolation[] {
+  const r = PLATFORM_RULES[platform];
+  const v: PlatformViolation[] = [];
+  if (media.kind === null) return v;
+  if (r.media === "photo" && media.kind !== "photo")
+    v.push({ rule: "needs-photo", severity: "block", message: `${r.label} needs a photo; videos can't be attached to it.` });
+  if (r.media === "video" && media.kind !== "video")
+    v.push({ rule: "needs-video", severity: "block", message: `${r.label} needs a video.` });
+  if (media.kind === "video" && r.videoSeconds && media.seconds != null && media.seconds > 0) {
+    const { min, max } = r.videoSeconds;
+    if (media.seconds < min || media.seconds > max)
+      v.push({
+        rule: "video-length",
+        severity: "block",
+        message: `${r.label} takes videos from ${min} to ${max} seconds; this one is ${Math.round(media.seconds)}.`,
+      });
+  }
+  return v;
+}
+
+/** Text used to spot reused captions: lower case, no hashtags, links or punctuation. */
+export function captionFingerprint(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(ANY_URL, "")
+    .replace(HASHTAG, "")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}

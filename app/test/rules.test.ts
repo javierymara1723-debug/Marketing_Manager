@@ -44,7 +44,9 @@ test("composes a Facebook Reel with CTA, sign-off and exactly 4 hashtags", () =>
     topicTag: "#Ventilación del techo",
   };
   const text = composePost(input);
-  assert.match(text, /Comenta TECHO para una inspección gratis\./);
+  // Facebook asks for a message, not a comment word (Meta demotes comment baiting).
+  assert.match(text, /Mándanos un mensaje para una inspección gratis\./);
+  assert.doesNotMatch(text, /Comenta TECHO/);
   assert.match(text, /Llama al 956-217-9989 \| marvaroofing\.com/);
   assert.match(text, /#MarvaRoofing #VentilaciónDelTecho #RGV #McAllen$/);
   assert.equal(isBlocking(checkPost({ ...input, text })), false);

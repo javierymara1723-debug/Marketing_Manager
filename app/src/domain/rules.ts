@@ -1,6 +1,9 @@
 // Marva's single rulebook. Claude gets RULES_FOR_PROMPT when it drafts, and
 // checkPost() runs on every draft. A blocking violation means the post cannot
-// be approved. Rules come from Marva Post Studio's posting rules.
+// be approved. Rules come from Marva Post Studio's posting rules; each platform's own
+// rules (lengths, links, hashtags, media) come from platformRules.ts.
+import { captionFingerprint, checkPlatformText, PLATFORM_RULES, SHARED_PLATFORM_RULES } from "./platformRules.ts";
+export { captionFingerprint };
 
 export const PLATFORMS = [
   "facebook_post",
@@ -22,15 +25,14 @@ export const BRAND_LINE = "Marva Roofing — The Valley's Trusted Roofer";
 
 const FIXED_TAGS = ["#MarvaRoofing", "#RGV", "#McAllen"] as const;
 
-export const PLATFORM_INFO: Record<Platform, { label: string; maxChars: number; video: boolean; hashtags: boolean }> = {
-  facebook_post: { label: "Facebook post", maxChars: 2000, video: false, hashtags: true },
-  facebook_reel: { label: "Facebook Reel", maxChars: 2200, video: true, hashtags: true },
-  facebook_story: { label: "Facebook Story", maxChars: 0, video: true, hashtags: false },
-  instagram_reel: { label: "Instagram Reel", maxChars: 2200, video: true, hashtags: true },
-  tiktok_video: { label: "TikTok video", maxChars: 2200, video: true, hashtags: true },
-  youtube_short: { label: "YouTube Short", maxChars: 5000, video: true, hashtags: true },
-  gbp_post: { label: "Google Business post", maxChars: 1500, video: false, hashtags: false },
-};
+/** Short view of each platform's rules (full rules in platformRules.ts). */
+export const PLATFORM_INFO: Record<Platform, { label: string; maxChars: number; video: boolean; hashtags: boolean }> =
+  Object.fromEntries(
+    PLATFORMS.map((p) => {
+      const r = PLATFORM_RULES[p];
+      return [p, { label: r.label, maxChars: r.maxChars, video: r.media === "video" || p === "facebook_story", hashtags: r.hashtags.use > 0 }];
+    }),
+  ) as Record<Platform, { label: string; maxChars: number; video: boolean; hashtags: boolean }>;
 
 /** Rules Claude follows when writing. Mechanical parts (signature, phone, fixed
  * hashtags, links) are added by composePost(), not by the model. */
@@ -44,7 +46,12 @@ export const RULES_FOR_PROMPT = `Marva Roofing posting rules. Follow every one.
 7. Never mention a customer's name, street, house number or neighborhood unless the request says the customer gave written permission.
 8. Never name competitors.
 9. When it fits, mention that Marva is family- and veteran-owned, based in Edinburg, serving the Valley, and shows homeowners photos of what it finds before they decide.
-10. Do not write the phone number, website, links, the sign-off or the fixed hashtags; the app adds them. Provide exactly one topic hashtag (in the post's language) separately.`;
+10. Do not write the phone number, website, links, the sign-off, the call to action or the fixed hashtags; the app adds them. Provide exactly one topic hashtag (in the post's language) separately.
+
+${SHARED_PLATFORM_RULES}
+
+Each platform's own rules:
+${PLATFORMS.map((p) => `- ${PLATFORM_RULES[p].writing}`).join("\n")}`;
 
 export type Severity = "block" | "warn";
 export interface Violation {
@@ -116,43 +123,63 @@ export interface ComposeInput {
   sitePath?: string;
 }
 
-/** Builds the final post text: body + call to action + sign-off + hashtags. */
+const SIGNOFF = {
+  en: { call: "Call", ytPhone: "📞 Call Marva Roofing: 956-217-9989", ytTagline: "The Valley's Trusted Roofer" },
+  es: { call: "Llama al", ytPhone: "📞 Llama a Marva Roofing: 956-217-9989", ytTagline: "El techero de confianza del Valle" },
+} as const;
+
+/** Builds the final post text: body + call to action + sign-off + hashtags, shaped for the platform. */
 export function composePost({ platform, language, body, topicTag, sitePath }: ComposeInput): string {
-  const info = PLATFORM_INFO[platform];
-  if (info.maxChars === 0) return ""; // Stories carry no caption.
+  const rule = PLATFORM_RULES[platform];
+  if (rule.maxChars === 0) return ""; // Stories carry no caption.
+  const topic = normalizeTopicTag(topicTag);
   const parts = [body.trim()];
-  if (info.video)
-    parts.push(language === "es" ? "Comenta TECHO para una inspección gratis." : "Comment ROOF for a free inspection.");
+  if (rule.cta) parts.push(rule.cta[language]);
   if (platform === "gbp_post") {
+    // The page link must be alone on the last line: Metricool turns it into Google's Learn more button.
     parts.push(BRAND_LINE);
     parts.push(`${SITE}${sitePath && sitePath.startsWith("/") ? sitePath : "/"}`);
     return parts.join("\n\n");
   }
-  parts.push(
-    `${BRAND_LINE}\n${language === "es" ? "Llama al" : "Call"} ${PHONE} | marvaroofing.com`,
-  );
-  if (info.hashtags) {
-    const tags = [FIXED_TAGS[0], normalizeTopicTag(topicTag), FIXED_TAGS[1], FIXED_TAGS[2]].filter(Boolean);
-    parts.push(tags.join(" "));
+  if (platform === "youtube_short") {
+    // Matches the approved YouTube Shorts finishing rules (reels/youtube-shorts-finish-rules.md).
+    const s = SIGNOFF[language];
+    parts.push(`${s.ytPhone}\nmarvaroofing.com\n${s.ytTagline}`);
+    parts.push(["#Shorts", FIXED_TAGS[0], topic, FIXED_TAGS[1], "#956", FIXED_TAGS[2]].filter(Boolean).join(" "));
+    return parts.join("\n\n");
   }
-  return parts.join("\n\n");
+  parts.push(`${BRAND_LINE}\n${SIGNOFF[language].call} ${PHONE} | marvaroofing.com`);
+  if (rule.hashtags.use > 0) parts.push([FIXED_TAGS[0], topic, FIXED_TAGS[1], FIXED_TAGS[2]].filter(Boolean).join(" "));
+  const text = parts.join("\n\n");
+  // TikTok's API drops line breaks, so the text is written as one line.
+  return rule.lineBreaks === false ? text.replace(/\s*\n+\s*/g, " ") : text;
 }
 
-/** Checks the composed text that will actually be sent. */
-export function checkPost(input: ComposeInput & { text: string }): Violation[] {
-  const v = checkBody(input.body, input.language);
-  const info = PLATFORM_INFO[input.platform];
-  if (info.maxChars > 0 && input.text.length > info.maxChars)
-    v.push({
-      rule: "length",
-      severity: "block",
-      message: `Too long for ${info.label}: ${input.text.length} of ${info.maxChars} characters.`,
-    });
-  if (info.hashtags) {
-    const tags = input.text.match(/#[\p{L}\p{N}_]+/gu) ?? [];
-    if (tags.length !== 4)
-      v.push({ rule: "four-hashtags", severity: "block", message: `Needs exactly 4 hashtags, has ${tags.length}.` });
-  }
+/** YouTube title (Marva rule: under 60 characters, hook first, ends with "| Marva Roofing"). */
+export function youtubeTitle(body: string, hook = ""): string {
+  const suffix = " | Marva Roofing";
+  const source = (hook.trim() || body.split(/(?<=[.!?])\s/)[0] || "").replace(/[<>]/g, "").replace(/\s+/g, " ").trim();
+  const room = 59 - suffix.length;
+  const short = source.length <= room ? source : source.slice(0, room - 1).replace(/\s+\S*$/, "").trimEnd() + "…";
+  return short + suffix;
+}
+
+/** Facebook video title: the hook or first sentence, up to 100 characters. */
+export function videoTitle(body: string, hook = ""): string {
+  const source = (hook.trim() || body.split(/(?<=[.!?])\s/)[0] || "").replace(/[<>]/g, "").trim();
+  return source.length <= 100 ? source : source.slice(0, 99).trimEnd() + "…";
+}
+
+/** Checks the composed text that will actually be sent: Marva's rules, then the platform's. */
+export function checkPost(input: ComposeInput & { text: string; hook?: string }): Violation[] {
+  const v = PLATFORM_RULES[input.platform].maxChars === 0 ? [] : checkBody(input.body, input.language);
+  const title =
+    input.platform === "youtube_short"
+      ? youtubeTitle(input.body, input.hook)
+      : input.platform === "facebook_reel"
+        ? videoTitle(input.body, input.hook)
+        : "";
+  v.push(...checkPlatformText(input.platform, input.text, input.body, title));
   return v;
 }
 

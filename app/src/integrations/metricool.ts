@@ -4,7 +4,8 @@
 import type { Studio } from "../domain/studio.ts";
 import type { Post } from "../domain/types.ts";
 import type { Repository } from "../db/repository.ts";
-import type { Platform } from "../domain/rules.ts";
+import { checkPost, videoTitle, youtubeTitle, type Platform } from "../domain/rules.ts";
+import { checkPlatformMedia, PLATFORM_RULES } from "../domain/platformRules.ts";
 
 export const TIMEZONE = "America/Chicago";
 
@@ -15,23 +16,64 @@ export interface MetricoolConfig {
   baseUrl?: string;
 }
 
-const NETWORK: Record<Platform, { network: string; extra: (p: Post) => Record<string, unknown> }> = {
-  facebook_post: { network: "facebook", extra: () => ({ facebookData: { type: "POST" } }) },
-  facebook_reel: { network: "facebook", extra: () => ({ facebookData: { type: "REEL" } }) },
-  facebook_story: { network: "facebook", extra: () => ({ facebookData: { type: "STORY" } }) },
-  instagram_reel: { network: "instagram", extra: () => ({ instagramData: { type: "REEL", showReelOnFeed: true } }) },
-  tiktok_video: { network: "tiktok", extra: () => ({ tiktokData: { privacyOption: "PUBLIC_TO_EVERYONE" } }) },
-  youtube_short: {
-    network: "youtube",
-    extra: (p) => ({ youtubeData: { type: "short", privacy: "public", title: youtubeTitle(p.body) } }),
-  },
-  gbp_post: { network: "gmb", extra: () => ({ gmbData: { type: "STANDARD" } }) },
+// Per-network settings. Field names come from Metricool's own API description (its MCP
+// createScheduledPost schema) and from posts already live on Marva's accounts.
+const NETWORK: Record<Platform, (p: Post) => Record<string, unknown>> = {
+  facebook_post: () => ({ facebookData: { type: "POST" } }),
+  facebook_reel: (p) => ({ facebookData: { type: "REEL", title: videoTitle(p.body, p.hook) } }),
+  facebook_story: () => ({ facebookData: { type: "STORY" } }),
+  instagram_reel: () => ({ instagramData: { type: "REEL", showReelOnFeed: true, isAiGenerated: false } }),
+  tiktok_video: () => ({
+    tiktokData: {
+      privacyOption: "PUBLIC_TO_EVERYONE",
+      // TikTok requires the "Your brand" disclosure when a business promotes itself.
+      commercialContentOwnBrand: true,
+      commercialContentThirdParty: false,
+      // Reels use an AI voiceover; TikTok requires a label on realistic AI audio.
+      isAigc: true,
+      autoAddMusic: false,
+      disableComment: false,
+      disableDuet: false,
+      disableStitch: false,
+    },
+  }),
+  youtube_short: (p) => ({
+    youtubeData: {
+      type: "short",
+      // Shorts go up Private; the finishing task fixes title/description/tags, then makes them Public.
+      privacy: "private",
+      title: youtubeTitle(p.body, p.hook),
+      madeForKids: false,
+      category: "HOWTO_STYLE",
+      tags: youtubeTags(p),
+      // Real job footage with an AI narrator isn't "realistic altered content" under YouTube's rules.
+      isAiGeneratedContent: false,
+    },
+  }),
+  // "publication" = a Business Profile update. The page URL alone on the last line becomes Learn more.
+  gbp_post: () => ({ gmbData: { type: "publication" } }),
 };
 
-/** YouTube titles max out at 100 characters; use the first sentence. */
-export function youtubeTitle(body: string): string {
-  const first = body.split(/(?<=[.!?])\s/)[0]!.trim();
-  return first.length <= 100 ? first : first.slice(0, 97).trimEnd() + "...";
+/** YouTube tags (10-15, per the Shorts finishing rules). */
+export function youtubeTags(p: Pick<Post, "language" | "topicTag">): string[] {
+  const topic = p.topicTag.replace(/^#/, "").replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2").trim();
+  const base = ["Marva Roofing", "roofing McAllen", "roofer Rio Grande Valley", "RGV roofing", "roof repair", "roof inspection", "Edinburg roofer"];
+  const es = ["techos McAllen", "techero RGV", "reparación de techos"];
+  return [...new Set([...base, ...(p.language === "es" ? es : []), topic].filter(Boolean))].slice(0, 15);
+}
+
+export { youtubeTitle };
+
+/** The last check before anything goes to Metricool. Throws a plain-language reason. */
+export function assertSendable(post: Post) {
+  const problems = checkPost({
+    platform: post.platform, language: post.language, body: post.body, topicTag: post.topicTag,
+    sitePath: post.sitePath ?? undefined, text: post.text, hook: post.hook,
+  }).filter((v) => v.severity === "block");
+  // "job:" is a finished reel, "source:" a photo (see Post.mediaRef).
+  const kind = post.mediaRef?.startsWith("job:") ? "video" : post.mediaRef?.startsWith("source:") ? "photo" : null;
+  problems.push(...checkPlatformMedia(post.platform, { kind }).filter((v) => v.severity === "block"));
+  if (problems.length) throw new Error(`Not sent. Platform rules: ${problems.map((v) => v.message).join(" ")}`);
 }
 
 /** Metricool wants local wall-clock time plus a timezone name. */
@@ -47,18 +89,18 @@ export function toLocalDateTime(iso: string, timeZone = TIMEZONE): string {
 
 export function buildPayload(post: Post, now: Date): Record<string, unknown> {
   if (!post.mediaUrl) throw new Error("Post has no media URL.");
-  const target = NETWORK[post.platform];
+  assertSendable(post);
   const when = post.scheduledFor ?? new Date(now.getTime() + 24 * 3600e3).toISOString();
   return {
     publicationDate: { dateTime: toLocalDateTime(when), timezone: TIMEZONE },
     text: post.text,
-    providers: [{ network: target.network }],
+    providers: [{ network: PLATFORM_RULES[post.platform].network }],
     media: [post.mediaUrl],
     saveExternalMediaFiles: true,
     // No approved time means "draft in Metricool": nothing goes live by itself.
     draft: post.scheduledFor === null,
     autoPublish: post.scheduledFor !== null,
-    ...target.extra(post),
+    ...NETWORK[post.platform](post),
   };
 }
 
