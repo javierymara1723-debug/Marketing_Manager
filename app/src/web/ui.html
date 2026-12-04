@@ -403,11 +403,12 @@ async function step2() {
     $("div", { class: "group" }, $("h3", {}, "What's it about? (optional)"),
       $("div", { class: "chips" }, TOPICS.map((t) => $("button", { class: "chip", "aria-pressed": String(w.angle === t), onclick: () => { w.angle = w.angle === t ? "" : t; rerender(); } }, t))), angle),
     footer({ onclick: () => { w.step = 1; rerender(); } }, {
-      label: total ? `Write my ${total} post${total > 1 ? "s" : ""} →` : "Pick a place", disabled: !total,
+      label: !total ? "Pick a place" : w.postIds.length ? "Continue (keeps the ones that worked) →" : `Write my ${total} post${total > 1 ? "s" : ""} →`, disabled: !total,
       onclick: async (e) => {
         e.target.disabled = true; e.target.textContent = "Starting...";
         try {
-          const posts = await api("POST", "/api/posts", { mediaIds: w.mediaIds, platforms: w.platforms, languages: w.languages, angle: w.angle.trim() || null });
+          // Coming back from step 3 sends the posts already made: good ones are kept, only failed videos are redone.
+          const posts = await api("POST", "/api/posts", { mediaIds: w.mediaIds, platforms: w.platforms, languages: w.languages, angle: w.angle.trim() || null, ...(w.postIds.length ? { postIds: w.postIds } : {}) });
           w.postIds = posts.map((p) => p.id); w.active = 0; w.step = 3; window.scrollTo(0, 0); rerender();
         } catch (x) { toast(x.message); e.target.disabled = false; e.target.textContent = "Try again"; }
       },

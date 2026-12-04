@@ -168,3 +168,25 @@ test("Google Business link comes from the site page list; unknown pages fall bac
   assert.equal(p.sitePath, "/roof-ventilation-mcallen/");
   assert.match(p.text, /https:\/\/marvaroofing\.com\/roof-ventilation-mcallen\/$/);
 });
+
+test("coming back from step 3 keeps reels that worked and redoes only the failed ones", async () => {
+  const h = harness();
+  await h.pipeline.tick();
+  const [video, photo] = [...(await h.repo.listMedia("selected"))].sort((a) => (a.kind === "video" ? -1 : 1));
+  const made: string[] = [];
+  (h.pipeline as any).d.reels = {
+    make: async (i: { language: string; media: { id: string }[] }) => {
+      if (i.language === "es" && i.media.length === 1) throw new Error("Not enough fresh footage for this reel.");
+      made.push(`${i.language}:${i.media.length}`);
+      return `job_${made.length}_aaaaaaaaaaaaaaaaaa`;
+    },
+  };
+  const posts = await h.pipeline.createPosts({ mediaIds: [video!.id], platforms: ["tiktok_video", "youtube_short"], languages: ["en", "es"], angle: null });
+  assert.deepEqual(made, ["en:1"], "one shared English reel; Spanish failed");
+  const failed = (await Promise.all(posts.map((p) => h.repo.getPost(p.id)))).filter((p) => p!.error);
+  assert.equal(failed.length, 2);
+  const again = await h.pipeline.continuePosts({ postIds: posts.map((p) => p.id), mediaIds: [video!.id, photo!.id], platforms: ["tiktok_video", "youtube_short"], languages: ["en", "es"], angle: null });
+  assert.deepEqual(made, ["en:1", "es:2"], "English kept, Spanish made once with the new clips");
+  assert.equal(again.length, 4);
+  assert.ok(again.every((p) => p.mediaRef && !p.error));
+});

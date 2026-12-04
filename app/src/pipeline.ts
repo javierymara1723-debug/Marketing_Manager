@@ -54,7 +54,11 @@ export interface PipelineDeps {
   metricool: Pick<MetricoolClient, "createPost" | "getStatus">;
   log?: (msg: string) => void;
   /** Approved-style reels (voice, music, intro/outro). Without it, reels fall back to the simple cut. */
-  reels?: { make(input: { media: MediaItem[]; language: Language; caption: string; hook: string; guide: string }): Promise<string> };
+  reels?: {
+    make(input: { media: MediaItem[]; language: Language; caption: string; hook: string; guide: string }): Promise<string>;
+    commit?(jobId: string): Promise<void>;
+    release?(jobId: string): Promise<void>;
+  };
   /** Most files Claude judges per day, so a big backlog can't run up cost or fill the video server's disk. */
   analyzePerDay?: number;
 }
@@ -302,6 +306,35 @@ export class Pipeline {
     this.background = work;
     return posts;
   }
+  /**
+   * Back from step 3 with a new pick: posts that worked are kept as they are (no new credits).
+   * Posts whose video failed get the new clips and are made again; their paid voice is reused.
+   * Places or languages that are new get new posts. Returns the posts in step 3's order.
+   */
+  async continuePosts(input: { postIds: string[]; mediaIds: string[]; platforms: Platform[]; languages: Language[]; angle: string | null }) {
+    const existing = (await Promise.all(input.postIds.map((id) => this.d.repo.getPost(id)))).filter(
+      (p): p is Post => !!p && p.status !== "rejected" && input.platforms.includes(p.platform) && input.languages.includes(p.language),
+    );
+    const out: Post[] = [];
+    const redo: Post[] = [];
+    for (const p of existing) {
+      if (!p.mediaRef && p.error && ["needs_fix", "ready_for_review"].includes(p.status)) {
+        await this.d.studio.setMediaIds(p.id, input.mediaIds);
+        redo.push(await this.d.studio.setMediaError(p.id, null));
+      } else out.push(p);
+    }
+    // Posts that share a language share one reel: start them together.
+    const remade = await Promise.all(redo.map((p) => this.prepareMedia(p)));
+    const missing: [Platform, Language][] = [];
+    for (const platform of input.platforms)
+      for (const language of input.languages)
+        if (!existing.some((p) => p.platform === platform && p.language === language)) missing.push([platform, language]);
+    const fresh: Post[] = [];
+    for (const [platform, language] of missing)
+      fresh.push(...(await this.startPosts({ mediaIds: input.mediaIds, platforms: [platform], languages: [language], angle: input.angle })));
+    return [...out, ...remade, ...fresh];
+  }
+
   /** For tests: the last batch of background drafting. */
   background: Promise<unknown> = Promise.resolve();
 
@@ -359,6 +392,7 @@ export class Pipeline {
       let pending = this.renders.get(key);
       const earlier = pending ? await pending.catch(() => null) : null;
       if (!earlier || (await this.d.renderer.job(earlier).catch(() => null))?.status === "failed") {
+        if (earlier) await this.d.reels?.release?.(earlier).catch(() => {});
         if (pending === this.renders.get(key)) {
           if (this.renders.size > 500) this.renders.clear();
           pending = make();
@@ -384,6 +418,7 @@ export class Pipeline {
       if (job.status !== "done") throw new Error(job.status === "failed" ? `The video failed to render: ${job.error}` : "The video is still rendering.");
     }
     await this.d.studio.approve(postId, actor, scheduledFor);
+    if (post.mediaRef?.startsWith("job:")) await this.d.reels?.commit?.(post.mediaRef.slice(4)).catch((e) => this.log(`clip usage: ${(e as Error).message}`));
     return this.send(postId);
   }
 

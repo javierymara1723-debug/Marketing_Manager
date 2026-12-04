@@ -288,6 +288,21 @@ export class Studio {
     });
   }
 
+  /** New clips for a post whose video failed, before it is made again. */
+  async setMediaIds(id: string, mediaIds: string[]): Promise<Post> {
+    if (!mediaIds.length) throw new RuleError("A post needs at least one photo or video.");
+    for (const m of mediaIds) {
+      const item = await this.repo.getMedia(m);
+      if (!item) throw new NotFoundError("Media");
+      if (item.status !== "selected") throw new RuleError(`"${item.name}" has not been selected for use.`);
+    }
+    return this.updateInPlace(id, (p) => {
+      if (p.mediaRef) throw new RuleError("This post already has its video.");
+      if (["approved", "sending", "scheduled", "published"].includes(p.status)) throw new RuleError("Clips can't change after approval.");
+      p.mediaIds = [...mediaIds];
+    });
+  }
+
   /** The video for a post could not be made; kept on the post so it isn't retried (and charged) again on its own. */
   setMediaError(id: string, error: string | null) {
     return this.updateInPlace(id, (p) => {

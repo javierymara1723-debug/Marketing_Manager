@@ -129,3 +129,28 @@ test("a voiceover is paid for once: a later failure reuses it", async () => {
   await maker.make(input);
   assert.equal(h.spoken.length, 1);
 });
+
+test("too little footage fails before the voice is paid for; more clips reuse the same voice", async () => {
+  const h = deps();
+  const maker = new ReelMaker(h.d);
+  const input = { media: [mk("video", 3, 1)], language: "en" as const, caption: "c", hook: "", guide: "" };
+  await assert.rejects(maker.make(input), /Not enough fresh footage/);
+  assert.equal(h.spoken.length, 0, "no credits spent");
+  await maker.make({ ...input, media: [mk("video", 30, 1), mk("video", 30, 2)] });
+  await maker.make({ ...input, media: [mk("video", 30, 3), mk("video", 30, 4)] });
+  assert.equal(h.spoken.length, 1, "same words, new clips: voice reused");
+});
+
+test("footage is held by a draft reel, freed if it fails, and used for 90 days once approved", async () => {
+  const h = deps();
+  const maker = new ReelMaker(h.d);
+  const media = [mk("video", 30, 1), mk("video", 30, 2)];
+  const job = await maker.make({ media, language: "en", caption: "a", hook: "", guide: "" });
+  const held = () => (h.settings.get("clip_usage") as ClipUse[]).filter((u) => u.job === job);
+  assert.ok(held().length > 0 && held().every((u) => u.pending));
+  await maker.release(job);
+  assert.equal(held().length, 0);
+  const job2 = await maker.make({ media, language: "en", caption: "b", hook: "", guide: "" });
+  await maker.commit(job2);
+  assert.ok((h.settings.get("clip_usage") as ClipUse[]).filter((u) => u.job === job2).every((u) => !u.pending));
+});

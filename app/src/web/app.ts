@@ -16,7 +16,7 @@ const INSTALL_UNTIL = Date.parse("2026-12-07T00:00:00Z");
 export interface AppDeps {
   studio: Studio;
   repo: Repository;
-  pipeline: Pick<Pipeline, "createPosts" | "startPosts" | "prepareMedia" | "reelRules" | "mediaState" | "thumb" | "approveAndSend" | "send" | "tick" | "reanalyze" | "pickable" | "addUpload" | "library">;
+  pipeline: Pick<Pipeline, "createPosts" | "startPosts" | "prepareMedia" | "reelRules" | "mediaState" | "thumb" | "approveAndSend" | "send" | "tick" | "reanalyze" | "pickable" | "addUpload" | "library" | "continuePosts">;
   preview: (mediaRef: string) => { url: string; headers: Record<string, string> };
   users: Map<string, string>;
   sessionSecret: string;
@@ -38,6 +38,8 @@ const PostInput = z.object({
   platforms: z.array(z.enum(PLATFORMS)).min(1),
   languages: z.array(z.enum(LANGUAGES)).min(1),
   angle: z.string().max(300).nullable().default(null),
+  /** Set when a person comes back from step 3: keep what worked, redo only what failed. */
+  postIds: z.array(z.string()).max(40).optional(),
 });
 const EditInput = z.object({ body: z.string().min(1).max(3000), topicTag: z.string().max(60), sitePath: z.string().max(200).nullable().optional(), hook: z.string().max(120).optional() });
 const ApproveInput = z.object({ scheduledFor: z.string().datetime({ offset: true }).nullable().default(null) });
@@ -209,7 +211,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const input = PostInput.parse(req.body);
     const off = input.platforms.filter((p) => !enabledPlatforms().includes(p));
     if (off.length) throw new RuleError(`Not turned on yet: ${off.map((p) => PLATFORM_INFO[p].label).join(", ")}.`);
-    return deps.pipeline.startPosts(input);
+    const { postIds, ...rest } = input;
+    return postIds?.length ? deps.pipeline.continuePosts({ ...rest, postIds }) : deps.pipeline.startPosts(rest);
   });
   // The guided flow polls this while Claude writes and the video renders.
   app.get("/api/posts/:id/progress", async (req) => {

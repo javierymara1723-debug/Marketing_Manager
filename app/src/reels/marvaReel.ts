@@ -29,7 +29,13 @@ type Track = Src & { name: string; beatPeriod: number; beatPhase: number };
 export interface Kit { intro: Src; outro: Src; logo: Src; music: Record<string, Track> }
 
 /** A section of a Drive video used in a reel, kept so it isn't reused in the same language for 90 days. */
-export interface ClipUse { driveId: string; language: Language; start: number; end: number; at: string }
+export interface ClipUse {
+  driveId: string; language: Language; start: number; end: number; at: string;
+  /** The reel that used it. Pending until its post is approved: a reel nobody approves frees its footage. */
+  job?: string; pending?: boolean;
+}
+/** How long an unapproved reel holds its footage, so two drafts made the same day don't share shots. */
+const PENDING_DAYS = 2;
 
 export interface ReelDeps {
   drive: { download(fileId: string): Promise<Buffer>; listAudio(folderId: string): Promise<{ id: string; name: string }[]> };
@@ -211,11 +217,17 @@ export class ReelMaker {
     if (!media.some((m) => m.sourceId)) throw new Error("No usable clips for this reel.");
     const kit = await this.kit();
     // The voiceover is the paid step: keep it, so a later failure retries without paying again.
-    const cacheKey = `${language}|${media.map((m) => m.id).join(",")}|${input.caption}|${input.hook}`;
+    // Keyed by the words, not the clips: swapping in more footage after a failure reuses the paid voice.
+    const cacheKey = `${language}|${input.caption}|${input.hook}`;
+    const usage = await this.liveUsage();
     const voices = ((await this.d.settings.get(VOICE_KEY)) ?? {}) as Record<string, { script: Script; sourceId: string; seconds: number; words: Word[] }>;
     let saved = voices[cacheKey];
     if (!saved) {
       const script = await writeScript(this.d.writer, { language, facts, caption: input.caption, hook: input.hook, guide: input.guide });
+      // Check there is enough fresh footage before paying for the voice (about 2.6 words a second, a shot every 2 s).
+      const est = script.script.split(/\s+/).length / 2.6;
+      const rough = Array.from({ length: Math.ceil(est / 2) + 2 }, () => ({ seconds: 2.3, motion: "pushin" as const, speed: 1 as const, flash: false }));
+      pickShots(media, rough, language, usage, this.now());
       const vo = await this.d.voice.speak(script.script, language);
       const up = await this.d.renderer.upload(await this.download(vo.audioUrl));
       saved = { script, sourceId: up.sourceId, seconds: up.duration, words: vo.words };
@@ -239,9 +251,6 @@ export class ReelMaker {
       }),
       { seconds: kit.outro.seconds + 0.1, motion: "pullout" as const, speed: 0.5 as const, flash: true },
     ];
-    const usage = (((await this.d.settings.get(USAGE_KEY)) ?? []) as ClipUse[]).filter(
-      (u) => Date.parse(u.at) >= this.now().getTime() - REUSE_DAYS * DAY,
-    );
     const { shots, used } = pickShots(media, needs, language, usage, this.now());
     const plan: MarvaReelPlan = {
       kind: "marva_reel",
@@ -253,8 +262,29 @@ export class ReelMaker {
       introText: "¡QUÉ DICE MI GENTE!", outroText: "¡PURO 956!", endLines: ["marvaroofing.com", "956-217-9989"],
     };
     const jobId = await this.d.renderer.submit(plan);
-    await this.d.settings.set(USAGE_KEY, [...usage, ...used]);
+    await this.d.settings.set(USAGE_KEY, [...usage, ...used.map((u) => ({ ...u, job: jobId, pending: true }))]);
     return jobId;
+  }
+
+  /** Footage that still counts: approved within 90 days, or held by a reel made in the last 2 days. */
+  private async liveUsage(): Promise<ClipUse[]> {
+    const now = this.now().getTime();
+    return (((await this.d.settings.get(USAGE_KEY)) ?? []) as ClipUse[]).filter((u) =>
+      Date.parse(u.at) >= now - (u.pending ? PENDING_DAYS : REUSE_DAYS) * DAY);
+  }
+
+  /** The reel's post was approved: its footage is now used for 90 days. */
+  async commit(jobId: string): Promise<void> {
+    const at = this.now().toISOString();
+    const all = await this.liveUsage();
+    if (!all.some((u) => u.job === jobId && u.pending)) return;
+    await this.d.settings.set(USAGE_KEY, all.map((u) => (u.job === jobId ? { ...u, pending: false, at } : u)));
+  }
+
+  /** The reel failed or was replaced: its footage is free again. */
+  async release(jobId: string): Promise<void> {
+    const all = await this.liveUsage();
+    if (all.some((u) => u.job === jobId && u.pending)) await this.d.settings.set(USAGE_KEY, all.filter((u) => !(u.job === jobId && u.pending)));
   }
 
   private async download(url: string): Promise<Buffer> {
