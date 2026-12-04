@@ -270,7 +270,8 @@ export class ReelMaker {
   private async liveUsage(): Promise<ClipUse[]> {
     const now = this.now().getTime();
     return (((await this.d.settings.get(USAGE_KEY)) ?? []) as ClipUse[]).filter((u) =>
-      Date.parse(u.at) >= now - (u.pending ? PENDING_DAYS : REUSE_DAYS) * DAY);
+      // Entries from before Dec 4 2026 have no job: they came from test reels, so they only hold footage briefly.
+      Date.parse(u.at) >= now - (u.pending || !u.job ? PENDING_DAYS : REUSE_DAYS) * DAY);
   }
 
   /** The reel's post was approved: its footage is now used for 90 days. */
