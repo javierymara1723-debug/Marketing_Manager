@@ -400,7 +400,10 @@ function postEditor(pr, nextIdx) {
   const phone = $("div", { class: "phone" + (isVideo ? "" : " square") },
     p.status === "drafting" ? $("div", { class: "wait" }, $("span", { class: "dot spin" }), "Claude is writing this post...")
       : media.state === "failed" ? $("div", { class: "wait" }, "The video didn't come out. ", media.error || "", " ",
-          $("button", { class: "btn", onclick: act(() => api("POST", `/api/posts/${p.id}/remake`)) }, "Make it again"))
+          $("button", { class: "btn", onclick: async (e) => {
+            e.target.disabled = true;
+            try { await api("POST", `/api/posts/${p.id}/remake`); toast("Making the video again."); rerender(); } catch (x) { toast(x.message); e.target.disabled = false; }
+          } }, "Make it again"))
       : media.state !== "done" ? $("div", { class: "wait" }, $("span", { class: "dot spin" }), isVideo ? "Making your video (voice, music, editing)... about 3 minutes" : "Getting the photo ready...")
       : isVideo ? $("video", { src: `/api/posts/${p.id}/preview`, controls: true, playsinline: true, preload: "metadata" })
       : $("img", { src: `/api/posts/${p.id}/preview`, alt: "Photo for this post" }));
