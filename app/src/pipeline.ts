@@ -422,6 +422,12 @@ export class Pipeline {
 
   /** Approval is the human gate. It checks the render really finished, then sends to Metricool. */
   async approveAndSend(postId: string, actor: string, scheduledFor: string | null): Promise<Post> {
+    await this.approve(postId, actor, scheduledFor);
+    return this.send(postId);
+  }
+
+  /** Approves without sending (the posting plan sends later). Locks the reel's clips like any approval. */
+  async approve(postId: string, actor: string, scheduledFor: string | null): Promise<Post> {
     const post = await this.d.repo.getPost(postId);
     if (!post) throw new Error("Post not found");
     if (post.mediaRef?.startsWith("job:")) {
@@ -430,7 +436,7 @@ export class Pipeline {
     }
     await this.d.studio.approve(postId, actor, scheduledFor);
     if (post.mediaRef?.startsWith("job:")) await this.d.reels?.commit?.(post.mediaRef.slice(4)).catch((e) => this.log(`clip usage: ${(e as Error).message}`));
-    return this.send(postId);
+    return (await this.d.repo.getPost(postId))!;
   }
 
   send(postId: string) {

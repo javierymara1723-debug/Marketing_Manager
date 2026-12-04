@@ -1,0 +1,169 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  addDays, dayOf, dayProblems, placePiece, slotTimes, topicFromText, zonedTime, langFromText, type PlanEntry,
+} from "../src/domain/planner.ts";
+
+const NOW = Date.parse("2026-12-04T18:00:00Z"); // 12:00 PM Central, Friday
+const TOMORROW = "2026-12-05";
+
+function piece(name: string, topic: PlanEntry["topic"], media = [name + "-m"]): PlanEntry[] {
+  return (["en", "es"] as const).map((lang) => ({
+    id: `${name}:${lang}`, piece: name, lang, topic, media, platforms: ["facebook_reel", "tiktok_video", "youtube_short"], at: null, fixed: false,
+  }));
+}
+function addAll(pieces: PlanEntry[][], start: PlanEntry[] = []) {
+  const plan = [...start];
+  for (const p of pieces) {
+    const placed = placePiece(p, plan, { now: NOW });
+    assert.ok(placed, `no room for ${p[0].piece}`);
+    for (const e of plan) if (placed.has(e.id)) e.at = placed.get(e.id)!;
+    for (const e of p) plan.push({ ...e, at: placed.get(e.id)! });
+  }
+  return plan;
+}
+const fmt = (t: number) => new Date(t).toLocaleTimeString("en-US", { timeZone: "America/Chicago", hour: "numeric", minute: "2-digit" });
+
+test("Central time slots: 7:00 AM every 1.5 h, through daylight saving", () => {
+  assert.equal(new Date(zonedTime("2026-12-05", "07:00")).toISOString(), "2026-12-05T13:00:00.000Z");
+  assert.equal(new Date(zonedTime("2026-07-05", "07:00")).toISOString(), "2026-07-05T12:00:00.000Z");
+  assert.equal(new Date(zonedTime("2027-03-14", "07:00")).toISOString(), "2027-03-14T12:00:00.000Z"); // DST starts 2 AM that day
+  assert.deepEqual(slotTimes(TOMORROW).map(fmt), ["7:00 AM", "8:30 AM", "10:00 AM", "11:30 AM", "1:00 PM", "2:30 PM", "4:00 PM", "5:30 PM"]);
+  assert.equal(addDays("2026-12-31", 1), "2027-01-01");
+  assert.equal(dayOf(Date.parse("2026-12-05T05:30:00Z")), "2026-12-04"); // 11:30 PM Central
+});
+
+test("four pieces with different topics fill one day and pass every rule", () => {
+  const plan = addAll([piece("A", "shingles"), piece("B", "metal"), piece("C", "flat"), piece("D", "tile")]);
+  // Today has slots left after 12:20 PM; the plan starts there and spills into tomorrow only if needed.
+  for (const day of new Set(plan.map((e) => dayOf(e.at!)))) assert.deepEqual(dayProblems(plan.filter((e) => dayOf(e.at!) === day)), []);
+  for (const e of plan) assert.ok(e.at! >= NOW + 20 * 60e3, "never in the past or too soon");
+  // Each piece's English and Spanish share a day.
+  for (const n of "ABCD") assert.equal(dayOf(plan.find((e) => e.id === `${n}:en`)!.at!), dayOf(plan.find((e) => e.id === `${n}:es`)!.at!));
+});
+
+test("a second piece of the same topic goes to another day; same footage never shares a day", () => {
+  const plan = addAll([piece("A", "shingles"), piece("B", "shingles"), piece("C", "metal", ["A-m"])]);
+  const day = (id: string) => dayOf(plan.find((e) => e.id === id)!.at!);
+  assert.notEqual(day("A:en"), day("B:en"));
+  assert.notEqual(day("A:en"), day("C:en"));
+});
+
+test("adding a piece keeps what is already placed when it can", () => {
+  const plan = addAll([piece("A", "shingles"), piece("B", "metal")]);
+  const before = new Map(plan.map((e) => [e.id, e.at]));
+  const after = addAll([piece("C", "flat")], plan.map((e) => ({ ...e })));
+  for (const [id, at] of before) assert.equal(after.find((e) => e.id === id)!.at, at, `${id} moved`);
+});
+
+test("a full day of 4 pieces with 2 topics is re-ordered to pass, like schedule_check.py", () => {
+  const plan = addAll([piece("A", "shingles"), piece("B", "metal"), piece("C", "shingles"), piece("D", "metal")]);
+  for (const day of new Set(plan.map((e) => dayOf(e.at!)))) assert.deepEqual(dayProblems(plan.filter((e) => dayOf(e.at!) === day)), []);
+});
+
+test("Metricool's own posts are never moved and count for back-to-back topics", () => {
+  const ext: PlanEntry = { id: "mc:1", piece: "mc:1", lang: "en", topic: "metal", media: [], platforms: ["facebook_post"], at: zonedTime(TOMORROW, "07:05"), fixed: true };
+  const late = NOW + 12 * 3600e3; // plan from tonight, so tomorrow is the first day with room
+  const placed = placePiece(piece("A", "metal"), [ext], { now: late })!;
+  const at = [...placed.values()];
+  assert.ok(at.every((t) => dayOf(t) !== TOMORROW), "same topic as Metricool's post that day goes to another day first");
+  const placed2 = placePiece(piece("B", "shingles"), [ext], { now: late })!;
+  assert.ok([...placed2.values()].every((t) => Math.abs(t - ext.at!) >= 30 * 60e3), "the 7:00 slot is taken by Metricool's 7:05 post");
+  assert.ok(!placed2.has("mc:1"));
+});
+
+test("daily platform caps are kept (Google Business: 2 a day)", () => {
+  const gbp = (n: string, topic: PlanEntry["topic"]) => piece(n, topic).map((e) => ({ ...e, platforms: ["gbp_post" as const] }));
+  const p2 = [...gbp("A", "shingles"), ...gbp("B", "metal")];
+  const plan2: PlanEntry[] = [];
+  for (const p of [p2.slice(0, 2), p2.slice(2)]) {
+    const placed = placePiece(p, plan2, { now: NOW, caps: { gbp_post: 2 } })!;
+    for (const e of p) plan2.push({ ...e, at: placed.get(e.id)! });
+  }
+  const perDay = new Map<string, number>();
+  for (const e of plan2) perDay.set(dayOf(e.at!), (perDay.get(dayOf(e.at!)) ?? 0) + 1);
+  assert.ok([...perDay.values()].every((n) => n <= 2));
+});
+
+test("topic and language guesses for posts made outside the Studio", () => {
+  assert.equal(topicFromText("Does your metal roof pop when the sun hits it?"), "metal");
+  assert.equal(topicFromText("If a commercial roof estimate calls for work at the metal wall cap"), "metal");
+  assert.equal(topicFromText("Every seam on this flat roof gets fastened down"), "flat");
+  assert.equal(topicFromText("Synthetic underlayment under the shingles"), "shingles");
+  assert.equal(topicFromText("Roofs should be inspected twice a year"), null);
+  assert.equal(langFromText("Cada costura de este techo plano. Llama al 956"), "es");
+  assert.equal(langFromText("Every seam on this flat roof"), "en");
+});
+
+// ---------------------------------------------------------------- the service, end to end in memory
+import { MemoryRepository } from "../src/db/repository.ts";
+import { Studio } from "../src/domain/studio.ts";
+import { Planner, pieceOf } from "../src/plan.ts";
+
+async function service(external: any[] = []) {
+  const repo = new MemoryRepository();
+  const now = () => NOW;
+  const studio = new Studio(repo, () => new Date(NOW));
+  const sent: string[] = [];
+  const pipeline = {
+    approve: (id: string, actor: string, at: string | null) => studio.approve(id, actor, at),
+    send: async (id: string) => { sent.push(id); await studio.markSending(id); return studio.markScheduled(id, "mc-" + id.slice(0, 6)); },
+  };
+  const planner = new Planner({ repo, studio, pipeline, now, metricool: { listScheduled: async () => external } });
+  let n = 0;
+  async function batch(system: string) {
+    const m = await studio.registerMedia({ driveFileId: `d${++n}`, name: `${system}.mp4`, mimeType: "video/mp4" });
+    await studio.startAnalysis(m.id);
+    await studio.finishAnalysis(m.id, { keep: true, score: 80, description: "x", roofSystem: system, reason: null });
+    const ids: string[] = [];
+    for (const language of ["en", "es"] as const)
+      for (const platform of ["facebook_reel", "tiktok_video"] as const) {
+        const p = await studio.createPost({ mediaIds: [m.id], platform, language });
+        await studio.applyDraft(p.id, { body: language === "en" ? `Crew finishing a ${system} roof ${n}. Ask your roofer how it's done.` : `Cuadrilla terminando un techo ${n}. Pregúntale a tu techero cómo se hace.`, topicTag: "Roof" });
+        await studio.setMediaRef(p.id, `job:abcdefghijklmnop${String(n).padStart(4, "0")}`);
+        ids.push(p.id);
+      }
+    return ids;
+  }
+  return { repo, studio, planner, batch, sent };
+}
+
+test("plan service: batches are approved into slots, shown on the calendar, then sent by a person", async () => {
+  const ext = { id: "999", at: new Date(zonedTime("2026-12-04", "14:30")).toISOString(), text: "Does your metal roof pop?", networks: ["facebook"], facebookType: "POST", draft: false };
+  const { repo, planner, batch, sent } = await service([ext]);
+  const a = await batch("shingles"), b = await batch("metal");
+  const placedA = await planner.add(a, "george");
+  await planner.add(b, "george");
+  assert.equal(placedA.length, 2);
+  for (const id of [...a, ...b]) assert.equal((await repo.getPost(id))!.status, "approved");
+  // Both platforms of one language share one time.
+  const enA = (await Promise.all(a.map((id) => repo.getPost(id)))).filter((p) => p!.language === "en").map((p) => p!.scheduledFor);
+  assert.equal(new Set(enA).size, 1);
+  const cal = await planner.view("2026-12-04", 3);
+  const items = cal.days.flatMap((d) => d.items);
+  assert.ok(items.some((i) => i.state === "other" && i.topic === "metal"), "Metricool's own post is on the calendar");
+  assert.equal(items.filter((i) => i.state === "planned").length, 4);
+  for (const d of cal.days) assert.deepEqual(d.problems, []);
+  // Nothing went to Metricool until a person pressed Send.
+  assert.equal(sent.length, 0);
+  const res = await planner.send(null, "george");
+  assert.equal(res.sent, 8);
+  assert.deepEqual(res.errors, []);
+});
+
+test("plan service: removing a piece puts its posts back to waiting; topic changes re-place it", async () => {
+  const { repo, planner, batch } = await service();
+  const a = await batch("shingles");
+  await planner.add(a, "george");
+  const piece = pieceOf((await repo.getPost(a[0]))!);
+  const moved = await planner.setTopic(piece, "flat", "george");
+  assert.equal(moved.length, 2);
+  const cal = await planner.view(null, 3);
+  assert.ok(cal.days.flatMap((d) => d.items).every((i) => i.topic === "flat"));
+  await planner.remove(piece, "george");
+  for (const id of a) {
+    const p = (await repo.getPost(id))!;
+    assert.equal(p.status, "ready_for_review");
+    assert.equal(p.scheduledFor, null);
+  }
+});

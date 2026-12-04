@@ -372,6 +372,26 @@ export class Studio {
   }
 
   /** Claims an approved post for sending; only one sender can win. */
+  /** The posting plan moves an approved, unsent post to another slot. */
+  async reschedule(id: string, actor: string, scheduledFor: string): Promise<Post> {
+    if (new Date(scheduledFor).getTime() <= this.now().getTime()) throw new RuleError("The scheduled time must be in the future.");
+    const post = await this.updateInPlace(id, (p) => {
+      if (p.status !== "approved") throw new RuleError(`A post that is "${p.status}" can't be moved in the plan.`);
+      p.scheduledFor = scheduledFor;
+    });
+    await this.log("post", id, post.status, post.status, actor, `planned for ${scheduledFor}`);
+    return post;
+  }
+
+  /** Taken out of the posting plan before it was sent: back to waiting for an OK. */
+  unapprove(id: string, actor: string) {
+    return this.movePost(id, "ready_for_review", actor, (p) => {
+      p.approvedBy = null;
+      p.approvedAt = null;
+      p.scheduledFor = null;
+    }, "removed from the posting plan", "approved");
+  }
+
   markSending(id: string) {
     return this.movePost(id, "sending", "system", (p) => (p.error = null), null, "approved");
   }

@@ -134,6 +134,19 @@
   .modal { position:fixed; inset:0; background:rgba(0,0,0,.45); display:grid; place-items:center; z-index:20; padding:16px; }
   .modal .card { max-width:420px; width:100%; padding:20px; display:flex; flex-direction:column; gap:8px; }
   .modal .card .btn { text-align:left; }
+  .day { padding:16px; margin-bottom:16px; display:flex; flex-direction:column; gap:8px; }
+  .day-head { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  .day-head .sp { flex:1; }
+  .slot { display:grid; grid-template-columns:84px 56px 1fr; gap:12px; align-items:start; padding:8px 0; border-top:1px solid var(--line); }
+  .slot .time { font-weight:700; padding-top:4px; white-space:nowrap; }
+  .slot img, .slot .ph { width:56px; height:56px; border-radius:10px; object-fit:cover; background:var(--soft); }
+  .slot .body p { margin:4px 0; }
+  .slot.open { grid-template-columns:84px 1fr; color:var(--muted); }
+  .slot.ext { opacity:.75; }
+  .topic { color:#fff; font-size:13px; font-weight:700; padding:2px 10px; border-radius:999px; }
+  .slot select { padding:4px 8px; border-radius:8px; border:1px solid var(--line); background:var(--card); }
+  .btn.small { padding:4px 10px; font-size:14px; }
+  @media (max-width:560px) { .slot { grid-template-columns:64px 44px 1fr; gap:8px; } .slot.open { grid-template-columns:64px 1fr; } .slot .time { font-size:14px; } .slot img, .slot .ph { width:44px; height:44px; } }
   #toast { position:fixed; bottom:88px; left:50%; transform:translateX(-50%); background:var(--ink); color:var(--bg); padding:10px 16px; border-radius:10px; display:none; z-index:10; max-width:90vw; }
 </style>
 </head>
@@ -181,7 +194,7 @@ const TOPICS = ["Hail damage", "New roof", "Roof repair", "Free inspection", "Be
 
 // ---------------------------------------------------------------- state
 const S = { user: null, meta: null, view: "home", wiz: null };
-const newWizard = () => ({ step: 1, mediaIds: [], filter: "all", platforms: [], languages: ["en", "es"], angle: "", postIds: [], active: 0, progress: {}, when: "tomorrow_am", custom: "", sent: 0, errors: [] });
+const newWizard = () => ({ step: 1, mediaIds: [], filter: "all", platforms: [], languages: ["en", "es"], angle: "", postIds: [], active: 0, progress: {}, when: "plan", custom: "", sent: 0, errors: [], placed: [] });
 const root = document.getElementById("app");
 let poller = null;
 
@@ -195,7 +208,7 @@ function show(quiet = false) {
   const main = document.getElementById("main");
   // A background refresh swaps in the new content only once it is ready: no "Loading..." flash.
   if (quiet && main && S.user) {
-    const views = { home: homeView, wizard: wizardView, library: libraryView, rules: rulesView };
+    const views = { home: homeView, wizard: wizardView, library: libraryView, rules: rulesView, plan: planView };
     const y = window.scrollY;
     return Promise.resolve(views[S.view]()).then((v) => { main.replaceChildren(...[v].flat(3).filter(Boolean)); window.scrollTo(0, y); }).catch((e) => toast(e.message));
   }
@@ -206,11 +219,12 @@ function show(quiet = false) {
       $("div", { class: "logo" }, $("i"), "Marva Social Studio"),
       $("span", { class: "sp" }),
       S.view !== "home" && $("button", { class: "link", onclick: () => go("home") }, "Home"),
+      S.view !== "plan" && $("button", { class: "link", onclick: () => go("plan") }, "Posting plan"),
       S.view !== "library" && $("button", { class: "link", onclick: () => go("library") }, "Photo library"),
       S.view !== "rules" && $("button", { class: "link", onclick: () => go("rules") }, "Reel rules"),
       $("button", { class: "link", onclick: async () => { await api("POST", "/logout"); S.user = null; show(); } }, `Sign out (${S.user})`)),
     $("main", { id: "main" }, $("p", { class: "muted" }, "Loading...")));
-  const views = { home: homeView, wizard: wizardView, library: libraryView, rules: rulesView };
+  const views = { home: homeView, wizard: wizardView, library: libraryView, rules: rulesView, plan: planView };
   Promise.resolve(views[S.view]()).then((v) => document.getElementById("main").replaceChildren(...[v].flat(3).filter(Boolean))).catch((e) => toast(e.message));
 }
 const go = (view) => { S.view = view; window.scrollTo(0, 0); show(); };
@@ -278,7 +292,8 @@ async function homeView() {
   const posts = await api("GET", "/api/posts");
   const waiting = posts.filter((p) => ["drafting", "needs_fix", "ready_for_review"].includes(p.status));
   const trouble = posts.filter((p) => p.status === "failed");
-  const sent = posts.filter((p) => ["scheduled", "published", "sending", "approved"].includes(p.status)).slice(0, 12);
+  const sent = posts.filter((p) => ["scheduled", "published", "sending"].includes(p.status)).slice(0, 12);
+  const planned = posts.filter((p) => p.status === "approved");
   const start = () => { S.wiz = newWizard(); go("wizard"); };
 
   // Posts made together (same photos, same minute) are checked together.
@@ -302,6 +317,10 @@ async function homeView() {
             $("div", { class: "body" }, $("strong", {}, `${group.length} post${group.length > 1 ? "s" : ""}: `, [...new Set(group.map((x) => platformName(x.platform)))].join(", ")),
               $("p", { class: "muted small" }, group[0].body || "Claude is writing...")),
             $("button", { class: "btn primary", onclick: () => openBatch(group) }, "Check and approve"))))),
+    planned.length > 0 && $("div", { class: "section" }, $("h2", {}, "In the posting plan"),
+      $("div", { class: "card item" }, $("div", { class: "body" }, $("strong", {}, `${planned.length} post${planned.length === 1 ? "" : "s"} have a time slot and wait to be sent`),
+        $("p", { class: "muted small" }, "Look over the plan, then send it to Metricool.")),
+        $("button", { class: "btn primary", onclick: () => go("plan") }, "Open the posting plan"))),
     $("div", { class: "section" }, $("h2", {}, "Sent to Metricool"),
       sent.length === 0 ? $("div", { class: "card empty" }, "Nothing sent yet.") : $("div", { class: "list" }, sent.map((p) => postRow(p)))),
   ];
@@ -541,9 +560,13 @@ async function step4() {
   const custom = $("input", { type: "datetime-local", value: w.custom, onchange: (e) => { w.custom = e.target.value; w.when = "custom"; rerender(); }, onclick: (e) => e.stopPropagation() });
   const at = whenISO(w);
   const badTime = w.when === "custom" && (!at || Date.parse(at) < Date.now() + 10 * 60e3);
+  const planIt = w.when === "plan";
   return [
-    $("div", { class: "step-head" }, $("h1", {}, "When should it go out?"), $("p", {}, `You're approving ${live.length} post${live.length === 1 ? "" : "s"}. They go to Metricool, which posts them at that time. Spanish goes out 30 minutes after English.`)),
+    $("div", { class: "step-head" }, $("h1", {}, "When should it go out?"), $("p", {}, planIt
+      ? `You're approving ${live.length} post${live.length === 1 ? "" : "s"}. Claude puts English and Spanish into open time slots that keep the posting rules. Nothing goes to Metricool until you send it from the posting plan.`
+      : `You're approving ${live.length} post${live.length === 1 ? "" : "s"}. They go to Metricool, which posts them at that time. Spanish goes out 30 minutes after English.`)),
     $("div", { class: "when" },
+      opt("plan", "Add to the posting plan", "Recommended: Claude picks the time slots"),
       opt("tomorrow_am", "Tomorrow morning", tmr(9)),
       opt("tomorrow_pm", "Tomorrow evening", tmr(18)),
       opt("custom", "Pick a day and time", "Your choice", custom),
@@ -551,9 +574,14 @@ async function step4() {
     badTime && $("p", { class: "error" }, "Pick a time at least 10 minutes from now."),
     $("div", { class: "section" }, $("h2", {}, "Going out"), $("div", { class: "list" }, live.map((id) => postRow(w.progress[id].post)))),
     footer({ onclick: () => { w.step = 3; rerender(); } }, {
-      label: `✓ Approve and send ${live.length}`, disabled: !live.length || badTime,
+      label: planIt ? `✓ Approve and add ${live.length} to the plan` : `✓ Approve and send ${live.length}`, disabled: !live.length || badTime,
       onclick: async (e) => {
-        e.target.disabled = true; e.target.textContent = "Sending...";
+        e.target.disabled = true; e.target.textContent = planIt ? "Finding time slots..." : "Sending...";
+        if (planIt) {
+          try { const r = await api("POST", "/api/plan/add", { postIds: live }); w.placed = r.placed; w.sent = live.length; w.errors = []; }
+          catch (x) { w.placed = []; w.sent = 0; w.errors = [x.message]; }
+          w.step = 5; window.scrollTo(0, 0); return rerender();
+        }
         const when = whenISO(w); let ok = 0; const errors = [];
         for (const id of live) {
           const p = w.progress[id].post;
@@ -571,6 +599,15 @@ async function step4() {
 async function stepDone() {
   const w = W();
   const at = whenISO(w);
+  if (w.when === "plan") return [$("div", { class: "card done-screen" },
+    $("div", { class: "check" }, w.sent ? "✓" : "!"),
+    $("h1", {}, w.sent ? "Added to the posting plan" : "It wasn't added to the plan"),
+    w.placed.map((p) => $("p", { class: "muted" }, `${LANGS[p.lang]}: ${fmtWhen(p.at)}`)),
+    w.sent > 0 && $("p", { class: "muted small" }, "Nothing is in Metricool yet. Open the plan to look over the day and send it."),
+    w.errors.length > 0 && $("div", { class: "problems block", style: "text-align:left" }, w.errors.map((e) => $("p", {}, e))),
+    $("div", { class: "row", style: "justify-content:center;margin-top:20px" },
+      $("button", { class: "btn primary big", onclick: () => go("plan") }, "See the posting plan"),
+      $("button", { class: "btn big", onclick: () => { S.wiz = newWizard(); rerender(); } }, "Make another post")))];
   return [$("div", { class: "card done-screen" },
     $("div", { class: "check" }, "✓"),
     $("h1", {}, w.sent ? `${w.sent} post${w.sent === 1 ? "" : "s"} sent to Metricool` : "Nothing was sent"),
@@ -579,6 +616,70 @@ async function stepDone() {
     $("div", { class: "row", style: "justify-content:center;margin-top:20px" },
       $("button", { class: "btn primary big", onclick: () => { S.wiz = newWizard(); rerender(); } }, "Make another post"),
       $("button", { class: "btn big", onclick: () => go("home") }, "Back home")))];
+}
+
+// ---------------------------------------------------------------- posting plan: the calendar of time slots
+const TOPIC_COLOR = { shingles: "#b45309", metal: "#475569", flat: "#0e7490", tile: "#be123c", other: "#6b7280" };
+const dayName = (day) => new Date(day + "T12:00:00Z").toLocaleDateString([], { weekday: "long", month: "short", day: "numeric", timeZone: "UTC" });
+const timeOf = (iso) => new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZone: "America/Chicago" });
+const todayCT = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
+const shiftDay = (day, n) => { const d = new Date(day + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+async function planView() {
+  S.planStart = S.planStart || todayCT();
+  const data = await api("GET", `/api/plan?start=${S.planStart}&days=7`);
+  const busy = (fn) => async (e) => { const el = e.target; el.disabled = true; try { await fn(el); } catch (x) { toast(x.message); } show(); };
+  const sendDay = (day, n) => busy(async () => {
+    const r = await api("POST", "/api/plan/send", { day });
+    toast(r.errors.length ? `${r.sent} sent. Not sent: ${r.errors.join(" ")}` : `${r.sent} post${r.sent === 1 ? "" : "s"} sent to Metricool.`);
+  });
+  const totalToSend = data.days.reduce((n, d) => n + d.toSend, 0);
+  const row = (it) => {
+    const color = TOPIC_COLOR[it.topic] || "#9ca3af";
+    const platforms = it.posts.length ? [...new Set(it.posts.map((p) => p.platform))] : [];
+    const state = { planned: ["Planned", "warn"], sent: ["In Metricool", "ok"], posted: ["Posted", "ok"], other: [it.draft ? "Metricool draft (made elsewhere)" : "In Metricool (made elsewhere)", ""] }[it.state];
+    return $("div", { class: "slot" + (it.state === "other" ? " ext" : "") },
+      $("div", { class: "time" }, timeOf(it.at)),
+      it.mediaId ? thumbOf(it.mediaId) : $("div", { class: "ph" }),
+      $("div", { class: "body" },
+        $("div", { class: "row" },
+          $("span", { class: "topic", style: `background:${color}` }, it.topicLabel),
+          $("span", { class: "tag" }, LANGS[it.lang]),
+          platforms.map((p) => mark(p, 22)),
+          $("span", { class: "tag " + state[1] }, state[0])),
+        $("p", { class: "muted small" }, it.text || "(no text)"),
+        it.state === "planned" && $("div", { class: "row" },
+          $("label", { class: "small muted" }, "Topic ",
+            $("select", { onchange: busy(async (sel) => { await api("POST", "/api/plan/topic", { piece: it.piece, topic: sel.value }); toast("Topic changed. Claude placed it again."); }) },
+              data.topics.map((t) => $("option", { value: t.id, selected: t.id === it.topic }, t.label)))),
+          $("button", { class: "btn small", onclick: busy(async () => { await api("POST", "/api/plan/remove", { piece: it.piece }); toast("Taken out of the plan. It's back under Waiting for your OK on Home."); }) }, "Take out of plan"))));
+  };
+  const dayCard = (d) => {
+    const near = (t) => d.items.some((it) => Math.abs(Date.parse(it.at) - Date.parse(t)) < 30 * 60e3);
+    const open = d.slots.filter((t) => !near(t) && Date.parse(t) > Date.now()).map((t) => ({ open: true, at: t }));
+    const rows = [...d.items, ...open].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    return $("div", { class: "card day" },
+      $("div", { class: "day-head" }, $("h2", {}, dayName(d.day)), $("span", { class: "sp" }),
+        d.toSend > 0 && $("button", { class: "btn primary", onclick: sendDay(d.day, d.toSend) }, `Send this day to Metricool (${d.toSend})`)),
+      d.problems.length > 0 && $("div", { class: "problems block" }, $("strong", {}, "Breaks a posting rule:"), $("ul", {}, d.problems.map((p) => $("li", {}, p)))),
+      d.items.length === 0 ? $("p", { class: "muted small" }, open.length ? `Nothing planned yet. All ${open.length} time slots are open.` : "No open slots left today.")
+        : rows.map((r) => r.open ? $("div", { class: "slot open" }, $("div", { class: "time" }, timeOf(r.at)), $("span", { class: "muted small" }, "Open slot")) : row(r)));
+  };
+  return [
+    $("div", { class: "step-head" }, $("h1", {}, "Posting plan"),
+      $("p", {}, "Every new post you approve lands here in an open time slot. Claude keeps English and Spanish apart, puts Spanish in reverse order, and never runs the same topic or the same footage back to back. Look it over, then send each day to Metricool.")),
+    $("div", { class: "steps-mini", style: "margin-bottom:16px" }, ["Make posts (they land here)", "Look over each day", "Send to Metricool"].map((t, i) => $("span", {}, $("b", {}, i + 1), t))),
+    data.warning && $("div", { class: "problems warn" }, data.warning),
+    data.moved > 0 && $("div", { class: "problems warn" }, `${data.moved} planned piece${data.moved === 1 ? "" : "s"} missed ${data.moved === 1 ? "its" : "their"} time and moved to the next open slot.`),
+    $("div", { class: "row", style: "margin-bottom:14px" },
+      $("button", { class: "btn", onclick: () => { S.planStart = shiftDay(S.planStart, -7); show(); } }, "← Earlier"),
+      $("button", { class: "btn", onclick: () => { S.planStart = todayCT(); show(); } }, "This week"),
+      $("button", { class: "btn", onclick: () => { S.planStart = shiftDay(S.planStart, 7); show(); } }, "Later →")),
+    data.days.map(dayCard),
+    totalToSend > 0 && $("div", { style: "height:90px" }),
+    totalToSend > 0 && $("div", { class: "footer" }, $("div", { class: "in" },
+      $("span", { class: "muted small note" }, "Each post goes out at its time. Nothing is sent until you press this."), $("span", { class: "sp" }),
+      $("button", { class: "btn primary big", onclick: sendDay(null, totalToSend) }, `Send all ${totalToSend} planned posts to Metricool`))),
+  ];
 }
 
 // ---------------------------------------------------------------- library: Claude's picks, with overrides
