@@ -90,9 +90,13 @@ test("topic and language guesses for posts made outside the Studio", () => {
   assert.equal(topicFromText("If a commercial roof estimate calls for work at the metal wall cap"), "metal");
   assert.equal(topicFromText("Every seam on this flat roof gets fastened down"), "flat");
   assert.equal(topicFromText("Synthetic underlayment under the shingles"), "shingles");
-  assert.equal(topicFromText("Roofs should be inspected twice a year"), null);
+  assert.equal(topicFromText("Roofs should be inspected twice a year"), "tips");
+  assert.equal(topicFromText("A nivel nacional, un reemplazo de techo residencial costó en promedio $17,631"), "tips");
+  assert.equal(topicFromText("Happy holidays from our crew"), null);
   assert.equal(langFromText("Cada costura de este techo plano. Llama al 956"), "es");
   assert.equal(langFromText("Every seam on this flat roof"), "en");
+  assert.equal(langFromText("La revista Professional Roofing, de la NRCA, dice que los techos residenciales deben inspeccionarse dos veces al año."), "es");
+  assert.equal(langFromText("Professional Roofing, the NRCA's magazine, says residential roofs should be inspected"), "en");
 });
 
 // ---------------------------------------------------------------- the service, end to end in memory
@@ -166,4 +170,53 @@ test("plan service: removing a piece puts its posts back to waiting; topic chang
     assert.equal(p.status, "ready_for_review");
     assert.equal(p.scheduledFor, null);
   }
+});
+
+test("posts made elsewhere: crowded ones are flagged and moved in Metricool; twins count once; topic can be set", async () => {
+  const day = "2026-12-05";
+  const at = (hm: string) => new Date(zonedTime(day, hm)).toISOString();
+  const rows = [
+    { id: "1", uuid: "u1", at: at("10:00"), text: "Roofs should be inspected twice a year.", networks: ["facebook"], facebookType: "POST", draft: true },
+    { id: "2", uuid: "u2", at: at("10:00"), text: "Un reemplazo de techo costó en promedio $17,631.", networks: ["facebook"], facebookType: "POST", draft: true },
+    { id: "3", uuid: "u3", at: at("10:30"), text: "Los techos deben inspeccionarse dos veces al año.", networks: ["facebook"], facebookType: "POST", draft: true },
+    { id: "4", uuid: "u4", at: at("16:00"), text: "Fresh standing seam metal.", networks: ["tiktok"], facebookType: null, draft: true },
+    { id: "5", uuid: "u5", at: at("16:01"), text: "Fresh standing seam metal.", networks: ["youtube"], facebookType: null, draft: true },
+  ];
+  const moves: string[] = [];
+  const s = await service(rows);
+  (s.planner as any).d.metricool.moveScheduled = async (id: string, iso: string) => {
+    moves.push(id);
+    const r = rows.find((x) => x.id === id)!;
+    r.at = iso;
+    return id;
+  };
+  let cal = await s.planner.view(day, 1);
+  const items = cal.days[0].items;
+  assert.equal(items.length, 4, "the TikTok and YouTube copies of one post count once");
+  assert.ok(items.every((i) => i.topic), "every post made elsewhere got a topic");
+  assert.equal(items.filter((i) => i.problem).length, 2, "the 10:00 twin and the 10:30 post are flagged");
+  const res = await s.planner.fixDay(day, "george");
+  assert.equal(res.moved, 2);
+  cal = await s.planner.view(day, 1);
+  assert.deepEqual(cal.days[0].problems, []);
+  assert.ok(moves.length >= 2);
+  assert.ok(rows.every((r) => r.at >= at("00:00")), "moved posts never go to an earlier day");
+  await s.planner.setTopic("mc:u4", "flat", "george");
+  cal = await s.planner.view(day, 1);
+  assert.equal(cal.days[0].items.find((i) => i.piece === "mc:u4")!.topic, "flat");
+});
+
+test("plan service: a person can drag a planned post or a Metricool post to another time", async () => {
+  const rows: any[] = [{ id: "7", uuid: "u7", at: new Date(zonedTime("2026-12-05", "10:00")).toISOString(), text: "Roof inspections twice a year.", networks: ["facebook"], facebookType: "POST", draft: true }];
+  const s = await service(rows);
+  (s.planner as any).d.metricool.moveScheduled = async (id: string, iso: string) => ((rows.find((r) => r.id === id).at = iso), id);
+  const a = await s.batch("metal");
+  await s.planner.add(a, "george");
+  const target = new Date(zonedTime("2026-12-06", "13:00")).toISOString();
+  const entry = `${pieceOf((await s.repo.getPost(a[0]))!)}:en`;
+  await s.planner.moveTo(entry, target, "george");
+  for (const id of a) { const p = (await s.repo.getPost(id))!; if (p.language === "en") assert.equal(p.scheduledFor, target); }
+  await s.planner.moveTo("mc:u7", target, "george");
+  assert.equal(rows[0].at, target);
+  await assert.rejects(s.planner.moveTo(entry, new Date(NOW + 5 * 60e3).toISOString(), "george"), /too soon/);
 });

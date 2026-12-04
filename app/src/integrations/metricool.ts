@@ -106,6 +106,8 @@ export function localToIso(local: string | undefined, timeZone = TIMEZONE): stri
 
 export interface MetricoolScheduled {
   id: string;
+  /** Stays the same when the post is edited (the id changes). */
+  uuid: string;
   at: string;
   text: string;
   networks: string[];
@@ -198,12 +200,26 @@ export class MetricoolClient {
     const rows: any[] = Array.isArray(data) ? data : (data?.data ?? []);
     return rows.map((r) => ({
       id: String(r.id),
+      uuid: String(r.uuid ?? r.id),
       at: localToIso(r.publicationDate?.dateTime, r.publicationDate?.timezone ?? TIMEZONE),
       text: String(r.text ?? ""),
       networks: (r.providers ?? []).map((p: any) => String(p.network)),
       facebookType: r.facebookData?.type ?? null,
       draft: Boolean(r.draft),
     })).filter((r) => r.at);
+  }
+
+  /**
+   * Moves a post on Metricool's calendar to a new time, keeping everything else as it is.
+   * Metricool replaces the whole post on update, so the full original is sent back.
+   */
+  async moveScheduled(id: string, iso: string): Promise<string> {
+    const got = await this.call("GET", `/v2/scheduler/posts/${encodeURIComponent(id)}`);
+    const post = got?.data ?? got;
+    if (!post?.uuid) throw new MetricoolError("Metricool didn't return that post.", false);
+    const body = { ...post, publicationDate: { dateTime: toLocalDateTime(iso), timezone: post.publicationDate?.timezone ?? TIMEZONE } };
+    const data = await this.call("PUT", `/v2/scheduler/posts/${encodeURIComponent(id)}`, body);
+    return String(data?.data?.id ?? data?.id ?? id);
   }
 
   async getStatus(id: string): Promise<string | null> {
