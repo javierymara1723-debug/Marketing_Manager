@@ -144,6 +144,16 @@
   .slot.open { grid-template-columns:84px 1fr; color:var(--muted); }
   .slot.ext .body > p { opacity:.8; }
   .flag { background:var(--warn-soft); color:var(--warn); border-radius:10px; padding:6px 10px; margin:6px 0; font-size:14px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .slot.drag { cursor:grab; }
+  .slot .time .grab { display:block; margin-top:6px; font-size:12px; padding:2px 8px; }
+  .slot.picked { background:var(--brand-soft); border-radius:10px; }
+  .slot.open.target, .slotchip.target { cursor:pointer; background:var(--ok-soft); border-radius:10px; }
+  .slot.open.over, .slotchip.over { background:var(--ok-soft); outline:2px dashed var(--ok); border-radius:10px; }
+  body.dragging .slot.open, body.dragging .slotchip { outline:2px dashed var(--line); border-radius:10px; }
+  .open-chips { gap:6px; }
+  .slotchip { font-size:14px; padding:4px 10px; }
+  .pickup { position:sticky; top:0; z-index:6; display:flex; gap:10px; align-items:center; justify-content:space-between; background:var(--ink); color:var(--bg); padding:10px 14px; border-radius:12px; margin-bottom:12px; }
+  .pickup .btn { background:var(--bg); color:var(--ink); border-color:var(--bg); }
   .legend { padding:10px 14px; margin-bottom:12px; font-size:14px; }
   .legend summary { cursor:pointer; font-weight:600; }
   .legend ul { margin:8px 0 0; padding-left:20px; }
@@ -231,7 +241,7 @@ function show(quiet = false) {
   const views = { home: homeView, wizard: wizardView, library: libraryView, rules: rulesView, plan: planView };
   Promise.resolve(views[S.view]()).then((v) => document.getElementById("main").replaceChildren(...[v].flat(3).filter(Boolean))).catch((e) => toast(e.message));
 }
-const go = (view) => { S.view = view; window.scrollTo(0, 0); show(); };
+const go = (view) => { S.view = view; S.pickup = null; window.scrollTo(0, 0); show(); };
 const rerender = () => show();
 
 function loginView() {
@@ -637,12 +647,31 @@ async function planView() {
     toast(r.errors.length ? `${r.sent} sent. Not sent: ${r.errors.join(" ")}` : `${r.sent} post${r.sent === 1 ? "" : "s"} sent to Metricool.`);
   });
   const totalToSend = data.days.reduce((n, d) => n + d.toSend, 0);
+  // Drag a post onto an open time (computer), or tap "Move" then tap an open time (phone).
+  const moveTo = async (entry, at) => {
+    S.pickup = null;
+    try { const r = await api("POST", "/api/plan/move", { entry, to: at }); toast(`Moved to ${fmtWhen(r.at)}.`); } catch (x) { toast(x.message); }
+    show();
+  };
+  const dropZone = (at, props, ...kids) => $("div", {
+    ...props,
+    ondragover: (e) => { e.preventDefault(); e.currentTarget.classList.add("over"); },
+    ondragleave: (e) => e.currentTarget.classList.remove("over"),
+    ondrop: (e) => { e.preventDefault(); const id = e.dataTransfer.getData("text/plain"); if (id) moveTo(id, at); },
+    onclick: () => S.pickup && moveTo(S.pickup.entry, at),
+  }, ...kids);
+  const openRow = (at) => dropZone(at, { class: "slot open" + (S.pickup ? " target" : "") }, $("div", { class: "time" }, timeOf(at)),
+    $("span", { class: "muted small" }, S.pickup ? "Tap to put it here" : "Open slot"));
   const row = (it) => {
     const color = TOPIC_COLOR[it.topic] || "#9ca3af";
     const platforms = it.posts.length ? [...new Set(it.posts.map((p) => p.platform))] : [];
     const state = { planned: ["Planned", "warn"], sent: ["In Metricool", "ok"], posted: ["Posted", "ok"], other: [it.draft ? "Made elsewhere (Metricool draft)" : "Made elsewhere", ""] }[it.state];
-    return $("div", { class: "slot" + (it.state === "other" ? " ext" : "") },
-      $("div", { class: "time" }, timeOf(it.at)),
+    const picked = S.pickup?.entry === it.entry;
+    return $("div", { class: "slot" + (it.state === "other" ? " ext" : "") + (it.canMove ? " drag" : "") + (picked ? " picked" : ""),
+      draggable: it.canMove ? "true" : false,
+      ondragstart: (e) => { e.dataTransfer.setData("text/plain", it.entry); e.dataTransfer.effectAllowed = "move"; document.body.classList.add("dragging"); },
+      ondragend: () => document.body.classList.remove("dragging") },
+      $("div", { class: "time" }, timeOf(it.at), it.canMove && $("button", { class: "btn small grab", title: "Move to another time", onclick: () => { S.pickup = picked ? null : { entry: it.entry, label: `${it.topicLabel} (${LANGS[it.lang]}) at ${timeOf(it.at)}` }; show(true); } }, picked ? "Cancel" : "⇅ Move")),
       it.mediaId ? thumbOf(it.mediaId) : $("div", { class: "ph" }),
       $("div", { class: "body" },
         $("div", { class: "row" },
@@ -664,13 +693,15 @@ async function planView() {
     const near = (t) => d.items.some((it) => Math.abs(Date.parse(it.at) - Date.parse(t)) < 30 * 60e3);
     const open = d.slots.filter((t) => !near(t) && Date.parse(t) > Date.now()).map((t) => ({ open: true, at: t }));
     const rows = [...d.items, ...open].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    const chips = open.length > 0 && $("div", { class: "row open-chips" }, $("span", { class: "muted small" }, S.pickup ? "Tap a time:" : "Open times:"),
+      open.map((o) => dropZone(o.at, { class: "chip slotchip" + (S.pickup ? " target" : "") }, timeOf(o.at))));
     return $("div", { class: "card day" },
       $("div", { class: "day-head" }, $("h2", {}, dayName(d.day)), $("span", { class: "sp" }),
         d.fixable > 0 && $("button", { class: "btn", onclick: busy(async () => { const r = await api("POST", "/api/plan/fix-day", { day: d.day }); toast(r.moved ? `Moved ${r.moved} post${r.moved === 1 ? "" : "s"} to open slots.` + (r.stuck ? ` ${r.stuck} couldn't move.` : "") : "Nothing could be moved."); }) }, `Fix spacing (${d.fixable})`),
         d.toSend > 0 && $("button", { class: "btn primary", onclick: sendDay(d.day, d.toSend) }, `Send this day to Metricool (${d.toSend})`)),
       d.problems.length > 0 && $("div", { class: "problems block" }, $("strong", {}, "Breaks a posting rule:"), $("ul", {}, d.problems.map((p) => $("li", {}, p)))),
-      d.items.length === 0 ? $("p", { class: "muted small" }, open.length ? `Nothing planned yet. All ${open.length} time slots are open.` : "No open slots left today.")
-        : rows.map((r) => r.open ? $("div", { class: "slot open" }, $("div", { class: "time" }, timeOf(r.at)), $("span", { class: "muted small" }, "Open slot")) : row(r)));
+      d.items.length === 0 ? (chips || $("p", { class: "muted small" }, "No open slots left today."))
+        : rows.map((r) => r.open ? openRow(r.at) : row(r)));
   };
   return [
     $("div", { class: "step-head" }, $("h1", {}, "Posting plan"),
@@ -681,8 +712,11 @@ async function planView() {
         $("li", {}, $("b", {}, "In Metricool: "), "sent. Metricool posts it at that time."),
         $("li", {}, $("b", {}, "Made elsewhere: "), "already in Metricool from another tool or by hand. Claude plans around it. Set its topic so the spacing rules can see it."),
         $("li", {}, $("b", {}, "Open slot: "), "a free time. New posts you approve go into these."),
+        $("li", {}, $("b", {}, "Moving a post yourself: "), "drag it onto an open time, or press ⇅ Move and then tap an open time. If the new time breaks a rule, you'll see ⚠."),
         $("li", {}, $("b", {}, "⚠ "), "two posts are too close, or the same topic runs back to back. Press Move it (or Fix spacing for the whole day) and Claude picks a better open slot."))),
     $("div", { class: "steps-mini", style: "margin-bottom:16px" }, ["Make posts (they land here)", "Look over each day", "Send to Metricool"].map((t, i) => $("span", {}, $("b", {}, i + 1), t))),
+    S.pickup && $("div", { class: "pickup" }, $("span", {}, `Moving ${S.pickup.label}. Tap an open time below.`),
+      $("button", { class: "btn small", onclick: () => { S.pickup = null; show(true); } }, "Cancel")),
     data.warning && $("div", { class: "problems warn" }, data.warning),
     data.moved > 0 && $("div", { class: "problems warn" }, `${data.moved} planned piece${data.moved === 1 ? "" : "s"} missed ${data.moved === 1 ? "its" : "their"} time and moved to the next open slot.`),
     $("div", { class: "row", style: "margin-bottom:14px" },

@@ -205,3 +205,18 @@ test("posts made elsewhere: crowded ones are flagged and moved in Metricool; twi
   cal = await s.planner.view(day, 1);
   assert.equal(cal.days[0].items.find((i) => i.piece === "mc:u4")!.topic, "flat");
 });
+
+test("plan service: a person can drag a planned post or a Metricool post to another time", async () => {
+  const rows: any[] = [{ id: "7", uuid: "u7", at: new Date(zonedTime("2026-12-05", "10:00")).toISOString(), text: "Roof inspections twice a year.", networks: ["facebook"], facebookType: "POST", draft: true }];
+  const s = await service(rows);
+  (s.planner as any).d.metricool.moveScheduled = async (id: string, iso: string) => ((rows.find((r) => r.id === id).at = iso), id);
+  const a = await s.batch("metal");
+  await s.planner.add(a, "george");
+  const target = new Date(zonedTime("2026-12-06", "13:00")).toISOString();
+  const entry = `${pieceOf((await s.repo.getPost(a[0]))!)}:en`;
+  await s.planner.moveTo(entry, target, "george");
+  for (const id of a) { const p = (await s.repo.getPost(id))!; if (p.language === "en") assert.equal(p.scheduledFor, target); }
+  await s.planner.moveTo("mc:u7", target, "george");
+  assert.equal(rows[0].at, target);
+  await assert.rejects(s.planner.moveTo(entry, new Date(NOW + 5 * 60e3).toISOString(), "george"), /too soon/);
+});

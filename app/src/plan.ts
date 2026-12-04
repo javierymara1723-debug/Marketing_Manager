@@ -297,6 +297,29 @@ export class Planner {
     return { at: iso };
   }
 
+  /** A person drags a post to a time slot. Allowed even if it breaks a rule; the page then shows the warning. */
+  moveTo(entryId: string, iso: string, actor: string) {
+    return this.serial(async () => {
+      const at = Date.parse(iso);
+      if (!(at > this.now() + LEAD_MINUTES * 60e3)) throw new RuleError("That time is too soon. Pick a later slot.");
+      const { from, to } = this.window();
+      const all = await this.load(from, to);
+      const ext = all.others.find((o) => o.id === entryId);
+      if (ext) {
+        if (!this.d.metricool?.moveScheduled) throw new RuleError("Posts made outside the Studio can't be moved from here.");
+        if (ext.at! < this.now() + LEAD_MINUTES * 60e3) throw new RuleError("That post goes out too soon to move.");
+        for (const id of ext.mcIds) await this.d.metricool.moveScheduled(id, new Date(at).toISOString());
+        return { at: new Date(at).toISOString() };
+      }
+      const entry = all.entries.find((e) => e.id === entryId);
+      if (!entry) throw new RuleError("That post isn't on the plan any more. Open the plan again.");
+      if (entry.fixed) throw new RuleError("That post is already in Metricool. Move it there.");
+      for (const p of all.posts.filter((p) => p.status === "approved" && `${pieceOf(p)}:${p.language}` === entryId))
+        await this.d.studio.reschedule(p.id, actor, new Date(at).toISOString());
+      return { at: new Date(at).toISOString() };
+    });
+  }
+
   /** Moves every post on a day that breaks a spacing rule, one at a time, until the day is clean. */
   fixDay(day: string, actor: string) {
     return this.serial(async () => {
