@@ -1,0 +1,158 @@
+import { readFile } from "node:fs/promises";
+import mysql from "mysql2/promise";
+import type { Pool, RowDataPacket, ResultSetHeader } from "mysql2/promise";
+import type { Repository } from "./repository.ts";
+import type { MediaItem, Post, StatusEvent } from "../domain/types.ts";
+import type { MediaStatus, PostStatus } from "../domain/status.ts";
+
+/** Hostinger: connect to 127.0.0.1 (not localhost) from Node.js. */
+export function createPool(env: NodeJS.ProcessEnv = process.env): Pool {
+  for (const k of ["DB_USER", "DB_PASSWORD", "DB_NAME"]) if (!env[k]) throw new Error(`Missing ${k}`);
+  return mysql.createPool({
+    host: env.DB_HOST ?? "127.0.0.1",
+    port: Number(env.DB_PORT ?? 3306),
+    user: env.DB_USER,
+    password: env.DB_PASSWORD,
+    database: env.DB_NAME,
+    connectionLimit: 5,
+    charset: "utf8mb4",
+  });
+}
+
+export async function migrate(pool: Pool): Promise<void> {
+  const sql = await readFile(new URL("./schema.sql", import.meta.url), "utf8");
+  for (const stmt of sql.split(/;\s*\n/).map((s) => s.trim()).filter((s) => s && !/^--[^\n]*$/.test(s)))
+    await pool.query(stmt);
+}
+
+const json = <T>(v: unknown): T => (typeof v === "string" ? JSON.parse(v) : v) as T;
+
+function toMedia(r: RowDataPacket): MediaItem {
+  return {
+    id: r.id,
+    driveFileId: r.drive_file_id,
+    name: r.name,
+    kind: r.kind,
+    mimeType: r.mime_type,
+    status: r.status,
+    score: r.score,
+    description: r.description,
+    roofSystem: r.roof_system,
+    rejectReason: r.reject_reason,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+function toPost(r: RowDataPacket): Post {
+  return {
+    id: r.id,
+    mediaIds: json(r.media_ids),
+    platform: r.platform,
+    language: r.language,
+    status: r.status,
+    body: r.body,
+    topicTag: r.topic_tag,
+    sitePath: r.site_path,
+    text: r.text,
+    violations: json(r.violations),
+    mediaUrl: r.media_url,
+    scheduledFor: r.scheduled_for,
+    approvedBy: r.approved_by,
+    approvedAt: r.approved_at,
+    metricoolPostId: r.metricool_post_id,
+    error: r.error,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+const mediaCols = (m: MediaItem) => [
+  m.driveFileId, m.name, m.kind, m.mimeType, m.status, m.score, m.description,
+  m.roofSystem, m.rejectReason, m.createdAt, m.updatedAt,
+];
+const postCols = (p: Post) => [
+  JSON.stringify(p.mediaIds), p.platform, p.language, p.status, p.body, p.topicTag, p.sitePath,
+  p.text, JSON.stringify(p.violations), p.mediaUrl, p.scheduledFor, p.approvedBy, p.approvedAt,
+  p.metricoolPostId, p.error, p.createdAt, p.updatedAt,
+];
+const MEDIA_SET =
+  "drive_file_id=?, name=?, kind=?, mime_type=?, status=?, score=?, description=?, roof_system=?, reject_reason=?, created_at=?, updated_at=?";
+const POST_SET =
+  "media_ids=?, platform=?, language=?, status=?, body=?, topic_tag=?, site_path=?, text=?, violations=?, media_url=?, scheduled_for=?, approved_by=?, approved_at=?, metricool_post_id=?, error=?, created_at=?, updated_at=?";
+
+export class MysqlRepository implements Repository {
+  private pool: Pool;
+  constructor(pool: Pool) {
+    this.pool = pool;
+  }
+
+  private async rows(sql: string, args: unknown[] = []) {
+    const [rows] = await this.pool.query<RowDataPacket[]>(sql, args);
+    return rows;
+  }
+  private async exec(sql: string, args: unknown[]) {
+    const [res] = await this.pool.execute<ResultSetHeader>(sql, args as never);
+    return res;
+  }
+
+  async getMedia(id: string) {
+    const [r] = await this.rows("SELECT * FROM ss2_media WHERE id=?", [id]);
+    return r ? toMedia(r) : null;
+  }
+  async getMediaByDriveId(driveFileId: string) {
+    const [r] = await this.rows("SELECT * FROM ss2_media WHERE drive_file_id=?", [driveFileId]);
+    return r ? toMedia(r) : null;
+  }
+  async listMedia(status?: MediaStatus) {
+    const rows = status
+      ? await this.rows("SELECT * FROM ss2_media WHERE status=? ORDER BY created_at DESC", [status])
+      : await this.rows("SELECT * FROM ss2_media ORDER BY created_at DESC");
+    return rows.map(toMedia);
+  }
+  async insertMedia(m: MediaItem) {
+    await this.exec(`INSERT INTO ss2_media SET id=?, ${MEDIA_SET}`, [m.id, ...mediaCols(m)]);
+  }
+  async updateMedia(m: MediaItem, expectedStatus: MediaStatus) {
+    const res = await this.exec(`UPDATE ss2_media SET ${MEDIA_SET} WHERE id=? AND status=?`, [
+      ...mediaCols(m), m.id, expectedStatus,
+    ]);
+    return res.affectedRows === 1;
+  }
+
+  async getPost(id: string) {
+    const [r] = await this.rows("SELECT * FROM ss2_posts WHERE id=?", [id]);
+    return r ? toPost(r) : null;
+  }
+  async listPosts(status?: PostStatus) {
+    const rows = status
+      ? await this.rows("SELECT * FROM ss2_posts WHERE status=? ORDER BY created_at DESC", [status])
+      : await this.rows("SELECT * FROM ss2_posts ORDER BY created_at DESC");
+    return rows.map(toPost);
+  }
+  async insertPost(p: Post) {
+    await this.exec(`INSERT INTO ss2_posts SET id=?, ${POST_SET}`, [p.id, ...postCols(p)]);
+  }
+  async updatePost(p: Post, expectedStatus: PostStatus) {
+    const res = await this.exec(`UPDATE ss2_posts SET ${POST_SET} WHERE id=? AND status=?`, [
+      ...postCols(p), p.id, expectedStatus,
+    ]);
+    return res.affectedRows === 1;
+  }
+
+  async addEvent(e: Omit<StatusEvent, "id">) {
+    await this.exec(
+      "INSERT INTO ss2_events (subject, subject_id, from_status, to_status, actor, note, at) VALUES (?,?,?,?,?,?,?)",
+      [e.subject, e.subjectId, e.from, e.to, e.actor, e.note, e.at],
+    );
+  }
+  async listEvents(subjectId: string) {
+    const rows = await this.rows("SELECT * FROM ss2_events WHERE subject_id=? ORDER BY id", [subjectId]);
+    return rows.map(
+      (r): StatusEvent => ({
+        id: Number(r.id), subject: r.subject, subjectId: r.subject_id, from: r.from_status,
+        to: r.to_status, actor: r.actor, note: r.note, at: r.at,
+      }),
+    );
+  }
+}

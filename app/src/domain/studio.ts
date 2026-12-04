@@ -1,0 +1,316 @@
+import { randomUUID } from "node:crypto";
+import type { Repository } from "../db/repository.ts";
+import type { MediaItem, MediaKind, Post } from "./types.ts";
+import { assertMediaMove, assertPostMove, type MediaStatus, type PostStatus } from "./status.ts";
+import { checkPost, composePost, isBlocking, PLATFORM_INFO, type Language, type Platform } from "./rules.ts";
+
+export class ConflictError extends Error {
+  constructor(message = "Someone else changed this item. Reload and try again.") {
+    super(message);
+    this.name = "ConflictError";
+  }
+}
+
+export class NotFoundError extends Error {
+  constructor(what: string) {
+    super(`${what} not found.`);
+    this.name = "NotFoundError";
+  }
+}
+
+export class RuleError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RuleError";
+  }
+}
+
+export interface DraftContent {
+  body: string;
+  topicTag: string;
+  sitePath?: string | null;
+}
+
+/**
+ * All status changes go through this class, so every change is checked
+ * against the allowed transitions, written atomically, and logged.
+ */
+export class Studio {
+  private repo: Repository;
+  private now: () => Date;
+
+  constructor(repo: Repository, now: () => Date = () => new Date()) {
+    this.repo = repo;
+    this.now = now;
+  }
+
+  private stamp() {
+    return this.now().toISOString();
+  }
+
+  // ---------- media ----------
+
+  /** Registers a Drive file once; calling again with the same file returns the existing item. */
+  async registerMedia(file: { driveFileId: string; name: string; mimeType: string }): Promise<MediaItem> {
+    const existing = await this.repo.getMediaByDriveId(file.driveFileId);
+    if (existing) return existing;
+    const kind: MediaKind | null = file.mimeType.startsWith("image/")
+      ? "photo"
+      : file.mimeType.startsWith("video/")
+        ? "video"
+        : null;
+    if (!kind) throw new RuleError(`Unsupported file type: ${file.mimeType}`);
+    const at = this.stamp();
+    const item: MediaItem = {
+      id: randomUUID(),
+      driveFileId: file.driveFileId,
+      name: file.name,
+      kind,
+      mimeType: file.mimeType,
+      status: "new",
+      score: null,
+      description: null,
+      roofSystem: null,
+      rejectReason: null,
+      createdAt: at,
+      updatedAt: at,
+    };
+    await this.repo.insertMedia(item);
+    await this.log("media", item.id, null, "new", "system", null);
+    return item;
+  }
+
+  private async moveMedia(
+    id: string,
+    to: MediaStatus,
+    actor: string,
+    change: (m: MediaItem) => void = () => {},
+    note: string | null = null,
+  ): Promise<MediaItem> {
+    const item = await this.repo.getMedia(id);
+    if (!item) throw new NotFoundError("Media");
+    const from = item.status;
+    assertMediaMove(from, to);
+    change(item);
+    item.status = to;
+    item.updatedAt = this.stamp();
+    if (!(await this.repo.updateMedia(item, from))) throw new ConflictError();
+    await this.log("media", id, from, to, actor, note);
+    return item;
+  }
+
+  startAnalysis(id: string) {
+    return this.moveMedia(id, "analyzing", "system");
+  }
+
+  finishAnalysis(
+    id: string,
+    result: { keep: boolean; score: number; description: string; roofSystem: string | null; reason: string | null },
+  ) {
+    return this.moveMedia(
+      id,
+      result.keep ? "selected" : "rejected",
+      "ai",
+      (m) => {
+        m.score = Math.max(0, Math.min(100, Math.round(result.score)));
+        m.description = result.description;
+        m.roofSystem = result.roofSystem;
+        m.rejectReason = result.keep ? null : result.reason;
+      },
+      result.reason,
+    );
+  }
+
+  failAnalysis(id: string, error: string) {
+    return this.moveMedia(id, "failed", "system", () => {}, error);
+  }
+
+  overrideMedia(id: string, keep: boolean, actor: string) {
+    return this.moveMedia(id, keep ? "selected" : "rejected", actor, (m) => {
+      m.rejectReason = keep ? null : "Rejected by a person";
+    });
+  }
+
+  // ---------- posts ----------
+
+  async createPost(input: { mediaIds: string[]; platform: Platform; language: Language }): Promise<Post> {
+    if (input.mediaIds.length === 0) throw new RuleError("A post needs at least one photo or video.");
+    for (const id of input.mediaIds) {
+      const m = await this.repo.getMedia(id);
+      if (!m) throw new NotFoundError("Media");
+      if (m.status !== "selected") throw new RuleError(`"${m.name}" has not been selected for use.`);
+      if (PLATFORM_INFO[input.platform].video && m.kind !== "video")
+        throw new RuleError(`${PLATFORM_INFO[input.platform].label} needs video.`);
+    }
+    const at = this.stamp();
+    const post: Post = {
+      id: randomUUID(),
+      mediaIds: [...input.mediaIds],
+      platform: input.platform,
+      language: input.language,
+      status: "drafting",
+      body: "",
+      topicTag: "",
+      sitePath: null,
+      text: "",
+      violations: [],
+      mediaUrl: null,
+      scheduledFor: null,
+      approvedBy: null,
+      approvedAt: null,
+      metricoolPostId: null,
+      error: null,
+      createdAt: at,
+      updatedAt: at,
+    };
+    await this.repo.insertPost(post);
+    await this.log("post", post.id, null, "drafting", "system", null);
+    return post;
+  }
+
+  private async movePost(
+    id: string,
+    to: PostStatus,
+    actor: string,
+    change: (p: Post) => void = () => {},
+    note: string | null = null,
+    expected?: PostStatus,
+  ): Promise<Post> {
+    const post = await this.repo.getPost(id);
+    if (!post) throw new NotFoundError("Post");
+    const from = post.status;
+    if (expected && from !== expected) throw new ConflictError();
+    assertPostMove(from, to);
+    change(post);
+    post.status = to;
+    post.updatedAt = this.stamp();
+    if (!(await this.repo.updatePost(post, from))) throw new ConflictError();
+    await this.log("post", id, from, to, actor, note);
+    return post;
+  }
+
+  private applyContent(p: Post, content: DraftContent) {
+    p.body = content.body.trim();
+    p.topicTag = content.topicTag.trim();
+    if (content.sitePath !== undefined) p.sitePath = content.sitePath;
+    const compose = {
+      platform: p.platform,
+      language: p.language,
+      body: p.body,
+      topicTag: p.topicTag,
+      sitePath: p.sitePath ?? undefined,
+    };
+    p.text = composePost(compose);
+    p.violations = checkPost({ ...compose, text: p.text });
+    // Any content change voids an earlier approval.
+    p.approvedBy = null;
+    p.approvedAt = null;
+  }
+
+  /** Stores AI-written content and runs the rule checks. */
+  async applyDraft(id: string, content: DraftContent): Promise<Post> {
+    const post = await this.repo.getPost(id);
+    if (!post) throw new NotFoundError("Post");
+    const draft = { ...post };
+    this.applyContent(draft, content);
+    const to: PostStatus = isBlocking(draft.violations) ? "needs_fix" : "ready_for_review";
+    return this.movePost(id, to, "ai", (p) => this.applyContent(p, content), null, "drafting");
+  }
+
+  failDraft(id: string, error: string) {
+    return this.movePost(id, "failed", "system", (p) => (p.error = error), error);
+  }
+
+  /** A person edits the text. Approval is cleared and checks run again. */
+  async editPost(id: string, content: DraftContent, actor: string): Promise<Post> {
+    const post = await this.repo.getPost(id);
+    if (!post) throw new NotFoundError("Post");
+    if (!["needs_fix", "ready_for_review", "approved"].includes(post.status))
+      throw new RuleError(`A post that is "${post.status}" can't be edited.`);
+    const draft = { ...post };
+    this.applyContent(draft, content);
+    const to: PostStatus = isBlocking(draft.violations) ? "needs_fix" : "ready_for_review";
+    if (to === post.status) {
+      // Same status: write the new content without a status change.
+      this.applyContent(post, content);
+      post.updatedAt = this.stamp();
+      if (!(await this.repo.updatePost(post, post.status))) throw new ConflictError();
+      await this.log("post", id, post.status, post.status, actor, "edited");
+      return post;
+    }
+    return this.movePost(id, to, actor, (p) => this.applyContent(p, content), "edited");
+  }
+
+  setMediaUrl(id: string, url: string) {
+    return this.updateInPlace(id, (p) => {
+      if (!/^https:\/\//.test(url)) throw new RuleError("Media must be an https URL.");
+      p.mediaUrl = url;
+    });
+  }
+
+  private async updateInPlace(id: string, change: (p: Post) => void): Promise<Post> {
+    const post = await this.repo.getPost(id);
+    if (!post) throw new NotFoundError("Post");
+    change(post);
+    post.updatedAt = this.stamp();
+    if (!(await this.repo.updatePost(post, post.status))) throw new ConflictError();
+    return post;
+  }
+
+  /** Approval is refused while any blocking rule fails or media is missing. */
+  async approve(id: string, actor: string, scheduledFor: string | null = null): Promise<Post> {
+    const post = await this.repo.getPost(id);
+    if (!post) throw new NotFoundError("Post");
+    if (isBlocking(post.violations)) throw new RuleError("Fix the rule problems before approving.");
+    if (!post.mediaUrl) throw new RuleError("This post has no finished photo or video yet.");
+    if (scheduledFor && new Date(scheduledFor).getTime() <= this.now().getTime())
+      throw new RuleError("The scheduled time must be in the future.");
+    const at = this.stamp();
+    return this.movePost(
+      id,
+      "approved",
+      actor,
+      (p) => {
+        p.approvedBy = actor;
+        p.approvedAt = at;
+        p.scheduledFor = scheduledFor;
+      },
+      null,
+      "ready_for_review",
+    );
+  }
+
+  reject(id: string, actor: string, reason: string) {
+    return this.movePost(id, "rejected", actor, () => {}, reason);
+  }
+
+  /** Claims an approved post for sending; only one sender can win. */
+  markSending(id: string) {
+    return this.movePost(id, "sending", "system", (p) => (p.error = null), null, "approved");
+  }
+
+  markScheduled(id: string, metricoolPostId: string) {
+    if (!metricoolPostId) throw new RuleError("Metricool did not return a post id.");
+    return this.movePost(id, "scheduled", "metricool", (p) => (p.metricoolPostId = metricoolPostId), null, "sending");
+  }
+
+  markSendFailed(id: string, error: string) {
+    return this.movePost(id, "failed", "metricool", (p) => (p.error = error), error);
+  }
+
+  /** After a failure a person can put the post back to approved and retry. */
+  async retry(id: string, actor: string) {
+    const post = await this.repo.getPost(id);
+    if (!post) throw new NotFoundError("Post");
+    if (!post.approvedBy) throw new RuleError("Only a post that was approved can be resent.");
+    return this.movePost(id, "approved", actor, (p) => (p.error = null), "retry", "failed");
+  }
+
+  markPublished(id: string) {
+    return this.movePost(id, "published", "metricool", () => {}, null, "scheduled");
+  }
+
+  private log(subject: "media" | "post", subjectId: string, from: string | null, to: string, actor: string, note: string | null) {
+    return this.repo.addEvent({ subject, subjectId, from, to, actor, note, at: this.stamp() });
+  }
+}

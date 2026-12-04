@@ -1,0 +1,50 @@
+-- Marva Social Studio 2. Fresh tables; the old app's tables are left untouched.
+CREATE TABLE IF NOT EXISTS ss2_media (
+  id CHAR(36) PRIMARY KEY,
+  drive_file_id VARCHAR(128) NOT NULL UNIQUE,
+  name VARCHAR(512) NOT NULL,
+  kind ENUM('photo','video') NOT NULL,
+  mime_type VARCHAR(128) NOT NULL,
+  status ENUM('new','analyzing','selected','rejected','failed') NOT NULL,
+  score TINYINT UNSIGNED NULL,
+  description TEXT NULL,
+  roof_system VARCHAR(64) NULL,
+  reject_reason TEXT NULL,
+  created_at VARCHAR(32) NOT NULL,
+  updated_at VARCHAR(32) NOT NULL,
+  INDEX idx_media_status (status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS ss2_posts (
+  id CHAR(36) PRIMARY KEY,
+  media_ids JSON NOT NULL,
+  platform VARCHAR(32) NOT NULL,
+  language ENUM('en','es') NOT NULL,
+  status ENUM('drafting','needs_fix','ready_for_review','approved','sending','scheduled','published','failed','rejected') NOT NULL,
+  body TEXT NOT NULL,
+  topic_tag VARCHAR(128) NOT NULL,
+  site_path VARCHAR(255) NULL,
+  text TEXT NOT NULL,
+  violations JSON NOT NULL,
+  media_url VARCHAR(1024) NULL,
+  scheduled_for VARCHAR(32) NULL,
+  approved_by VARCHAR(128) NULL,
+  approved_at VARCHAR(32) NULL,
+  metricool_post_id VARCHAR(64) NULL,
+  error TEXT NULL,
+  created_at VARCHAR(32) NOT NULL,
+  updated_at VARCHAR(32) NOT NULL,
+  INDEX idx_posts_status (status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS ss2_events (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  subject ENUM('media','post') NOT NULL,
+  subject_id CHAR(36) NOT NULL,
+  from_status VARCHAR(32) NULL,
+  to_status VARCHAR(32) NOT NULL,
+  actor VARCHAR(128) NOT NULL,
+  note TEXT NULL,
+  at VARCHAR(32) NOT NULL,
+  INDEX idx_events_subject (subject_id, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

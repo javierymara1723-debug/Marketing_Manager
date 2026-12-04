@@ -1,0 +1,65 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { checkBody, checkPost, composePost, isBlocking } from "../src/domain/rules.ts";
+
+const rules = (v: { rule: string }[]) => v.map((x) => x.rule);
+
+test("blocks Texas claim-handling language in English and Spanish", () => {
+  assert.ok(rules(checkBody("We handle your insurance claim from start to finish.", "en")).includes("texas-claims-law"));
+  assert.ok(rules(checkBody("We can waive your deductible.", "en")).includes("texas-claims-law"));
+  assert.ok(rules(checkBody("Tramitamos tu reclamo con el seguro.", "es")).includes("texas-claims-law"));
+});
+
+test("blocks insurer names and coverage promises", () => {
+  assert.ok(rules(checkBody("State Farm customers, call us.", "en")).includes("no-insurer-names"));
+  assert.ok(rules(checkBody("Your insurance will pay for a new roof.", "en")).includes("no-coverage-promise"));
+  assert.ok(rules(checkBody("El seguro paga tu techo nuevo.", "es")).includes("no-coverage-promise"));
+});
+
+test("allows the TDI guidance the rules ask for", () => {
+  const v = checkBody(
+    "TDI says to photograph damage before repairs. Questions? Call the TDI Help Line at 800-252-3439. We document damage with photos you can share with your insurance company.",
+    "en",
+  );
+  assert.equal(isBlocking(v), false, JSON.stringify(v));
+});
+
+test("blocks links and unknown phone numbers in the body", () => {
+  assert.ok(rules(checkBody("Read more at www.example.com.", "en")).includes("no-links-in-body"));
+  assert.ok(rules(checkBody("Call 956-555-1234 today.", "en")).includes("unknown-phone"));
+});
+
+test("warns on usted in Spanish and on prices", () => {
+  const v = checkBody("Llame hoy. Le ahorramos 20% en su techo.", "es");
+  assert.ok(rules(v).includes("spanish-tu"));
+  assert.ok(rules(v).includes("verify-numbers"));
+  assert.equal(isBlocking(v), false);
+});
+
+test("composes a Facebook Reel with CTA, sign-off and exactly 4 hashtags", () => {
+  const input = {
+    platform: "facebook_reel" as const,
+    language: "es" as const,
+    body: "Las ventilas de cumbrera dejan salir el aire caliente del ático.",
+    topicTag: "#Ventilación del techo",
+  };
+  const text = composePost(input);
+  assert.match(text, /Comenta TECHO para una inspección gratis\./);
+  assert.match(text, /Llama al 956-217-9989 \| marvaroofing\.com/);
+  assert.match(text, /#MarvaRoofing #VentilaciónDelTecho #RGV #McAllen$/);
+  assert.equal(isBlocking(checkPost({ ...input, text })), false);
+});
+
+test("Google Business posts end with the matching page and have no hashtags", () => {
+  const input = { platform: "gbp_post" as const, language: "en" as const, body: "Hail can bruise shingles.", topicTag: "Hail", sitePath: "/hail-damage-repair-mcallen/" };
+  const text = composePost(input);
+  assert.match(text, /\nhttps:\/\/marvaroofing\.com\/hail-damage-repair-mcallen\/$/);
+  assert.doesNotMatch(text, /#/);
+  assert.equal(isBlocking(checkPost({ ...input, text })), false);
+});
+
+test("blocks text that is too long for the platform", () => {
+  const input = { platform: "gbp_post" as const, language: "en" as const, body: "Roof tip. ".repeat(200), topicTag: "x" };
+  const text = composePost(input);
+  assert.ok(rules(checkPost({ ...input, text })).includes("length"));
+});

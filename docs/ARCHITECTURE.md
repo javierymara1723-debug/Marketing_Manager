@@ -1,0 +1,66 @@
+# Marva Social Studio 2 — Architecture
+
+A clean rebuild of social.marvaroofing.com. It replaces the old Social Studio code and keeps the
+existing hosting: Hostinger Node.js web hosting for the app, the Hostinger VPS for video rendering.
+
+## Goal
+
+Drop job photos and videos into one Google Drive folder. The system picks the best ones, edits
+them, writes English and Spanish posts under Marva's rules, and puts every post in one approval
+queue. A person approves. Approved posts go to Metricool as drafts or scheduled posts. Nothing
+publishes without a human approval, and every item always has exactly one visible status.
+
+## Parts
+
+```
+Google Drive  ──►  app (Hostinger Node.js)  ──►  Metricool  ──►  Facebook / TikTok / YouTube / GBP
+  "Marketing         │  intake, AI selection,
+   Inbox" folder     │  drafting, rule checks,
+                     │  approval queue, sending
+                     ▼
+              renderer (Hostinger VPS, Docker + ffmpeg)
+                 multi-clip vertical reels, captions, voice
+```
+
+| Part | Where | Job |
+|---|---|---|
+| `app/` | Hostinger Node.js hosting, social.marvaroofing.com | Web app, database, Claude calls, Drive intake, Metricool sending |
+| `renderer/` | VPS `video.marvaroofing.com` | Turns approved clip plans into MP4s; serves finished files at unguessable URLs |
+| MariaDB | Hostinger | Media items, posts, status history |
+| Claude API | Anthropic | Photo/video selection, captions, rule self-review |
+| Metricool API | Metricool (Advanced plan) | Scheduling and publishing; the only publisher |
+
+## Statuses (the spine)
+
+Every source file is a **media item**; every caption-plus-media for one platform and one language
+is a **post**. Allowed status changes are defined in `app/src/domain/status.ts`; anything else is
+refused and logged.
+
+Media: `new → analyzing → selected | rejected | failed`
+
+Post: `drafting → needs_fix | ready_for_review → approved → sending → scheduled → published`,
+with `failed` and `rejected` as exits. Editing an approved post sends it back to rule checks and
+review. A post is marked `scheduled` only after Metricool returns a post id.
+
+## Rules
+
+`app/src/domain/rules.ts` is the single rulebook. Claude is given the rules when drafting, and the
+same file runs automatic checks on every draft (Texas insurance-law language, insurer names,
+coverage promises, signature, hashtags, length, links). A post with a blocking violation cannot be
+approved.
+
+## Safety defaults
+
+- Originals in Drive are never modified or deleted.
+- Metricool posts are created with `draft: true` unless the approver chooses a time.
+- Media sent to Metricool must be a public, non-expiring URL; the renderer issues a random
+  128-bit path only for approved outputs.
+- Secrets live only in Hostinger environment variables, never in the repo or browser.
+
+## Build order
+
+1. Core: statuses, rulebook, database, tests. 
+2. AI drafting and selection (Claude). 
+3. Renderer v2 on the VPS. 
+4. Drive intake, approval screen, Metricool sending. 
+5. Back up the live site, deploy to a staging subdomain, then switch over with the owner's OK.
