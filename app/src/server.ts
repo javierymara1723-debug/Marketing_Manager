@@ -34,8 +34,11 @@ async function checkDrive(b64: string, folderId: string | undefined): Promise<{ 
   if (!sa.client_email || !sa.private_key) return { ok: false, detail: "The key JSON has no client_email or private_key; use the service account's JSON key file." };
   if (!folderId) return { ok: false, detail: `Key OK for ${sa.client_email}; DRIVE_FOLDER_ID is not set.` };
   try {
-    const files = await new DriveClient({ client_email: sa.client_email, private_key: sa.private_key }).listMedia(folderId.trim());
-    return { ok: true, detail: `Signed in as ${sa.client_email}; inbox folder readable, ${files.length} photos/videos in it.` };
+    const drive = new DriveClient({ client_email: sa.client_email, private_key: sa.private_key });
+    const files = await drive.listMedia(folderId.trim());
+    const info = await drive.folderInfo(folderId.trim()).catch(() => null);
+    const where = info ? `"${info.name}" (${info.link})` : "inbox folder";
+    return { ok: true, detail: `Signed in as ${sa.client_email}; ${where} readable, ${files.length} photos/videos in it.` };
   } catch (err) {
     return { ok: false, detail: `Signed in as ${sa.client_email}, but: ${(err as Error).message.slice(0, 200)}. Share the folder with that email as Viewer.` };
   }

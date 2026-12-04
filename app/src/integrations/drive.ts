@@ -77,6 +77,13 @@ export class DriveClient {
     return files;
   }
 
+  /** Name and link of the inbox folder, so people know which folder the app reads. */
+  async folderInfo(folderId: string): Promise<{ name: string; link: string }> {
+    const u = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(folderId)}?fields=name,webViewLink&supportsAllDrives=true`;
+    const d = (await (await this.get(u)).json()) as { name: string; webViewLink: string };
+    return { name: d.name, link: d.webViewLink };
+  }
+
   async download(fileId: string): Promise<Buffer> {
     const res = await this.get(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`);
     return Buffer.from(await res.arrayBuffer());
