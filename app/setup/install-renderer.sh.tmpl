@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Marva renderer v2 install. Run as root on the VPS via: curl -fsSL '<url>' | bash
-# It installs beside the old renderer and does not stop or change it.
+# It installs beside the old renderer and does not stop or change it. Safe to run again to update.
 set -euo pipefail
 echo "== packages"
 DEBIAN_FRONTEND=noninteractive apt-get update -qq
@@ -13,7 +13,7 @@ echo '__UNIT_B64__' | base64 -d > /etc/systemd/system/marva-renderer.service
 install -m 600 /dev/null /etc/marva-renderer.env
 cat > /etc/marva-renderer.env <<'ENV'
 RENDERER_SECRET=__SECRET__
-PUBLIC_BASE=https://video.marvaroofing.com
+PUBLIC_BASE=https://video.marvaroofing.com/v2
 DATA_DIR=/srv/marva-renderer
 PORT=8090
 ENV
