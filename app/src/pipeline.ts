@@ -33,6 +33,8 @@ export interface PipelineDeps {
   writer: DraftWriter;
   metricool: Pick<MetricoolClient, "createPost" | "getStatus">;
   log?: (msg: string) => void;
+  /** Most files Claude judges per day, so a big backlog can't run up cost or fill the video server's disk. */
+  analyzePerDay?: number;
 }
 
 const firstSentence = (body: string) => {
@@ -70,6 +72,7 @@ export function planReel(media: MediaItem[], body: string, language: Language): 
 export class Pipeline {
   private d: PipelineDeps;
   private running = false;
+  private analyzed = { day: "", count: 0 };
   constructor(deps: PipelineDeps) {
     this.d = deps;
   }
@@ -96,9 +99,19 @@ export class Pipeline {
   }
 
   /** Copies new files to the renderer and has Claude judge them. */
-  async analyzePending(limit = 5): Promise<number> {
-    const pending = (await this.d.repo.listMedia("new")).slice(0, limit);
-    for (const item of pending) await this.analyzeOne(item);
+  /** Newest files go first; at most analyzePerDay per day (UTC). */
+  async analyzePending(limit = 5, now = new Date()): Promise<number> {
+    const day = now.toISOString().slice(0, 10);
+    if (this.analyzed.day !== day) this.analyzed = { day, count: 0 };
+    const room = Math.min(limit, (this.d.analyzePerDay ?? 30) - this.analyzed.count);
+    if (room <= 0) return 0;
+    const pending = (await this.d.repo.listMedia("new"))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, room);
+    for (const item of pending) {
+      this.analyzed.count++;
+      await this.analyzeOne(item);
+    }
     return pending.length;
   }
 

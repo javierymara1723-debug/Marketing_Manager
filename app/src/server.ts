@@ -90,6 +90,7 @@ export async function start() {
   need("ANTHROPIC_API_KEY");
   const renderer = new RendererClient({ baseUrl: need("RENDERER_URL").replace(/\/$/, ""), secret: need("RENDERER_SECRET") });
   const pipeline = new Pipeline({
+    analyzePerDay: Number(process.env.ANALYZE_PER_DAY ?? 30),
     studio,
     repo,
     folderId: need("DRIVE_FOLDER_ID").trim(),

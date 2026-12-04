@@ -25,6 +25,7 @@ Nothing here touches the live site until the owner says so. Order:
 | `APP_USERS` | `george:scrypt$...` lines from `node scripts/hash-password.ts george` |
 | `SESSION_SECRET` | 32+ random characters |
 | `TICK_MINUTES` | How often to check Drive (default 5) |
+| `ANALYZE_PER_DAY` | Most Drive files Claude judges per day, newest first (default 30) |
 
 ## Local checks
 

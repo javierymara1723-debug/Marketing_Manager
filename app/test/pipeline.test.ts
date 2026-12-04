@@ -90,3 +90,18 @@ test("reel plan: caps length, uses stills for photos, hook from the first senten
   assert.deepEqual(plan.clips[0], { sourceId: "s1", start: 0, end: 4 });
   assert.equal(plan.captions[0]!.text, "Hail bruises hide under granules.");
 });
+
+test("analysis stops at the daily cap", async () => {
+  const { Pipeline } = await import("../src/pipeline.ts");
+  let judged = 0;
+  const items = Array.from({ length: 5 }, (_, i) => ({ id: String(i), createdAt: `2026-01-0${i + 1}T00:00:00Z` }));
+  const p = new Pipeline({ repo: { listMedia: async () => items } } as any);
+  (p as any).analyzeOne = async () => judged++;
+  (p as any).d.analyzePerDay = 3;
+  const day = new Date("2026-12-04T10:00:00Z");
+  assert.equal(await p.analyzePending(2, day), 2);
+  assert.equal(await p.analyzePending(2, day), 1);
+  assert.equal(await p.analyzePending(2, day), 0);
+  assert.equal(await p.analyzePending(2, new Date("2026-12-05T10:00:00Z")), 2);
+  assert.equal(judged, 5);
+});

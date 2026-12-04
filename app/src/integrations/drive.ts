@@ -1,5 +1,5 @@
 // Google Drive intake with a service account (read-only scope). The owner
-// shares the "Marketing Inbox" folder with the service account's email.
+// shares the "Marketing Inbox" folder (subfolders included) with the service account's email.
 // Originals are never modified, moved or deleted.
 import { createSign } from "node:crypto";
 
@@ -55,26 +55,48 @@ export class DriveClient {
     return res;
   }
 
-  /** Photos and videos directly inside the folder, oldest first. */
-  async listMedia(folderId: string): Promise<DriveFile[]> {
+  /** Photos and videos in the folder and its subfolders (up to 3 levels, 100 folders), oldest first. */
+  async listMedia(folderId: string, maxDepth = 3, maxFolders = 100): Promise<DriveFile[]> {
     if (!/^[A-Za-z0-9_-]+$/.test(folderId)) throw new Error("Bad folder id");
     const files: DriveFile[] = [];
+    const seen = new Set<string>([folderId]);
+    let level = [folderId];
+    for (let depth = 0; level.length && depth <= maxDepth; depth++) {
+      const next: string[] = [];
+      for (const folder of level)
+        for (const f of await this.children(folder)) {
+          if (f.mimeType === "application/vnd.google-apps.folder") {
+            if (depth < maxDepth && !seen.has(f.id) && seen.size < maxFolders) {
+              seen.add(f.id);
+              next.push(f.id);
+            }
+          } else if (f.mimeType.startsWith("image/") || f.mimeType.startsWith("video/"))
+            files.push({ id: f.id, name: f.name, mimeType: f.mimeType, size: f.size ? Number(f.size) : null, createdTime: f.createdTime });
+        }
+      level = next;
+    }
+    return files.sort((a, b) => a.createdTime.localeCompare(b.createdTime));
+  }
+
+  private async children(folderId: string): Promise<any[]> {
+    const out: any[] = [];
     let pageToken: string | undefined;
     do {
       const u = new URL("https://www.googleapis.com/drive/v3/files");
-      u.searchParams.set("q", `'${folderId}' in parents and trashed = false and (mimeType contains 'image/' or mimeType contains 'video/')`);
+      u.searchParams.set(
+        "q",
+        `'${folderId}' in parents and trashed = false and (mimeType = 'application/vnd.google-apps.folder' or mimeType contains 'image/' or mimeType contains 'video/')`,
+      );
       u.searchParams.set("fields", "nextPageToken, files(id, name, mimeType, size, createdTime)");
-      u.searchParams.set("orderBy", "createdTime");
       u.searchParams.set("pageSize", "200");
       u.searchParams.set("supportsAllDrives", "true");
       u.searchParams.set("includeItemsFromAllDrives", "true");
       if (pageToken) u.searchParams.set("pageToken", pageToken);
       const data = (await (await this.get(u.toString())).json()) as any;
-      for (const f of data.files ?? [])
-        files.push({ id: f.id, name: f.name, mimeType: f.mimeType, size: f.size ? Number(f.size) : null, createdTime: f.createdTime });
+      out.push(...(data.files ?? []));
       pageToken = data.nextPageToken;
     } while (pageToken);
-    return files;
+    return out;
   }
 
   /** Name and link of the inbox folder, so people know which folder the app reads. */
