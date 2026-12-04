@@ -182,8 +182,15 @@ async function boot() {
   show();
 }
 
-function show() {
+function show(quiet = false) {
   clearInterval(poller); poller = null;
+  const main = document.getElementById("main");
+  // A background refresh swaps in the new content only once it is ready: no "Loading..." flash.
+  if (quiet && main && S.user) {
+    const views = { home: homeView, wizard: wizardView, library: libraryView, rules: rulesView };
+    const y = window.scrollY;
+    return Promise.resolve(views[S.view]()).then((v) => { main.replaceChildren(...[v].flat(3).filter(Boolean)); window.scrollTo(0, y); }).catch((e) => toast(e.message));
+  }
   root.replaceChildren();
   if (!S.user) return root.append(loginView());
   root.append(
@@ -376,8 +383,8 @@ async function step3() {
   if (busy) poller = setInterval(() => {
     const a = document.activeElement;
     if (a?.tagName === "TEXTAREA" || a?.tagName === "INPUT" || [...document.querySelectorAll("video")].some((v) => !v.paused)) return;
-    rerender();
-  }, 4000);
+    show(true);
+  }, 6000);
 
   const tabs = $("div", { class: "posts-tabs", role: "tablist" }, w.postIds.map((id, i) => {
     const p = w.progress[id]?.post; const [dot, label] = postState(w.progress[id]);
@@ -385,7 +392,7 @@ async function step3() {
       $("span", { class: "dot " + dot }), p ? `${platformName(p.platform)} · ${p.language.toUpperCase()}` : "...", $("span", { class: "muted small" }, label));
   }));
   const nextIdx = w.postIds.findIndex((id, i) => i > w.active && w.progress[id]?.post.status !== "rejected");
-  const note = !live.length ? "All posts removed" : allReady ? "All set" : busy ? "Claude is still working. About a minute." : "Fix the red ones, or remove them.";
+  const note = !live.length ? "All posts removed" : allReady ? "All set" : busy ? "Still working: a video with voice and music takes about 3 minutes." : "Fix the red ones, or remove them.";
   return [
     $("div", { class: "step-head" }, $("h1", {}, "Check your posts"), $("p", {}, "Tap each one at the top. Change any words you want, then save. Red means it breaks a posting rule and must be fixed first.")),
     tabs,
