@@ -87,13 +87,18 @@ export class RendererClient {
   job(jobId: string) {
     return this.call<RenderJob>("GET", `/jobs/${encodeURIComponent(jobId)}`);
   }
-  /** Only after a person approved the post. */
-  publish(jobId: string) {
-    return this.call<{ publicUrl: string }>("POST", `/jobs/${encodeURIComponent(jobId)}/publish`, {}).then((d) => d.publicUrl);
+  /** Makes the finished media of an approved post public: "job:<id>" or "source:<id>". */
+  publishRef(mediaRef: string) {
+    const [kind, id] = mediaRef.split(":");
+    const path = kind === "job" ? `/jobs/${id}/publish` : `/sources/${id}/publish`;
+    return this.call<{ publicUrl: string }>("POST", path, {}, 120_000).then((d) => d.publicUrl);
   }
+
   /** Signed request for streaming the private preview through the app. */
-  previewRequest(jobId: string) {
-    const path = `/jobs/${encodeURIComponent(jobId)}/preview`;
+  previewRequest(mediaRef: string) {
+    const [kind, id] = mediaRef.split(":");
+    if (!id || !/^[A-Za-z0-9_-]{16,64}$/.test(id)) throw new RendererError("Bad media reference.");
+    const path = kind === "job" ? `/jobs/${id}/preview` : `/sources/${id}/preview`;
     return { url: this.cfg.baseUrl + path, headers: signHeaders(this.cfg.secret, "GET", path, "") };
   }
 }

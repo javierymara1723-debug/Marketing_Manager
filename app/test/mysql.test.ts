@@ -27,7 +27,7 @@ test("MariaDB: migrate twice, full flow, history, and one sender wins", { skip: 
   assert.deepEqual(stored!.mediaIds, [v.id]);
   assert.match(stored!.text, /Comenta TECHO/);
   await studio.editPost(post.id, { body: "Las ventilas de cumbrera ayudan a tu techo a respirar.", topicTag: "ventilación" }, "george");
-  await studio.setMediaUrl(post.id, "https://video.marvaroofing.com/out/x.mp4");
+  await studio.setMediaRef(post.id, "job:abcdefghijklmnop1234");
   await studio.approve(post.id, "george");
   const results = await Promise.allSettled([studio.markSending(post.id), studio.markSending(post.id)]);
   assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);

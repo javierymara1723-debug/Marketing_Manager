@@ -1,0 +1,35 @@
+# Deploying Social Studio 2
+
+Nothing here touches the live site until the owner says so. Order:
+
+1. **Back up** the live social.marvaroofing.com files and the old database (`u557323427_socialstudio`).
+2. **Renderer v2** on the VPS: see `renderer/README.md`. It runs beside the old renderer on its own port.
+3. **Staging app**: a new Node.js site on Hostinger (for example `studio-staging.marvaroofing.com`),
+   entry file `app/server.mjs`, Node 22.18 or newer, deployed from this repository's `app/` folder.
+4. Set the environment variables below in hPanel, open the staging site, sign in, and run one real
+   photo and one real video through to a Metricool **draft**.
+5. With the owner's OK: point social.marvaroofing.com at the new app. The old files stay in the backup.
+
+## Environment variables (hPanel only, never in the repo)
+
+| Name | What |
+|---|---|
+| `DB_HOST`, `DB_PORT` | `127.0.0.1`, `3306` |
+| `DB_USER`, `DB_PASSWORD`, `DB_NAME` | A new MariaDB database for Studio 2 (tables are prefixed `ss2_`) |
+| `ANTHROPIC_API_KEY` | Claude API key |
+| `RENDERER_URL` | `https://video.marvaroofing.com` |
+| `RENDERER_SECRET` | Same 32+ character secret as on the VPS |
+| `DRIVE_FOLDER_ID` | The "Marketing Inbox" folder id |
+| `GOOGLE_SERVICE_ACCOUNT_B64` | Service account JSON key, base64. Share the inbox folder with its email as Viewer. |
+| `METRICOOL_TOKEN`, `METRICOOL_USER_ID`, `METRICOOL_BLOG_ID` | Metricool API access (Advanced plan) |
+| `APP_USERS` | `george:scrypt$...` lines from `node scripts/hash-password.ts george` |
+| `SESSION_SECRET` | 32+ random characters |
+| `TICK_MINUTES` | How often to check Drive (default 5) |
+
+## Local checks
+
+```
+cd app && npm ci && npm run check          # typecheck + tests
+node scripts/demo.ts                        # demo with fake services at http://localhost:3000
+cd ../renderer && python3 -m unittest test_renderer
+```

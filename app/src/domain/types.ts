@@ -16,6 +16,10 @@ export interface MediaItem {
   description: string | null;
   roofSystem: string | null;
   rejectReason: string | null;
+  /** Copy of the file on the renderer, set at analysis time. */
+  sourceId: string | null;
+  /** Seconds; 0 for photos. */
+  duration: number | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -33,7 +37,9 @@ export interface Post {
   /** Final text sent to Metricool. */
   text: string;
   violations: Violation[];
-  /** URL of the rendered or edited media, public only after approval. */
+  /** The finished media on the renderer, private: "job:<id>" for a reel, "source:<id>" for a photo. */
+  mediaRef: string | null;
+  /** Public URL handed to Metricool; created only when an approved post is sent. */
   mediaUrl: string | null;
   scheduledFor: string | null;
   approvedBy: string | null;

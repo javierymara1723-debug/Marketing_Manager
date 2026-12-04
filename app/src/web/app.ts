@@ -1,0 +1,140 @@
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
+import { readFile } from "node:fs/promises";
+import { z } from "zod";
+import type { Repository } from "../db/repository.ts";
+import { ConflictError, NotFoundError, RuleError, type Studio } from "../domain/studio.ts";
+import { TransitionError, MEDIA_STATUSES, POST_STATUSES, POST_STATUS_LABEL } from "../domain/status.ts";
+import { LANGUAGES, PLATFORMS, PLATFORM_INFO } from "../domain/rules.ts";
+import type { Pipeline } from "../pipeline.ts";
+import { checkPassword, makeSession, readSession, sessionCookie } from "./auth.ts";
+
+export interface AppDeps {
+  studio: Studio;
+  repo: Repository;
+  pipeline: Pick<Pipeline, "createPosts" | "approveAndSend" | "send" | "tick" | "reanalyze">;
+  preview: (mediaRef: string) => { url: string; headers: Record<string, string> };
+  users: Map<string, string>;
+  sessionSecret: string;
+  secureCookies: boolean;
+  fetch?: typeof fetch;
+}
+
+const PostInput = z.object({
+  mediaIds: z.array(z.string().uuid()).min(1).max(12),
+  platforms: z.array(z.enum(PLATFORMS)).min(1),
+  languages: z.array(z.enum(LANGUAGES)).min(1),
+  angle: z.string().max(300).nullable().default(null),
+});
+const EditInput = z.object({ body: z.string().min(1).max(3000), topicTag: z.string().max(60), sitePath: z.string().max(200).nullable().optional() });
+const ApproveInput = z.object({ scheduledFor: z.string().datetime({ offset: true }).nullable().default(null) });
+
+function statusFor(err: unknown): number {
+  if (err instanceof NotFoundError) return 404;
+  if (err instanceof ConflictError) return 409;
+  if (err instanceof RuleError || err instanceof TransitionError || err instanceof z.ZodError) return 422;
+  const code = (err as { statusCode?: number }).statusCode;
+  return typeof code === "number" && code >= 400 && code < 500 ? code : 500;
+}
+
+export function buildApp(deps: AppDeps): FastifyInstance {
+  const app = Fastify({ logger: false, bodyLimit: 1 << 20, trustProxy: true });
+  const userOf = (req: FastifyRequest) => readSession(req.headers.cookie, deps.sessionSecret);
+
+  app.setErrorHandler((err, _req, reply) => {
+    const code = statusFor(err);
+    const message = err instanceof z.ZodError ? "Some fields are missing or wrong." : code === 500 ? `Something went wrong: ${(err as Error).message}` : (err as Error).message;
+    if (code === 500) console.error(err);
+    reply.code(code).send({ error: message });
+  });
+
+  // Everything under /api needs a signed-in person. State-changing calls must
+  // also come from our own page (SameSite cookie + this header).
+  app.addHook("onRequest", async (req, reply) => {
+    if (!req.url.startsWith("/api/")) return;
+    if (!userOf(req)) return reply.code(401).send({ error: "Sign in first." });
+    if (req.method !== "GET" && req.headers["x-requested-with"] !== "ss2") return reply.code(403).send({ error: "Bad request origin." });
+  });
+
+  app.get("/health", async () => ({ ok: true }));
+
+  app.get("/", async (_req, reply) => {
+    const html = await readFile(new URL("./ui.html", import.meta.url), "utf8");
+    reply.header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; media-src 'self'; img-src 'self' data:");
+    reply.type("text/html").send(html);
+  });
+
+  const attempts = new Map<string, { n: number; until: number }>();
+  app.post("/login", async (req, reply) => {
+    const { user, password } = z.object({ user: z.string().max(64), password: z.string().max(200) }).parse(req.body);
+    const key = `${req.ip}:${user}`;
+    const a = attempts.get(key);
+    if (a && a.n >= 5 && a.until > Date.now()) return reply.code(429).send({ error: "Too many tries. Wait 15 minutes." });
+    const stored = deps.users.get(user);
+    if (!stored || !checkPassword(password, stored)) {
+      attempts.set(key, { n: (a?.n ?? 0) + 1, until: Date.now() + 15 * 60e3 });
+      return reply.code(401).send({ error: "Wrong name or password." });
+    }
+    attempts.delete(key);
+    reply.header("Set-Cookie", sessionCookie(makeSession(user, deps.sessionSecret), deps.secureCookies)).send({ user });
+  });
+  app.post("/logout", async (_req, reply) => reply.header("Set-Cookie", sessionCookie("", deps.secureCookies)).send({ ok: true }));
+
+  app.get("/api/me", async (req) => ({
+    user: userOf(req),
+    platforms: PLATFORMS.map((p) => ({ id: p, ...PLATFORM_INFO[p] })),
+    postStatuses: POST_STATUSES.map((s) => ({ id: s, label: POST_STATUS_LABEL[s] })),
+  }));
+
+  app.get("/api/media", async (req) => {
+    const { status } = z.object({ status: z.enum(MEDIA_STATUSES).optional() }).parse(req.query);
+    return deps.repo.listMedia(status);
+  });
+  app.post("/api/media/:id/override", async (req) => {
+    const { id } = req.params as { id: string };
+    const { keep } = z.object({ keep: z.boolean() }).parse(req.body);
+    return deps.studio.overrideMedia(id, keep, userOf(req)!);
+  });
+  app.post("/api/media/:id/retry", async (req) => deps.pipeline.reanalyze((req.params as { id: string }).id));
+
+  app.get("/api/posts", async (req) => {
+    const { status } = z.object({ status: z.enum(POST_STATUSES).optional() }).parse(req.query);
+    return deps.repo.listPosts(status);
+  });
+  app.get("/api/posts/:id", async (req) => {
+    const { id } = req.params as { id: string };
+    const post = await deps.repo.getPost(id);
+    if (!post) throw new NotFoundError("Post");
+    return { post, events: await deps.repo.listEvents(id) };
+  });
+  app.post("/api/posts", async (req) => deps.pipeline.createPosts(PostInput.parse(req.body)));
+  app.put("/api/posts/:id", async (req) => deps.studio.editPost((req.params as { id: string }).id, EditInput.parse(req.body), userOf(req)!));
+  app.post("/api/posts/:id/approve", async (req) => {
+    const { scheduledFor } = ApproveInput.parse(req.body ?? {});
+    return deps.pipeline.approveAndSend((req.params as { id: string }).id, userOf(req)!, scheduledFor);
+  });
+  app.post("/api/posts/:id/reject", async (req) => {
+    const { reason } = z.object({ reason: z.string().min(1).max(300) }).parse(req.body);
+    return deps.studio.reject((req.params as { id: string }).id, userOf(req)!, reason);
+  });
+  app.post("/api/posts/:id/retry", async (req) => {
+    const { id } = req.params as { id: string };
+    await deps.studio.retry(id, userOf(req)!);
+    return deps.pipeline.send(id);
+  });
+  app.post("/api/tick", async () => (await deps.pipeline.tick(), { ok: true }));
+
+  // The private render or photo, streamed through the app for signed-in people only.
+  app.get("/api/posts/:id/preview", async (req, reply: FastifyReply) => {
+    const post = await deps.repo.getPost((req.params as { id: string }).id);
+    if (!post?.mediaRef) throw new NotFoundError("Preview");
+    const { url, headers } = deps.preview(post.mediaRef);
+    const res = await (deps.fetch ?? fetch)(url, { headers, signal: AbortSignal.timeout(60_000) }).catch(() => null);
+    if (!res) return reply.code(502).send({ error: "The video server can't be reached right now." });
+    if (!res.ok || !res.body) return reply.code(res.status === 404 ? 404 : 502).send({ error: "Preview not ready yet." });
+    reply.header("Content-Type", res.headers.get("content-type") ?? "application/octet-stream");
+    reply.header("Cache-Control", "private, no-store");
+    return reply.send(Buffer.from(await res.arrayBuffer()));
+  });
+
+  return app;
+}

@@ -1,0 +1,83 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { MemoryRepository } from "../src/db/repository.ts";
+import { Studio } from "../src/domain/studio.ts";
+import { buildApp } from "../src/web/app.ts";
+import { hashPassword, makeSession, readSession } from "../src/web/auth.ts";
+
+async function setup() {
+  const repo = new MemoryRepository();
+  const studio = new Studio(repo);
+  const calls: string[] = [];
+  const pipeline = {
+    createPosts: async () => [],
+    approveAndSend: async (id: string, actor: string) => (calls.push(`approve ${id} ${actor}`), (await repo.getPost(id))!),
+    send: async (id: string) => (await repo.getPost(id))!,
+    tick: async () => void calls.push("tick"),
+    reanalyze: async (id: string) => (await repo.getMedia(id))!,
+  };
+  const app = buildApp({
+    studio, repo, pipeline: pipeline as any, users: new Map([["george", hashPassword("correct horse battery")]]),
+    preview: () => ({ url: "http://renderer/x", headers: {} }), sessionSecret: "s".repeat(32), secureCookies: true,
+    fetch: (async () => new Response(Buffer.from("MP4DATA"), { headers: { "content-type": "video/mp4" } })) as any,
+  });
+  return { app, repo, studio, calls };
+}
+
+test("sessions: tampered or expired cookies are refused", () => {
+  const s = makeSession("george", "k", 1000);
+  assert.equal(readSession(`ss2_session=${s}`, "k", 2000), "george");
+  assert.equal(readSession(`ss2_session=${s}x`, "k", 2000), null);
+  assert.equal(readSession(`ss2_session=${s}`, "other", 2000), null);
+  assert.equal(readSession(`ss2_session=${s}`, "k", 1000 + 13 * 3600e3), null);
+});
+
+test("API needs sign-in and our own page header; login works and is rate limited", async () => {
+  const { app, calls } = await setup();
+  assert.equal((await app.inject({ method: "GET", url: "/api/posts" })).statusCode, 401);
+  const bad = await app.inject({ method: "POST", url: "/login", payload: { user: "george", password: "nope" } });
+  assert.equal(bad.statusCode, 401);
+  const ok = await app.inject({ method: "POST", url: "/login", payload: { user: "george", password: "correct horse battery" } });
+  assert.equal(ok.statusCode, 200);
+  const cookie = String(ok.headers["set-cookie"]).split(";")[0]!;
+  assert.match(String(ok.headers["set-cookie"]), /HttpOnly; SameSite=Strict/);
+  assert.equal((await app.inject({ method: "GET", url: "/api/posts", headers: { cookie } })).statusCode, 200);
+  assert.equal((await app.inject({ method: "POST", url: "/api/tick", headers: { cookie } })).statusCode, 403);
+  assert.equal((await app.inject({ method: "POST", url: "/api/tick", headers: { cookie, "x-requested-with": "ss2" } })).statusCode, 200);
+  assert.deepEqual(calls, ["tick"]);
+  for (let i = 0; i < 5; i++) await app.inject({ method: "POST", url: "/login", payload: { user: "maria", password: "x" } });
+  assert.equal((await app.inject({ method: "POST", url: "/login", payload: { user: "maria", password: "x" } })).statusCode, 429);
+});
+
+test("approve records the signed-in person; bad input and rule errors read clearly", async () => {
+  const { app, repo, studio, calls } = await setup();
+  const cookie = `ss2_session=${makeSession("george", "s".repeat(32))}`;
+  const h = { cookie, "x-requested-with": "ss2" };
+  const m = await studio.registerMedia({ driveFileId: "d", name: "a.jpg", mimeType: "image/jpeg" });
+  await studio.startAnalysis(m.id);
+  await studio.finishAnalysis(m.id, { keep: true, score: 80, description: "x", roofSystem: null, reason: null });
+  const post = await studio.createPost({ mediaIds: [m.id], platform: "facebook_post", language: "en" });
+  const r = await app.inject({ method: "POST", url: `/api/posts/${post.id}/approve`, headers: h, payload: { scheduledFor: null } });
+  assert.equal(r.statusCode, 200);
+  assert.deepEqual(calls, [`approve ${post.id} george`]);
+  const bad = await app.inject({ method: "POST", url: "/api/posts", headers: h, payload: { mediaIds: ["nope"] } });
+  assert.equal(bad.statusCode, 422);
+  const edit = await app.inject({ method: "PUT", url: `/api/posts/${post.id}`, headers: h, payload: { body: "x", topicTag: "y" } });
+  assert.equal(edit.statusCode, 422);
+  assert.match(edit.json().error, /can't be edited/);
+  assert.equal((await app.inject({ method: "GET", url: `/api/posts/${post.id}/preview`, headers: h })).statusCode, 404);
+  await studio.applyDraft(post.id, { body: "Shingles age. Ask for photos.", topicTag: "Roof" });
+  await studio.setMediaRef(post.id, "source:abcdefghijklmnop1234");
+  const prev = await app.inject({ method: "GET", url: `/api/posts/${post.id}/preview`, headers: h });
+  assert.equal(prev.statusCode, 200);
+  assert.equal(prev.body, "MP4DATA");
+  assert.equal((await repo.getPost(post.id))!.status, "ready_for_review");
+});
+
+test("the page is served with a content security policy", async () => {
+  const { app } = await setup();
+  const res = await app.inject({ method: "GET", url: "/" });
+  assert.equal(res.statusCode, 200);
+  assert.match(String(res.headers["content-security-policy"]), /default-src 'self'/);
+  assert.match(res.body, /Marva Social Studio/);
+});

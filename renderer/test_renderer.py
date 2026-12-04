@@ -126,6 +126,19 @@ class RendererTest(unittest.TestCase):
         with urllib.request.urlopen(self.c.base + token_path) as res:
             self.assertEqual(res.headers["Content-Type"], "video/mp4")
 
+    def test_photo_publish_strips_metadata(self):
+        _, _, img = self.media
+        status, data = self.c.upload(img)
+        sid = data["sourceId"]
+        status, prev = self.c.req("GET", f"/sources/{sid}/preview", raw=True)
+        self.assertEqual(status, 200)
+        self.assertEqual(prev[:2], b"\xff\xd8")
+        status, pub = self.c.req("POST", f"/sources/{sid}/publish", b"")
+        self.assertEqual(status, 200, pub)
+        self.assertRegex(pub["publicUrl"], r"/out/[0-9a-f]{32}\.jpg$")
+        with urllib.request.urlopen(self.c.base + "/out/" + pub["publicUrl"].rsplit("/", 1)[1]) as res:
+            self.assertEqual(res.headers["Content-Type"], "image/jpeg")
+
     def test_bad_upload_is_refused(self):
         bad = self.tmp / "bad.mp4"
         bad.write_bytes(b"not a video")

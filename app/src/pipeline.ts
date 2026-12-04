@@ -1,0 +1,202 @@
+// Wires the steps together: Drive -> selection -> drafts -> render -> approval -> Metricool.
+// Each step only moves items through Studio, so a crash at any point leaves
+// every item in a visible status that the next tick can pick up again.
+import type { Repository } from "./db/repository.ts";
+import type { Studio } from "./domain/studio.ts";
+import type { MediaItem, Post } from "./domain/types.ts";
+import { PLATFORM_INFO, type Language, type Platform } from "./domain/rules.ts";
+import { analyzeMedia, type MediaJudge } from "./ai/selection.ts";
+import { draftPost, type DraftWriter } from "./ai/drafts.ts";
+import type { DriveFile } from "./integrations/drive.ts";
+import type { ClipPlan, RenderJob, SourceInfo } from "./integrations/renderer.ts";
+import type { ImageInput } from "./ai/claude.ts";
+import { sendApproved, syncStatuses, type MetricoolClient } from "./integrations/metricool.ts";
+
+export const MAX_SOURCE_BYTES = 1024 ** 3;
+export const MAX_REEL_SECONDS = 45;
+
+export interface PipelineDeps {
+  studio: Studio;
+  repo: Repository;
+  drive: { listMedia(folderId: string): Promise<DriveFile[]>; download(fileId: string): Promise<Buffer> };
+  folderId: string;
+  renderer: {
+    upload(bytes: Buffer): Promise<SourceInfo>;
+    frames(sourceId: string, count?: number): Promise<ImageInput[]>;
+    submit(plan: ClipPlan): Promise<string>;
+    job(jobId: string): Promise<RenderJob>;
+    publishRef(mediaRef: string): Promise<string>;
+  };
+  judge: MediaJudge;
+  writer: DraftWriter;
+  metricool: Pick<MetricoolClient, "createPost" | "getStatus">;
+  log?: (msg: string) => void;
+}
+
+const firstSentence = (body: string) => {
+  const s = body.split(/(?<=[.!?¡¿])\s/)[0]!.trim();
+  if (s.length <= 110) return s;
+  return s.slice(0, 107).replace(/\s+\S*$/, "") + "...";
+};
+
+/** A simple, predictable reel: the middle of each video, photos as 3-second stills, a hook and a CTA. */
+export function planReel(media: MediaItem[], body: string, language: Language): ClipPlan {
+  const clips: ClipPlan["clips"] = [];
+  let total = 0;
+  for (const m of media) {
+    if (!m.sourceId) continue;
+    const isPhoto = m.kind === "photo" || !m.duration;
+    const len = isPhoto ? 3 : Math.min(8, m.duration!);
+    if (len < 0.5 || total + len > MAX_REEL_SECONDS) continue;
+    const start = isPhoto ? 0 : Math.round(((m.duration! - len) / 2) * 1000) / 1000;
+    clips.push({ sourceId: m.sourceId, start, end: Math.round((start + len) * 1000) / 1000 });
+    total += len;
+  }
+  if (clips.length === 0) throw new Error("No usable clips for this reel.");
+  const captions: ClipPlan["captions"] = [];
+  const hook = firstSentence(body);
+  if (hook) captions.push({ text: hook, start: 0, end: Math.min(4, total) });
+  if (total >= 7)
+    captions.push({
+      text: language === "es" ? "Comenta TECHO para una inspección gratis" : "Comment ROOF for a free inspection",
+      start: Math.round((total - 3) * 1000) / 1000,
+      end: Math.round(total * 1000) / 1000,
+    });
+  return { clips, captions };
+}
+
+export class Pipeline {
+  private d: PipelineDeps;
+  private running = false;
+  constructor(deps: PipelineDeps) {
+    this.d = deps;
+  }
+  private log(msg: string) {
+    this.d.log?.(msg);
+  }
+
+  /** New files in the Drive folder become media items (once each). */
+  async intake(): Promise<number> {
+    let added = 0;
+    for (const f of await this.d.drive.listMedia(this.d.folderId)) {
+      if (f.size !== null && f.size > MAX_SOURCE_BYTES) continue;
+      if (await this.d.repo.getMediaByDriveId(f.id)) continue;
+      await this.d.studio.registerMedia({ driveFileId: f.id, name: f.name, mimeType: f.mimeType });
+      added++;
+    }
+    return added;
+  }
+
+  /** Analysis that was cut off (restart, crash) is marked failed so a person can retry it. */
+  async failStuck(now = Date.now(), maxMinutes = 30): Promise<void> {
+    for (const m of await this.d.repo.listMedia("analyzing"))
+      if (now - Date.parse(m.updatedAt) > maxMinutes * 60e3) await this.d.studio.failAnalysis(m.id, "Analysis was interrupted.");
+  }
+
+  /** Copies new files to the renderer and has Claude judge them. */
+  async analyzePending(limit = 5): Promise<number> {
+    const pending = (await this.d.repo.listMedia("new")).slice(0, limit);
+    for (const item of pending) await this.analyzeOne(item);
+    return pending.length;
+  }
+
+  /** A person retries a file whose analysis failed. */
+  async reanalyze(mediaId: string): Promise<MediaItem> {
+    const item = await this.d.repo.getMedia(mediaId);
+    if (!item) throw new Error("Media not found");
+    await this.analyzeOne(item);
+    return (await this.d.repo.getMedia(mediaId))!;
+  }
+
+  private analyzeOne(item: MediaItem) {
+    return analyzeMedia(
+      {
+        studio: this.d.studio,
+        judge: this.d.judge,
+        loadImages: async (m) => {
+          const src = await this.d.renderer.upload(await this.d.drive.download(m.driveFileId));
+          await this.d.studio.setMediaSource(m.id, src.sourceId, src.isImage ? 0 : src.duration);
+          return this.d.renderer.frames(src.sourceId, m.kind === "video" ? 8 : 1);
+        },
+      },
+      item,
+    );
+  }
+
+  /** One post per platform and language from the chosen media, each drafted and checked. */
+  async createPosts(input: { mediaIds: string[]; platforms: Platform[]; languages: Language[]; angle: string | null }) {
+    const posts: Post[] = [];
+    for (const platform of input.platforms)
+      for (const language of input.languages) {
+        const post = await this.d.studio.createPost({ mediaIds: input.mediaIds, platform, language });
+        const drafted = await draftPost({ studio: this.d.studio, repo: this.d.repo, writer: this.d.writer }, post.id, input.angle);
+        posts.push(await this.prepareMedia(drafted));
+      }
+    return posts;
+  }
+
+  /** Gives a drafted post its finished media: a rendered reel, or the photo itself. */
+  async prepareMedia(post: Post): Promise<Post> {
+    if (post.mediaRef || !["needs_fix", "ready_for_review"].includes(post.status)) return post;
+    const media = (await Promise.all(post.mediaIds.map((id) => this.d.repo.getMedia(id)))).filter(
+      (m): m is MediaItem => !!m?.sourceId,
+    );
+    try {
+      const needsReel = PLATFORM_INFO[post.platform].video || media.some((m) => m.kind === "video");
+      if (!needsReel) {
+        if (!media[0]) throw new Error("No usable photo.");
+        return await this.d.studio.setMediaRef(post.id, `source:${media[0].sourceId}`);
+      }
+      const jobId = await this.d.renderer.submit(planReel(media, post.body, post.language));
+      return await this.d.studio.setMediaRef(post.id, `job:${jobId}`);
+    } catch (err) {
+      this.log(`media for post ${post.id}: ${(err as Error).message}`);
+      return post;
+    }
+  }
+
+  /** Approval is the human gate. It checks the render really finished, then sends to Metricool. */
+  async approveAndSend(postId: string, actor: string, scheduledFor: string | null): Promise<Post> {
+    const post = await this.d.repo.getPost(postId);
+    if (!post) throw new Error("Post not found");
+    if (post.mediaRef?.startsWith("job:")) {
+      const job = await this.d.renderer.job(post.mediaRef.slice(4));
+      if (job.status !== "done") throw new Error(job.status === "failed" ? `The video failed to render: ${job.error}` : "The video is still rendering.");
+    }
+    await this.d.studio.approve(postId, actor, scheduledFor);
+    return this.send(postId);
+  }
+
+  send(postId: string) {
+    return sendApproved(
+      { studio: this.d.studio, repo: this.d.repo, metricool: this.d.metricool, publishMedia: (ref) => this.d.renderer.publishRef(ref) },
+      postId,
+    );
+  }
+
+  /** Background work. Never overlaps itself; one failing step doesn't stop the others. */
+  async tick(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    try {
+      const steps: [string, () => Promise<unknown>][] = [
+        ["intake", () => this.intake()],
+        ["analyze", async () => (await this.failStuck(), this.analyzePending())],
+        ["renders", async () => {
+          for (const status of ["ready_for_review", "needs_fix"] as const)
+            for (const p of await this.d.repo.listPosts(status)) if (!p.mediaRef) await this.prepareMedia(p);
+        }],
+        ["metricool", () => syncStatuses({ studio: this.d.studio, repo: this.d.repo, metricool: this.d.metricool })],
+      ];
+      for (const [name, step] of steps) {
+        try {
+          await step();
+        } catch (err) {
+          this.log(`${name}: ${(err as Error).message}`);
+        }
+      }
+    } finally {
+      this.running = false;
+    }
+  }
+}

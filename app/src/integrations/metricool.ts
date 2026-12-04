@@ -120,12 +120,21 @@ export class MetricoolClient {
 
 /** Sends one approved post. Only one sender can claim it (see Studio.markSending). */
 export async function sendApproved(
-  deps: { studio: Studio; repo: Repository; metricool: Pick<MetricoolClient, "createPost">; now?: () => Date },
+  deps: {
+    studio: Studio;
+    repo: Repository;
+    metricool: Pick<MetricoolClient, "createPost">;
+    /** Makes the approved media public and returns its URL (renderer publish). */
+    publishMedia: (mediaRef: string) => Promise<string>;
+    now?: () => Date;
+  },
   postId: string,
 ): Promise<Post> {
   const claimed = await deps.studio.markSending(postId);
   try {
-    const id = await deps.metricool.createPost(buildPayload(claimed, (deps.now ?? (() => new Date()))()));
+    if (!claimed.mediaRef) throw new Error("This post has no finished media.");
+    const ready = await deps.studio.setMediaUrl(postId, await deps.publishMedia(claimed.mediaRef));
+    const id = await deps.metricool.createPost(buildPayload(ready, (deps.now ?? (() => new Date()))()));
     return await deps.studio.markScheduled(postId, id);
   } catch (err) {
     const e = err as Error;

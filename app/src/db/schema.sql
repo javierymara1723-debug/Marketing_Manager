@@ -10,6 +10,8 @@ CREATE TABLE IF NOT EXISTS ss2_media (
   description TEXT NULL,
   roof_system VARCHAR(64) NULL,
   reject_reason TEXT NULL,
+  source_id VARCHAR(64) NULL,
+  duration DOUBLE NULL,
   created_at VARCHAR(32) NOT NULL,
   updated_at VARCHAR(32) NOT NULL,
   INDEX idx_media_status (status)
@@ -26,6 +28,7 @@ CREATE TABLE IF NOT EXISTS ss2_posts (
   site_path VARCHAR(255) NULL,
   text TEXT NOT NULL,
   violations JSON NOT NULL,
+  media_ref VARCHAR(80) NULL,
   media_url VARCHAR(1024) NULL,
   scheduled_for VARCHAR(32) NULL,
   approved_by VARCHAR(128) NULL,

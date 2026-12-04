@@ -17,6 +17,7 @@ new service listens on `127.0.0.1:8090`; nginx proxies to it. The old service is
 | `GET /jobs/<id>` | Status: queued, rendering, done, failed. |
 | `GET /jobs/<id>/preview` | The private MP4 for the approval screen. |
 | `POST /jobs/<id>/publish` | After approval: copies the MP4 to `/out/<128-bit token>.mp4` and returns its public URL for Metricool. |
+| `GET /sources/<id>/preview`, `POST /sources/<id>/publish` | Same for a single photo; the public copy is a resized JPEG with EXIF and GPS removed. |
 
 Signature: `hex(HMAC-SHA256(RENDERER_SECRET, METHOD\nPATH\nUNIX_TIME\nNONCE\nsha256hex(BODY)))` in
 `X-Marva-Signature`, with `X-Marva-Time` and `X-Marva-Nonce`. Requests older than 5 minutes or with

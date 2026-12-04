@@ -302,6 +302,22 @@ class Renderer:
             "publicUrl": f"{self.cfg.public_base}/out/{token}.mp4" if token else None,
         }
 
+    def publish_photo(self, sid: str) -> str:
+        """After approval: a clean JPEG copy (resized, no EXIF/GPS) at a random public URL."""
+        info = self.source_info(sid)
+        if not info or not info.get("isImage"):
+            raise PlanError("Only a photo source can be published this way.")
+        token = secrets.token_hex(16)
+        dest = self.cfg.data / "out" / f"{token}.jpg"
+        res = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(self.source_path(sid)),
+             "-vf", "scale='min(2048,iw)':-2", "-map_metadata", "-1", "-q:v", "3", "-frames:v", "1", str(dest)],
+            capture_output=True, text=True, timeout=120,
+        )
+        if res.returncode != 0 or not dest.exists():
+            raise PlanError("Could not prepare the photo.")
+        return f"{self.cfg.public_base}/out/{token}.jpg"
+
     def render_path(self, jid: str) -> Path:
         return self.cfg.data / "renders" / f"{jid}.mp4"
 
@@ -370,7 +386,7 @@ def make_handler(r: Renderer, nonces: NonceCache):
             if not path.is_file():
                 return self.send_json(404, {"error": "not found"})
             self.send_response(200)
-            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Type", "image/jpeg" if path.suffix == ".jpg" else "video/mp4")
             self.send_header("Content-Length", str(path.stat().st_size))
             self.send_header("Cache-Control", "public, max-age=31536000, immutable")
             self.end_headers()
@@ -379,6 +395,20 @@ def make_handler(r: Renderer, nonces: NonceCache):
                     shutil.copyfileobj(f, self.wfile)
             except (BrokenPipeError, ConnectionResetError):
                 pass  # the client stopped reading
+
+        def send_photo(self, path: Path):
+            res = subprocess.run(
+                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(path), "-vf", "scale='min(1080,iw)':-2",
+                 "-map_metadata", "-1", "-frames:v", "1", "-f", "image2", "-c:v", "mjpeg", "pipe:1"],
+                capture_output=True, timeout=60,
+            )
+            if res.returncode != 0:
+                return self.send_json(500, {"error": "could not read photo"})
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(res.stdout)))
+            self.end_headers()
+            self.wfile.write(res.stdout)
 
         def authed(self, body: bytes) -> bool:
             reason = verify(r.cfg.secret, nonces, self.command, self.path, self.headers, body)
@@ -398,9 +428,9 @@ def make_handler(r: Renderer, nonces: NonceCache):
             path = self.path.split("?")[0]
             if path == "/health":
                 return self.send_json(200, {"ok": True, "version": 2})
-            m = re.fullmatch(r"/out/([0-9a-f]{32})\.mp4", path)
+            m = re.fullmatch(r"/out/([0-9a-f]{32})\.(mp4|jpg)", path)
             if m:
-                return self.send_file(r.cfg.data / "out" / f"{m.group(1)}.mp4")
+                return self.send_file(r.cfg.data / "out" / f"{m.group(1)}.{m.group(2)}")
             if not self.authed(b""):
                 return
             m = re.fullmatch(r"/jobs/([A-Za-z0-9_-]{16,64})", path)
@@ -410,6 +440,9 @@ def make_handler(r: Renderer, nonces: NonceCache):
             m = re.fullmatch(r"/jobs/([A-Za-z0-9_-]{16,64})/preview", path)
             if m:
                 return self.send_file(r.render_path(m.group(1)))
+            m = re.fullmatch(r"/sources/([A-Za-z0-9_-]{16,64})/preview", path)
+            if m and (r.source_info(m.group(1)) or {}).get("isImage"):
+                return self.send_photo(r.source_path(m.group(1)))
             self.send_json(404, {"error": "not found"})
 
         def do_PUT(self):
@@ -463,6 +496,9 @@ def make_handler(r: Renderer, nonces: NonceCache):
                 m = re.fullmatch(r"/jobs/([A-Za-z0-9_-]{16,64})/publish", self.path)
                 if m:
                     return self.send_json(200, {"publicUrl": r.publish(m.group(1))})
+                m = re.fullmatch(r"/sources/([A-Za-z0-9_-]{16,64})/publish", self.path)
+                if m:
+                    return self.send_json(200, {"publicUrl": r.publish_photo(m.group(1))})
                 self.send_json(404, {"error": "not found"})
             except (PlanError, json.JSONDecodeError) as e:
                 self.send_json(422, {"error": str(e)})

@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Marva Social Studio</title>
+<style>
+  :root { --bg:#f6f5f2; --card:#fff; --ink:#1d2329; --muted:#5d6670; --line:#e3e0da; --brand:#b3261e; --ok:#1f7a3a; --warn:#9a6700; --bad:#b3261e; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#15181b; --card:#1e2226; --ink:#eceae6; --muted:#a3abb3; --line:#30363c; --brand:#ef6b5f; --ok:#5cc27a; --warn:#e3b341; --bad:#ef6b5f; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; align-items:center; gap:16px; padding:12px 20px; border-bottom:1px solid var(--line); background:var(--card); position:sticky; top:0; z-index:2; }
+  header h1 { font-size:17px; margin:0; } header nav { display:flex; gap:4px; flex-wrap:wrap; } header .me { margin-left:auto; color:var(--muted); font-size:13px; }
+  button, select, input, textarea { font:inherit; color:inherit; }
+  button { border:1px solid var(--line); background:var(--card); border-radius:8px; padding:6px 12px; cursor:pointer; }
+  button.primary { background:var(--brand); border-color:var(--brand); color:#fff; } button.tab[aria-selected=true] { background:var(--ink); color:var(--bg); }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  main { max-width:1100px; margin:0 auto; padding:20px 16px 60px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(320px, 1fr)); gap:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; display:flex; flex-direction:column; gap:10px; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; } .muted { color:var(--muted); font-size:13px; }
+  .pill { font-size:12px; padding:2px 8px; border-radius:999px; border:1px solid var(--line); }
+  .pill.ok { color:var(--ok); border-color:currentColor; } .pill.warn { color:var(--warn); border-color:currentColor; } .pill.bad { color:var(--bad); border-color:currentColor; }
+  textarea { width:100%; min-height:130px; padding:8px; border:1px solid var(--line); border-radius:8px; background:var(--bg); }
+  input[type=text], input[type=password], input[type=datetime-local], select { padding:6px 8px; border:1px solid var(--line); border-radius:8px; background:var(--bg); }
+  video, img.preview { width:100%; max-height:420px; object-fit:contain; background:#000; border-radius:8px; }
+  pre.final { white-space:pre-wrap; font:13px/1.4 ui-monospace, monospace; background:var(--bg); padding:8px; border-radius:8px; margin:0; }
+  ul.v { margin:0; padding-left:18px; } ul.v li.block { color:var(--bad); } ul.v li.warn { color:var(--warn); }
+  .error { color:var(--bad); } #toast { position:fixed; bottom:16px; left:50%; transform:translateX(-50%); background:var(--ink); color:var(--bg); padding:8px 14px; border-radius:8px; display:none; }
+  fieldset { border:1px solid var(--line); border-radius:12px; padding:12px; } legend { padding:0 6px; }
+  .login { max-width:340px; margin:80px auto; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="toast" role="status"></div>
+<script>
+"use strict";
+const $ = (tag, props = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else if (v !== false && v != null) el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  return el;
+};
+const toast = (msg) => { const t = document.getElementById("toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 4000); };
+async function api(method, url, body) {
+  const send = method === "GET" ? undefined : JSON.stringify(body ?? {});
+  const res = await fetch(url, { method, headers: { ...(send ? { "Content-Type": "application/json" } : {}), "X-Requested-With": "ss2" }, body: send });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && url !== "/login") { state.user = null; render(); throw new Error("Please sign in again."); }
+  if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
+  return data;
+}
+const state = { user: null, tab: "review", meta: null, picked: new Set() };
+const app = document.getElementById("app");
+
+async function boot() {
+  try { state.meta = await api("GET", "/api/me"); state.user = state.meta.user; } catch { state.user = null; }
+  render();
+}
+
+function render() {
+  app.replaceChildren();
+  if (!state.user) return app.append(loginView());
+  const tabs = [["review", "Review queue"], ["media", "Media"], ["create", "New posts"], ["all", "All posts"]];
+  app.append(
+    $("header", {}, $("h1", {}, "Marva Social Studio"),
+      $("nav", {}, tabs.map(([id, label]) => $("button", { class: "tab", "aria-selected": String(state.tab === id), onclick: () => { state.tab = id; render(); } }, label))),
+      $("span", { class: "me" }, state.user, " · ", $("button", { onclick: async () => { await api("POST", "/logout"); state.user = null; render(); } }, "Sign out"))),
+    $("main", { id: "main" }, $("p", { class: "muted" }, "Loading...")));
+  ({ review: reviewView, media: mediaView, create: createView, all: allView })[state.tab]().then((v) => document.getElementById("main").replaceChildren(...[v].flat())).catch((e) => toast(e.message));
+}
+
+function loginView() {
+  const user = $("input", { type: "text", autocomplete: "username", placeholder: "Name" });
+  const pw = $("input", { type: "password", autocomplete: "current-password", placeholder: "Password" });
+  const err = $("p", { class: "error" });
+  const go = async (e) => { e.preventDefault(); try { await api("POST", "/login", { user: user.value.trim(), password: pw.value }); await boot(); } catch (x) { err.textContent = x.message; } };
+  return $("form", { class: "card login", onsubmit: go }, $("h2", {}, "Marva Social Studio"), user, pw, $("button", { class: "primary", type: "submit" }, "Sign in"), err);
+}
+
+const label = (s) => (state.meta.postStatuses.find((x) => x.id === s) || {}).label || s;
+const platformLabel = (p) => (state.meta.platforms.find((x) => x.id === p) || {}).label || p;
+const statusPill = (s) => $("span", { class: "pill " + ({ ready_for_review: "ok", approved: "ok", scheduled: "ok", published: "ok", needs_fix: "warn", sending: "warn", failed: "bad", rejected: "bad" }[s] || "") }, label(s));
+
+async function reviewView() {
+  const [ready, fix, failed] = await Promise.all(["ready_for_review", "needs_fix", "failed"].map((s) => api("GET", "/api/posts?status=" + s)));
+  const posts = [...failed, ...fix, ...ready];
+  if (!posts.length) return $("p", { class: "muted" }, "Nothing waiting for review. New posts show up here after you create them on the New posts tab.");
+  return $("div", { class: "grid" }, posts.map(postCard));
+}
+
+async function allView() {
+  const posts = await api("GET", "/api/posts");
+  if (!posts.length) return $("p", { class: "muted" }, "No posts yet.");
+  return $("div", { class: "grid" }, posts.map(postCard));
+}
+
+function postCard(p) {
+  const editable = ["needs_fix", "ready_for_review", "approved"].includes(p.status);
+  const body = $("textarea", { "aria-label": "Post text" }); body.value = p.body;
+  const tag = $("input", { type: "text", "aria-label": "Topic hashtag" }); tag.value = p.topicTag;
+  const when = $("input", { type: "datetime-local", "aria-label": "Publish time (optional)" });
+  const preview = p.mediaRef
+    ? (p.mediaRef.startsWith("job:") ? $("video", { src: `/api/posts/${p.id}/preview`, controls: true, preload: "metadata" }) : $("img", { class: "preview", src: `/api/posts/${p.id}/preview`, alt: "" }))
+    : $("p", { class: "muted" }, p.status === "failed" ? "" : "Preparing the video or photo...");
+  const act = (fn) => async (e) => { e.target.disabled = true; try { await fn(); render(); } catch (x) { toast(x.message); e.target.disabled = false; } };
+  const blocking = p.violations.some((v) => v.severity === "block");
+  return $("div", { class: "card" },
+    $("div", { class: "row" }, $("strong", {}, platformLabel(p.platform)), $("span", { class: "pill" }, p.language === "es" ? "Español" : "English"), statusPill(p.status)),
+    preview,
+    p.error && $("p", { class: "error" }, p.error),
+    p.violations.length > 0 && $("ul", { class: "v" }, p.violations.map((v) => $("li", { class: v.severity }, v.message))),
+    editable ? [body, $("div", { class: "row" }, $("span", { class: "muted" }, "Topic tag #"), tag,
+      $("button", { onclick: act(() => api("PUT", `/api/posts/${p.id}`, { body: body.value, topicTag: tag.value })) }, "Save text"))] : null,
+    $("details", {}, $("summary", { class: "muted" }, "Exact text that will post"), $("pre", { class: "final" }, p.text)),
+    p.status === "ready_for_review" && $("div", { class: "row" },
+      when, $("button", { class: "primary", disabled: blocking || !p.mediaRef, onclick: act(() => api("POST", `/api/posts/${p.id}/approve`, { scheduledFor: when.value ? new Date(when.value).toISOString() : null })) },
+        "Approve and send to Metricool"),
+      $("span", { class: "muted" }, "No time = saved as a draft in Metricool.")),
+    p.status === "failed" && p.approvedBy && $("button", { onclick: act(() => api("POST", `/api/posts/${p.id}/retry`)) }, "Try sending again"),
+    !["published", "rejected", "sending", "scheduled"].includes(p.status) && $("button", { onclick: act(async () => { const reason = prompt("Why reject this post?"); if (reason) await api("POST", `/api/posts/${p.id}/reject`, { reason }); }) }, "Reject"),
+    p.approvedBy && $("p", { class: "muted" }, `Approved by ${p.approvedBy}` + (p.scheduledFor ? ` for ${new Date(p.scheduledFor).toLocaleString()}` : "")));
+}
+
+async function mediaView() {
+  const items = await api("GET", "/api/media");
+  const runNow = $("button", { onclick: async (e) => { e.target.disabled = true; try { await api("POST", "/api/tick"); render(); } catch (x) { toast(x.message); } } }, "Check Drive now");
+  const head = $("div", { class: "row" }, runNow, $("span", { class: "muted" }, "New files in the Drive inbox are picked up every few minutes."));
+  if (!items.length) return [head, $("p", { class: "muted" }, "No files yet.")];
+  const act = (fn) => async () => { try { await fn(); render(); } catch (x) { toast(x.message); } };
+  return [head, $("div", { class: "grid" }, items.map((m) => $("div", { class: "card" },
+    $("div", { class: "row" }, $("strong", {}, m.name), $("span", { class: "pill " + ({ selected: "ok", rejected: "bad", failed: "bad" }[m.status] || "") }, m.status), m.score != null && $("span", { class: "muted" }, `score ${m.score}`)),
+    m.description && $("p", {}, m.description),
+    m.rejectReason && $("p", { class: "muted" }, m.rejectReason),
+    $("div", { class: "row" },
+      m.status === "rejected" && $("button", { onclick: act(() => api("POST", `/api/media/${m.id}/override`, { keep: true })) }, "Use it anyway"),
+      m.status === "selected" && $("button", { onclick: act(() => api("POST", `/api/media/${m.id}/override`, { keep: false })) }, "Don't use"),
+      m.status === "failed" && $("button", { onclick: act(() => api("POST", `/api/media/${m.id}/retry`)) }, "Try again")))))];
+}
+
+async function createView() {
+  const media = await api("GET", "/api/media?status=selected");
+  if (!media.length) return $("p", { class: "muted" }, "No selected photos or videos yet. Add files to the Drive inbox, then check the Media tab.");
+  const boxes = media.map((m) => { const c = $("input", { type: "checkbox", value: m.id }); return $("label", { class: "row" }, c, `${m.kind === "video" ? "🎬" : "📷"} ${m.name}`, $("span", { class: "muted" }, m.description || "")); });
+  const plats = state.meta.platforms.map((p) => $("label", { class: "row" }, $("input", { type: "checkbox", value: p.id, checked: ["facebook_reel", "tiktok_video", "youtube_short"].includes(p.id) }), p.label));
+  const langs = [["en", "English"], ["es", "Español"]].map(([id, l]) => $("label", { class: "row" }, $("input", { type: "checkbox", value: id, checked: true }), l));
+  const angle = $("input", { type: "text", placeholder: "Optional angle, e.g. hail season, attic heat", style: "width:100%" });
+  const vals = (els) => els.map((l) => l.querySelector("input")).filter((i) => i.checked).map((i) => i.value);
+  const btn = $("button", { class: "primary", onclick: async () => {
+    btn.disabled = true; btn.textContent = "Writing posts...";
+    try { const out = await api("POST", "/api/posts", { mediaIds: vals(boxes), platforms: vals(plats), languages: vals(langs), angle: angle.value.trim() || null }); toast(`${out.length} posts created. They're in the review queue.`); state.tab = "review"; render(); }
+    catch (x) { toast(x.message); btn.disabled = false; btn.textContent = "Write posts"; }
+  } }, "Write posts");
+  return $("div", { class: "card" },
+    $("fieldset", {}, $("legend", {}, "1. Photos and videos for one post"), boxes),
+    $("fieldset", {}, $("legend", {}, "2. Where"), plats),
+    $("fieldset", {}, $("legend", {}, "3. Languages"), langs),
+    angle, btn, $("p", { class: "muted" }, "Each platform and language gets its own post. Nothing is sent until you approve it."));
+}
+
+boot();
+</script>
+</body>
+</html>

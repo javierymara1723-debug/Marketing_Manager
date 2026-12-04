@@ -72,6 +72,8 @@ export class Studio {
       description: null,
       roofSystem: null,
       rejectReason: null,
+      sourceId: null,
+      duration: null,
       createdAt: at,
       updatedAt: at,
     };
@@ -101,6 +103,18 @@ export class Studio {
 
   startAnalysis(id: string) {
     return this.moveMedia(id, "analyzing", "system");
+  }
+
+  /** Records where the renderer keeps its copy. Only while analyzing. */
+  async setMediaSource(id: string, sourceId: string, duration: number): Promise<MediaItem> {
+    const item = await this.repo.getMedia(id);
+    if (!item) throw new NotFoundError("Media");
+    if (item.status !== "analyzing") throw new ConflictError();
+    item.sourceId = sourceId;
+    item.duration = duration;
+    item.updatedAt = this.stamp();
+    if (!(await this.repo.updateMedia(item, "analyzing"))) throw new ConflictError();
+    return item;
   }
 
   finishAnalysis(
@@ -154,6 +168,7 @@ export class Studio {
       sitePath: null,
       text: "",
       violations: [],
+      mediaRef: null,
       mediaUrl: null,
       scheduledFor: null,
       approvedBy: null,
@@ -202,6 +217,8 @@ export class Studio {
     };
     p.text = composePost(compose);
     p.violations = checkPost({ ...compose, text: p.text });
+    // A reel has the text burned in, so new text means a new render.
+    if (PLATFORM_INFO[p.platform].video) p.mediaRef = null;
     // Any content change voids an earlier approval.
     p.approvedBy = null;
     p.approvedAt = null;
@@ -241,8 +258,20 @@ export class Studio {
     return this.movePost(id, to, actor, (p) => this.applyContent(p, content), "edited");
   }
 
+  /** The finished (private) reel or photo is ready for review. */
+  setMediaRef(id: string, ref: string | null) {
+    return this.updateInPlace(id, (p) => {
+      if (ref !== null && !/^(job|source):[A-Za-z0-9_-]{16,64}$/.test(ref)) throw new RuleError("Bad media reference.");
+      if (["approved", "sending", "scheduled", "published"].includes(p.status))
+        throw new RuleError("Media can't change after approval.");
+      p.mediaRef = ref;
+    });
+  }
+
+  /** Public URL, set only while sending an approved post. */
   setMediaUrl(id: string, url: string) {
     return this.updateInPlace(id, (p) => {
+      if (p.status !== "sending") throw new RuleError("A public link is made only when an approved post is sent.");
       if (!/^https:\/\//.test(url)) throw new RuleError("Media must be an https URL.");
       p.mediaUrl = url;
     });
@@ -262,7 +291,7 @@ export class Studio {
     const post = await this.repo.getPost(id);
     if (!post) throw new NotFoundError("Post");
     if (isBlocking(post.violations)) throw new RuleError("Fix the rule problems before approving.");
-    if (!post.mediaUrl) throw new RuleError("This post has no finished photo or video yet.");
+    if (!post.mediaRef) throw new RuleError("This post has no finished photo or video yet.");
     if (scheduledFor && new Date(scheduledFor).getTime() <= this.now().getTime())
       throw new RuleError("The scheduled time must be in the future.");
     const at = this.stamp();

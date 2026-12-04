@@ -33,7 +33,7 @@ test("full happy path: draft, review, approve, send, scheduled", async () => {
   const post = await studio.createPost({ mediaIds: [video.id], platform: "tiktok_video", language: "en" });
   const drafted = await studio.applyDraft(post.id, { body: goodBody, topicTag: "RoofVentilation" });
   assert.equal(drafted.status, "ready_for_review");
-  await studio.setMediaUrl(post.id, "https://video.marvaroofing.com/out/abc.mp4");
+  await studio.setMediaRef(post.id, "job:abcdefghijklmnop1234");
   const approved = await studio.approve(post.id, "george");
   assert.equal(approved.approvedBy, "george");
   await studio.markSending(post.id);
@@ -62,18 +62,28 @@ test("editing an approved post clears the approval and re-checks", async () => {
   const { studio, video } = await setup();
   const post = await studio.createPost({ mediaIds: [video.id], platform: "tiktok_video", language: "en" });
   await studio.applyDraft(post.id, { body: goodBody, topicTag: "RoofVentilation" });
-  await studio.setMediaUrl(post.id, "https://video.marvaroofing.com/out/abc.mp4");
+  await studio.setMediaRef(post.id, "job:abcdefghijklmnop1234");
   await studio.approve(post.id, "george");
   const edited = await studio.editPost(post.id, { body: goodBody + " Family and veteran owned.", topicTag: "RoofVentilation" }, "george");
   assert.equal(edited.status, "ready_for_review");
   assert.equal(edited.approvedBy, null);
+  assert.equal(edited.mediaRef, null, "a reel with new text needs a new render");
+  await assert.rejects(studio.approve(post.id, "george"), /no finished photo or video/);
+});
+
+test("a public link can only be made while sending", async () => {
+  const { studio, video } = await setup();
+  const post = await studio.createPost({ mediaIds: [video.id], platform: "tiktok_video", language: "en" });
+  await studio.applyDraft(post.id, { body: goodBody, topicTag: "RoofVentilation" });
+  await assert.rejects(studio.setMediaUrl(post.id, "https://video.marvaroofing.com/out/x.mp4"), /only when an approved post is sent/);
+  await assert.rejects(studio.setMediaRef(post.id, "../../etc"), /Bad media reference/);
 });
 
 test("only one sender can claim a post", async () => {
   const { studio, video } = await setup();
   const post = await studio.createPost({ mediaIds: [video.id], platform: "tiktok_video", language: "en" });
   await studio.applyDraft(post.id, { body: goodBody, topicTag: "RoofVentilation" });
-  await studio.setMediaUrl(post.id, "https://video.marvaroofing.com/out/abc.mp4");
+  await studio.setMediaRef(post.id, "job:abcdefghijklmnop1234");
   await studio.approve(post.id, "george");
   const results = await Promise.allSettled([studio.markSending(post.id), studio.markSending(post.id)]);
   assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
@@ -94,7 +104,7 @@ test("scheduled time must be in the future; failed sends can be retried", async 
   const { studio, video } = await setup();
   const post = await studio.createPost({ mediaIds: [video.id], platform: "tiktok_video", language: "en" });
   await studio.applyDraft(post.id, { body: goodBody, topicTag: "RoofVentilation" });
-  await studio.setMediaUrl(post.id, "https://video.marvaroofing.com/out/abc.mp4");
+  await studio.setMediaRef(post.id, "job:abcdefghijklmnop1234");
   await assert.rejects(studio.approve(post.id, "george", "2026-12-01T00:00:00Z"), /future/);
   await studio.approve(post.id, "george", "2026-12-05T15:00:00Z");
   await studio.markSending(post.id);

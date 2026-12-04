@@ -1,0 +1,84 @@
+// Google Drive intake with a service account (read-only scope). The owner
+// shares the "Marketing Inbox" folder with the service account's email.
+// Originals are never modified, moved or deleted.
+import { createSign } from "node:crypto";
+
+export interface ServiceAccount {
+  client_email: string;
+  private_key: string;
+}
+
+export interface DriveFile {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number | null;
+  createdTime: string;
+}
+
+const SCOPE = "https://www.googleapis.com/auth/drive.readonly";
+const b64url = (s: string | Buffer) => Buffer.from(s).toString("base64url");
+
+export class DriveClient {
+  private sa: ServiceAccount;
+  private fetch: typeof fetch;
+  private token: { value: string; expires: number } | null = null;
+  constructor(sa: ServiceAccount, fetchImpl: typeof fetch = fetch) {
+    this.sa = sa;
+    this.fetch = fetchImpl;
+  }
+
+  private async accessToken(): Promise<string> {
+    const now = Math.floor(Date.now() / 1000);
+    if (this.token && this.token.expires > now + 60) return this.token.value;
+    const header = b64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+    const claims = b64url(
+      JSON.stringify({ iss: this.sa.client_email, scope: SCOPE, aud: "https://oauth2.googleapis.com/token", iat: now, exp: now + 3600 }),
+    );
+    const signer = createSign("RSA-SHA256");
+    signer.update(`${header}.${claims}`);
+    const jwt = `${header}.${claims}.${b64url(signer.sign(this.sa.private_key))}`;
+    const res = await this.fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: jwt }),
+    });
+    const data = (await res.json()) as any;
+    if (!res.ok) throw new Error(`Google sign-in failed: ${data?.error_description ?? res.status}`);
+    this.token = { value: data.access_token, expires: now + Number(data.expires_in ?? 3600) };
+    return this.token.value;
+  }
+
+  private async get(url: string): Promise<Response> {
+    const res = await this.fetch(url, { headers: { Authorization: `Bearer ${await this.accessToken()}` } });
+    if (!res.ok) throw new Error(`Drive ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    return res;
+  }
+
+  /** Photos and videos directly inside the folder, oldest first. */
+  async listMedia(folderId: string): Promise<DriveFile[]> {
+    if (!/^[A-Za-z0-9_-]+$/.test(folderId)) throw new Error("Bad folder id");
+    const files: DriveFile[] = [];
+    let pageToken: string | undefined;
+    do {
+      const u = new URL("https://www.googleapis.com/drive/v3/files");
+      u.searchParams.set("q", `'${folderId}' in parents and trashed = false and (mimeType contains 'image/' or mimeType contains 'video/')`);
+      u.searchParams.set("fields", "nextPageToken, files(id, name, mimeType, size, createdTime)");
+      u.searchParams.set("orderBy", "createdTime");
+      u.searchParams.set("pageSize", "200");
+      u.searchParams.set("supportsAllDrives", "true");
+      u.searchParams.set("includeItemsFromAllDrives", "true");
+      if (pageToken) u.searchParams.set("pageToken", pageToken);
+      const data = (await (await this.get(u.toString())).json()) as any;
+      for (const f of data.files ?? [])
+        files.push({ id: f.id, name: f.name, mimeType: f.mimeType, size: f.size ? Number(f.size) : null, createdTime: f.createdTime });
+      pageToken = data.nextPageToken;
+    } while (pageToken);
+    return files;
+  }
+
+  async download(fileId: string): Promise<Buffer> {
+    const res = await this.get(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`);
+    return Buffer.from(await res.arrayBuffer());
+  }
+}

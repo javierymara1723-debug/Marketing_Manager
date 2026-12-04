@@ -14,9 +14,12 @@ async function approvedPost(scheduledFor: string | null = null) {
   await studio.finishAnalysis(m.id, { keep: true, score: 90, description: "Metal roof install", roofSystem: "metal", reason: null });
   const post = await studio.createPost({ mediaIds: [m.id], platform: "youtube_short", language: "en" });
   await studio.applyDraft(post.id, { body: "Metal roofs reflect Valley heat. Ask which panel gauge your roofer uses.", topicTag: "MetalRoof" });
-  await studio.setMediaUrl(post.id, "https://video.marvaroofing.com/out/abc.mp4");
+  await studio.setMediaRef(post.id, "job:abcdefghijklmnop1234");
   await studio.approve(post.id, "george", scheduledFor);
-  return { repo, studio, post: (await repo.getPost(post.id))! };
+  const publishMedia = async () => "https://video.marvaroofing.com/out/abc.mp4";
+  const p = (await repo.getPost(post.id))!;
+  p.mediaUrl = await publishMedia(); // what sendApproved does, for the payload tests
+  return { repo, studio, publishMedia, post: p };
 }
 
 test("local time conversion uses Central time", () => {
