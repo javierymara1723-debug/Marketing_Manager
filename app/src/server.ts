@@ -41,6 +41,27 @@ async function checkDrive(b64: string, folderId: string | undefined): Promise<{ 
   }
 }
 
+// Check whatever is already configured, so each key can be confirmed as it is added.
+async function checks(): Promise<Record<string, { ok: boolean; detail: string }>> {
+  const out: Record<string, { ok: boolean; detail: string }> = {};
+  const e = process.env;
+  if (e.METRICOOL_TOKEN && e.METRICOOL_USER_ID && e.METRICOOL_BLOG_ID)
+    out.metricool = await new MetricoolClient({ token: e.METRICOOL_TOKEN, userId: e.METRICOOL_USER_ID, blogId: e.METRICOOL_BLOG_ID }).check();
+  if (e.ANTHROPIC_API_KEY) {
+    const { default: Anthropic } = await import("@anthropic-ai/sdk");
+    out.anthropic = await new Anthropic({ maxRetries: 0, timeout: 15_000 }).models
+      .retrieve("claude-opus-5-5")
+      .then(() => ({ ok: true, detail: "key works, model available" }), (err) => ({ ok: false, detail: String(err.message).slice(0, 200) }));
+  }
+  if (e.GOOGLE_SERVICE_ACCOUNT_B64) out.drive = await checkDrive(e.GOOGLE_SERVICE_ACCOUNT_B64, e.DRIVE_FOLDER_ID);
+  if (e.DB_USER && e.DB_PASSWORD && e.DB_NAME) {
+    const pool = createPool();
+    out.database = await pool.query("SELECT 1").then(() => ({ ok: true, detail: "connected" }), (err) => ({ ok: false, detail: String(err.message).slice(0, 200) }));
+    await pool.end().catch(() => {});
+  }
+  return out;
+}
+
 /** Until every setting is in place, show which ones are missing (names only) instead of crashing. */
 async function setupMode(missing: string[]) {
   const { default: Fastify } = await import("fastify");
@@ -48,26 +69,6 @@ async function setupMode(missing: string[]) {
   const page = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Setup needed</title>
 <body style="font:16px system-ui;max-width:640px;margin:40px auto;padding:0 16px"><h1>Marva Social Studio: setup needed</h1>
 <p>These settings are not set yet in hPanel (Node.js environment variables):</p><ul>${missing.map((m) => `<li><code>${m}</code></li>`).join("")}</ul></body>`;
-  // Check whatever is already configured, so each key can be confirmed as it is added.
-  const checks = async () => {
-    const out: Record<string, { ok: boolean; detail: string }> = {};
-    const e = process.env;
-    if (e.METRICOOL_TOKEN && e.METRICOOL_USER_ID && e.METRICOOL_BLOG_ID)
-      out.metricool = await new MetricoolClient({ token: e.METRICOOL_TOKEN, userId: e.METRICOOL_USER_ID, blogId: e.METRICOOL_BLOG_ID }).check();
-    if (e.ANTHROPIC_API_KEY) {
-      const { default: Anthropic } = await import("@anthropic-ai/sdk");
-      out.anthropic = await new Anthropic({ maxRetries: 0, timeout: 15_000 }).models
-        .retrieve("claude-opus-5-5")
-        .then(() => ({ ok: true, detail: "key works, model available" }), (err) => ({ ok: false, detail: String(err.message).slice(0, 200) }));
-    }
-    if (e.GOOGLE_SERVICE_ACCOUNT_B64) out.drive = await checkDrive(e.GOOGLE_SERVICE_ACCOUNT_B64, e.DRIVE_FOLDER_ID);
-    if (e.DB_USER && e.DB_PASSWORD && e.DB_NAME) {
-      const pool = createPool();
-      out.database = await pool.query("SELECT 1").then(() => ({ ok: true, detail: "connected" }), (err) => ({ ok: false, detail: String(err.message).slice(0, 200) }));
-      await pool.end().catch(() => {});
-    }
-    return out;
-  };
   app.get("/health", async () => ({ ok: false, setup: true, missing, checks: await checks() }));
   app.get("/*", async (_req, reply) => reply.code(503).type("text/html").send(page));
   const port = Number(process.env.PORT ?? 3000);
@@ -103,6 +104,14 @@ export async function start() {
     preview: (ref) => renderer.previewRequest(ref),
     sessionSecret: need("SESSION_SECRET"),
     secureCookies: process.env.INSECURE_COOKIES !== "1",
+    healthChecks: async () => {
+      const out = await checks();
+      const r = await fetch(`${need("RENDERER_URL").replace(/\/$/, "")}/health`, { signal: AbortSignal.timeout(10_000) })
+        .then((x) => x.json() as Promise<{ version?: number }>)
+        .then((j) => (j.version === 2 ? { ok: true, detail: "renderer v2" } : { ok: false, detail: "old renderer answering; v2 not installed yet" }))
+        .catch((err) => ({ ok: false, detail: String(err.message) }));
+      return { ...out, renderer: r };
+    },
   });
   const port = Number(process.env.PORT ?? 3000);
   await app.listen({ port, host: "0.0.0.0" });

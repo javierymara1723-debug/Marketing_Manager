@@ -17,6 +17,8 @@ export interface AppDeps {
   sessionSecret: string;
   secureCookies: boolean;
   fetch?: typeof fetch;
+  /** Connection checks shown on /health (no secrets, read-only). */
+  healthChecks?: () => Promise<Record<string, { ok: boolean; detail: string }>>;
 }
 
 /** Instagram isn't connected in Metricool yet; ENABLED_PLATFORMS=... turns platforms on or off. */
@@ -63,6 +65,16 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   });
 
   app.get("/health", async () => ({ ok: true }));
+  // Connection details for signed-in people only; cached a minute so it can't be used to hammer the services.
+  let cached: { at: number; body: unknown } | null = null;
+  app.get("/api/health", async () => {
+    if (!deps.healthChecks) return { ok: true, checks: {} };
+    if (!cached || Date.now() - cached.at > 60e3) {
+      const checks = await deps.healthChecks();
+      cached = { at: Date.now(), body: { ok: Object.values(checks).every((c) => c.ok), checks } };
+    }
+    return cached.body;
+  });
 
   app.get("/", async (_req, reply) => {
     const html = await readFile(new URL("./ui.html", import.meta.url), "utf8");
