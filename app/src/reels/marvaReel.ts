@@ -20,6 +20,7 @@ export const KIT_FILES = {
 export const KIT_KEY = "reel_kit";
 export const USAGE_KEY = "clip_usage";
 export const MUSIC_KEY = "music_usage";
+export const VOICE_KEY = "reel_voices";
 export const REUSE_DAYS = 90;
 const DAY = 86_400_000;
 
@@ -33,7 +34,7 @@ export interface ClipUse { driveId: string; language: Language; start: number; e
 export interface ReelDeps {
   drive: { download(fileId: string): Promise<Buffer>; listAudio(folderId: string): Promise<{ id: string; name: string }[]> };
   renderer: { upload(bytes: Buffer): Promise<SourceInfo>; submit(plan: MarvaReelPlan): Promise<string> };
-  voice: { speak(script: string, language: Language): Promise<{ audioUrl: string; seconds: number }>; words(audioUrl: string): Promise<Word[]> };
+  voice: { speak(script: string, language: Language): Promise<{ audioUrl: string; seconds: number; words: Word[] }> };
   writer: { script(input: ScriptRequest): Promise<Script> };
   settings: { get(key: string): Promise<unknown>; set(key: string, value: unknown): Promise<void> };
   fetch?: typeof fetch;
@@ -208,11 +209,22 @@ export class ReelMaker {
     const { media, language } = input;
     const facts = media.map((m) => m.description).filter((x): x is string => !!x);
     if (!media.some((m) => m.sourceId)) throw new Error("No usable clips for this reel.");
-    const script = await writeScript(this.d.writer, { language, facts, caption: input.caption, hook: input.hook, guide: input.guide });
     const kit = await this.kit();
-    const vo = await this.d.voice.speak(script.script, language);
-    const [words, audio] = await Promise.all([this.d.voice.words(vo.audioUrl), this.download(vo.audioUrl)]);
-    const voice = await this.d.renderer.upload(audio);
+    // The voiceover is the paid step: keep it, so a later failure retries without paying again.
+    const cacheKey = `${language}|${media.map((m) => m.id).join(",")}|${input.caption}|${input.hook}`;
+    const voices = ((await this.d.settings.get(VOICE_KEY)) ?? {}) as Record<string, { script: Script; sourceId: string; seconds: number; words: Word[] }>;
+    let saved = voices[cacheKey];
+    if (!saved) {
+      const script = await writeScript(this.d.writer, { language, facts, caption: input.caption, hook: input.hook, guide: input.guide });
+      const vo = await this.d.voice.speak(script.script, language);
+      const up = await this.d.renderer.upload(await this.download(vo.audioUrl));
+      saved = { script, sourceId: up.sourceId, seconds: up.duration, words: vo.words };
+      const keep = Object.entries(voices).slice(-50);
+      await this.d.settings.set(VOICE_KEY, Object.fromEntries([...keep, [cacheKey, saved]]));
+    }
+    const script = saved.script;
+    const words = saved.words;
+    const voice = { sourceId: saved.sourceId, duration: saved.seconds };
     const cuts = planCuts(words, voice.duration);
     const music = await this.music(kit);
 

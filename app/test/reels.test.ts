@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseWordLine, type Word } from "../src/integrations/vidiq.ts";
+import { estimateWords, parseWordLine, splitSentences, type Word } from "../src/integrations/vidiq.ts";
 import { cleanHook, KIT_FILES, pickShots, planCuts, ReelMaker, type ClipUse, type ReelDeps } from "../src/reels/marvaReel.ts";
 import type { MediaItem } from "../src/domain/types.ts";
 import type { MarvaReelPlan } from "../src/integrations/renderer.ts";
@@ -68,7 +68,7 @@ function deps(over: Partial<ReelDeps> = {}) {
       },
       submit: async (p) => (plans.push(p), `job${plans.length}`),
     },
-    voice: { speak: async (s) => (spoken.push(s), { audioUrl: "https://assets.vidiq.com/v.mp3", seconds: 17.79 }), words: async () => parseWordLine(EN) as Word[] },
+    voice: { speak: async (s) => (spoken.push(s), { audioUrl: "https://assets.vidiq.com/v.mp3", seconds: 17.79, words: parseWordLine(EN) as Word[] }) },
     writer: { script: async (r) => ({ hook: "HOW A FLAT ROOF\\nGETS LOCKED DOWN", script: r.language === "en" ? EN.replace(/[\d.-]+ /g, "") : "Así se asegura un techo plano. Nuestro equipo extiende la membrana sobre las tablas nuevas. Luego cada costura se fija con placas y tornillos, fila por fila. Pregúntale a tu techero cómo está fijado tu techo. Comenta TECHO para una inspección gratis." }) },
     settings: { get: async (k) => settings.get(k) ?? null, set: async (k, v) => void settings.set(k, v) },
     fetch: (async () => new Response("VOICE")) as typeof fetch,
@@ -101,4 +101,31 @@ test("a script that breaks a posting rule is refused before any credits are spen
   const h = deps({ writer: { script: async () => ({ hook: "FREE ROOF", script: "Insurance will pay for your new roof, we file your claim. Comment ROOF for a free inspection." }) } });
   await assert.rejects(new ReelMaker(h.d).make({ media: [mk("video", 30, 1)], language: "en", caption: "", hook: "", guide: "" }), /broke a rule/);
   assert.equal(h.spoken.length, 0);
+});
+
+test("word times estimated from sentence starts stay close to the real ones", () => {
+  const real = parseWordLine(EN);
+  const text = real.map((w) => w[2]).join(" ");
+  const lines = splitSentences(text);
+  assert.equal(lines.length, 5);
+  let k = 0;
+  const timed = lines.map((l) => { const start = real[k]![0]; k += l.split(" ").length; return { text: l, start }; });
+  const est = estimateWords(timed, 17.79);
+  assert.equal(est.length, real.length);
+  const err = est.map((w, i) => Math.abs(w[0] - real[i]![0]));
+  assert.ok(Math.max(...err) < 0.8, `max ${Math.max(...err)}`);
+  assert.ok(err.reduce((a, b) => a + b) / err.length < 0.3, `mean ${err.reduce((a, b) => a + b) / err.length}`);
+});
+
+test("a voiceover is paid for once: a later failure reuses it", async () => {
+  let fail = true;
+  const h = deps();
+  const submit = h.d.renderer.submit;
+  h.d.renderer.submit = async (p) => { if (fail) throw new Error("renderer down"); return submit(p); };
+  const maker = new ReelMaker(h.d);
+  const input = { media: [mk("video", 30, 1), mk("video", 30, 2)], language: "en" as const, caption: "c", hook: "", guide: "" };
+  await assert.rejects(maker.make(input), /renderer down/);
+  fail = false;
+  await maker.make(input);
+  assert.equal(h.spoken.length, 1);
 });

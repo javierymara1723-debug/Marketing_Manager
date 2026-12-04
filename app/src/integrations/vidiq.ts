@@ -127,11 +127,18 @@ export class VidiqVoice {
     }
     throw new Error("vidIQ took too long.");
   }
-  async speak(script: string, language: "en" | "es"): Promise<{ audioUrl: string; seconds: number }> {
+  /** Voices the script one sentence per line, so vidIQ reports when each sentence starts. */
+  async speak(script: string, language: "en" | "es"): Promise<{ audioUrl: string; seconds: number; words: Word[] }> {
     await this.connect();
-    const r = await this.finish(await this.c.call("vidiq_voiceover_generate", { script, voiceId: VOICES[language] }));
+    const lines = splitSentences(script);
+    const r = await this.finish(await this.c.call("vidiq_voiceover_generate", { scriptLines: lines, voiceId: VOICES[language] }));
     if (!r?.audioUrl) throw new Error("vidIQ sent no voiceover audio.");
-    return { audioUrl: r.audioUrl, seconds: Number(r.durationSeconds) || 0 };
+    const seconds = Number(r.durationSeconds) || 0;
+    const starts: number[] = Array.isArray(r.lines) ? r.lines.map((l: any) => Number(l.startSeconds)) : [];
+    const timed = lines.map((text, i) => ({ text, start: Number.isFinite(starts[i]) ? starts[i]! : NaN }));
+    // Exact word times when the account has transcription; otherwise spread each sentence's words over its time.
+    const words = await this.words(r.audioUrl).catch(() => estimateWords(timed, seconds));
+    return { audioUrl: r.audioUrl, seconds, words };
   }
   async words(audioUrl: string): Promise<Word[]> {
     await this.connect();
@@ -140,4 +147,36 @@ export class VidiqVoice {
     if (!words.length) throw new Error("vidIQ could not time the voiceover words.");
     return words;
   }
+}
+
+export const splitSentences = (script: string) =>
+  (script.replace(/\s+/g, " ").trim().match(/[^.!?]+[.!?]+["')]*|[^.!?]+$/g) ?? []).map((x) => x.trim()).filter(Boolean);
+
+/**
+ * Word times from sentence start times: each sentence's words share its time by length,
+ * leaving a short breath before the next sentence. Missing starts are spread by length too.
+ */
+export function estimateWords(lines: { text: string; start: number }[], total: number): Word[] {
+  const len = (t: string) => t.length + 2;
+  const chars = lines.map((l) => l.text.split(" ").reduce((n, w) => n + len(w), 0));
+  const all = chars.reduce((a, b) => a + b, 0) || 1;
+  let acc = 0;
+  const starts = lines.map((l, i) => {
+    const guess = (acc / all) * total;
+    acc += chars[i]!;
+    return Number.isFinite(l.start) ? l.start : guess;
+  });
+  const out: Word[] = [];
+  lines.forEach((l, i) => {
+    const a = starts[i]!;
+    const end = Math.max(a + 0.3, (i + 1 < lines.length ? starts[i + 1]! - 0.3 : total - 0.15));
+    const ws = l.text.split(" ").filter(Boolean);
+    let t = a;
+    for (const w of ws) {
+      const d = ((end - a) * len(w)) / chars[i]!;
+      out.push([Math.round(t * 100) / 100, Math.round((t + d) * 100) / 100, w]);
+      t += d;
+    }
+  });
+  return out;
 }
