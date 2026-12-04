@@ -153,8 +153,6 @@ export class Studio {
       const m = await this.repo.getMedia(id);
       if (!m) throw new NotFoundError("Media");
       if (m.status !== "selected") throw new RuleError(`"${m.name}" has not been selected for use.`);
-      if (PLATFORM_INFO[input.platform].video && m.kind !== "video")
-        throw new RuleError(`${PLATFORM_INFO[input.platform].label} needs video.`);
     }
     const at = this.stamp();
     const post: Post = {

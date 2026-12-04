@@ -123,6 +123,14 @@ export class MysqlRepository implements Repository {
     return res.affectedRows === 1;
   }
 
+  async getThumb(mediaId: string) {
+    const [r] = await this.rows("SELECT jpeg FROM ss2_thumbs WHERE media_id=?", [mediaId]);
+    return r ? Buffer.from(r.jpeg) : null;
+  }
+  async setThumb(mediaId: string, jpeg: Buffer) {
+    await this.exec("REPLACE INTO ss2_thumbs (media_id, jpeg) VALUES (?, ?)", [mediaId, jpeg]);
+  }
+
   async getPost(id: string) {
     const [r] = await this.rows("SELECT * FROM ss2_posts WHERE id=?", [id]);
     return r ? toPost(r) : null;

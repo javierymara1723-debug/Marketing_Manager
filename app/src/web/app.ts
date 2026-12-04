@@ -15,7 +15,7 @@ const INSTALL_UNTIL = Date.parse("2026-12-07T00:00:00Z");
 export interface AppDeps {
   studio: Studio;
   repo: Repository;
-  pipeline: Pick<Pipeline, "createPosts" | "approveAndSend" | "send" | "tick" | "reanalyze">;
+  pipeline: Pick<Pipeline, "createPosts" | "startPosts" | "prepareMedia" | "mediaState" | "thumb" | "approveAndSend" | "send" | "tick" | "reanalyze">;
   preview: (mediaRef: string) => { url: string; headers: Record<string, string> };
   users: Map<string, string>;
   sessionSecret: string;
@@ -146,6 +146,11 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const { keep } = z.object({ keep: z.boolean() }).parse(req.body);
     return deps.studio.overrideMedia(id, keep, userOf(req)!);
   });
+  app.get("/api/media/:id/thumb", async (req, reply) => {
+    const jpeg = await deps.pipeline.thumb((req.params as { id: string }).id).catch(() => null);
+    if (!jpeg) return reply.code(404).send({ error: "No preview yet." });
+    reply.header("Cache-Control", "private, max-age=604800").type("image/jpeg").send(jpeg);
+  });
   app.post("/api/media/:id/retry", async (req) => deps.pipeline.reanalyze((req.params as { id: string }).id));
 
   app.get("/api/posts", async (req) => {
@@ -162,9 +167,18 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const input = PostInput.parse(req.body);
     const off = input.platforms.filter((p) => !enabledPlatforms().includes(p));
     if (off.length) throw new RuleError(`Not turned on yet: ${off.map((p) => PLATFORM_INFO[p].label).join(", ")}.`);
-    return deps.pipeline.createPosts(input);
+    return deps.pipeline.startPosts(input);
   });
-  app.put("/api/posts/:id", async (req) => deps.studio.editPost((req.params as { id: string }).id, EditInput.parse(req.body), userOf(req)!));
+  // The guided flow polls this while Claude writes and the video renders.
+  app.get("/api/posts/:id/progress", async (req) => {
+    const post = await deps.repo.getPost((req.params as { id: string }).id);
+    if (!post) throw new NotFoundError("Post");
+    const media = await deps.pipeline.mediaState(post).catch((err) => ({ state: "rendering" as const, error: String(err.message) }));
+    return { post, media };
+  });
+  // A text change can change the video's captions, so the video is made again right away.
+  app.put("/api/posts/:id", async (req) =>
+    deps.pipeline.prepareMedia(await deps.studio.editPost((req.params as { id: string }).id, EditInput.parse(req.body), userOf(req)!)));
   app.post("/api/posts/:id/approve", async (req) => {
     const { scheduledFor } = ApproveInput.parse(req.body ?? {});
     return deps.pipeline.approveAndSend((req.params as { id: string }).id, userOf(req)!, scheduledFor);

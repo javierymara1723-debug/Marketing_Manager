@@ -97,7 +97,8 @@ test("a photo can't be used for a video platform, and rejected media can't be us
   await assert.rejects(studio.createPost({ mediaIds: [photo.id], platform: "facebook_post", language: "en" }), /not been selected/);
   await studio.startAnalysis(photo.id);
   await studio.finishAnalysis(photo.id, { keep: true, score: 70, description: "Shingles", roofSystem: "shingles", reason: null });
-  await assert.rejects(studio.createPost({ mediaIds: [photo.id], platform: "tiktok_video", language: "en" }), /needs video/);
+  // Photos alone can still make a short video (shown as stills).
+  assert.equal((await studio.createPost({ mediaIds: [photo.id], platform: "tiktok_video", language: "en" })).platform, "tiktok_video");
 });
 
 test("scheduled time must be in the future; failed sends can be retried", async () => {

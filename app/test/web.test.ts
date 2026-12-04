@@ -11,6 +11,10 @@ async function setup() {
   const calls: string[] = [];
   const pipeline = {
     createPosts: async () => [],
+    startPosts: async () => [],
+    prepareMedia: async (p: any) => p,
+    mediaState: async () => ({ state: "done", error: null }),
+    thumb: async () => Buffer.from("JPEG"),
     approveAndSend: async (id: string, actor: string) => (calls.push(`approve ${id} ${actor}`), (await repo.getPost(id))!),
     send: async (id: string) => (await repo.getPost(id))!,
     tick: async () => void calls.push("tick"),

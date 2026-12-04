@@ -5,162 +5,515 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Marva Social Studio</title>
 <style>
-  :root { --bg:#f6f5f2; --card:#fff; --ink:#1d2329; --muted:#5d6670; --line:#e3e0da; --brand:#b3261e; --ok:#1f7a3a; --warn:#9a6700; --bad:#b3261e; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#15181b; --card:#1e2226; --ink:#eceae6; --muted:#a3abb3; --line:#30363c; --brand:#ef6b5f; --ok:#5cc27a; --warn:#e3b341; --bad:#ef6b5f; } }
-  * { box-sizing: border-box; }
-  body { margin:0; font:15px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; background:var(--bg); color:var(--ink); }
-  header { display:flex; align-items:center; gap:16px; padding:12px 20px; border-bottom:1px solid var(--line); background:var(--card); position:sticky; top:0; z-index:2; }
-  header h1 { font-size:17px; margin:0; } header nav { display:flex; gap:4px; flex-wrap:wrap; } header .me { margin-left:auto; color:var(--muted); font-size:13px; }
-  button, select, input, textarea { font:inherit; color:inherit; }
-  button { border:1px solid var(--line); background:var(--card); border-radius:8px; padding:6px 12px; cursor:pointer; }
-  button.primary { background:var(--brand); border-color:var(--brand); color:#fff; } button.tab[aria-selected=true] { background:var(--ink); color:var(--bg); }
-  button:disabled { opacity:.5; cursor:not-allowed; }
-  main { max-width:1100px; margin:0 auto; padding:20px 16px 60px; }
-  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(320px, 1fr)); gap:16px; }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; display:flex; flex-direction:column; gap:10px; }
-  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; } .muted { color:var(--muted); font-size:13px; }
-  .pill { font-size:12px; padding:2px 8px; border-radius:999px; border:1px solid var(--line); }
-  .pill.ok { color:var(--ok); border-color:currentColor; } .pill.warn { color:var(--warn); border-color:currentColor; } .pill.bad { color:var(--bad); border-color:currentColor; }
-  textarea { width:100%; min-height:130px; padding:8px; border:1px solid var(--line); border-radius:8px; background:var(--bg); }
-  input[type=text], input[type=password], input[type=datetime-local], select { padding:6px 8px; border:1px solid var(--line); border-radius:8px; background:var(--bg); }
-  video, img.preview { width:100%; max-height:420px; object-fit:contain; background:#000; border-radius:8px; }
-  pre.final { white-space:pre-wrap; font:13px/1.4 ui-monospace, monospace; background:var(--bg); padding:8px; border-radius:8px; margin:0; }
-  ul.v { margin:0; padding-left:18px; } ul.v li.block { color:var(--bad); } ul.v li.warn { color:var(--warn); }
-  .error { color:var(--bad); } #toast { position:fixed; bottom:16px; left:50%; transform:translateX(-50%); background:var(--ink); color:var(--bg); padding:8px 14px; border-radius:8px; display:none; }
-  fieldset { border:1px solid var(--line); border-radius:12px; padding:12px; } legend { padding:0 6px; }
-  .login { max-width:340px; margin:80px auto; }
+  :root {
+    --bg:#f4f2ee; --card:#ffffff; --ink:#1b2127; --muted:#5f6872; --line:#e2ded6; --soft:#f8f7f4;
+    --brand:#b3261e; --brand-ink:#ffffff; --brand-soft:#fbe9e7; --ok:#1f7a3a; --ok-soft:#e6f4ea; --warn:#8a5a00; --warn-soft:#fff4d6; --bad:#b3261e;
+    --shadow:0 1px 2px rgba(0,0,0,.05), 0 4px 16px rgba(0,0,0,.05);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14171a; --card:#1d2125; --ink:#ecebe7; --muted:#a2aab2; --line:#30363c; --soft:#181b1f;
+      --brand:#e2554a; --brand-soft:#3a1f1c; --ok:#5cc27a; --ok-soft:#1b2e21; --warn:#e3b341; --warn-soft:#332a14; --bad:#ef6b5f; --shadow:none; }
+  }
+  * { box-sizing:border-box; }
+  html, body { margin:0; background:var(--bg); color:var(--ink); }
+  body { font:16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  button, input, textarea { font:inherit; color:inherit; }
+  button { cursor:pointer; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+
+  header.top { display:flex; align-items:center; gap:8px; padding:12px 20px; background:var(--card); border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header.top .logo { font-weight:700; font-size:18px; display:flex; align-items:center; gap:8px; }
+  header.top .logo i { width:28px; height:28px; border-radius:8px; background:var(--brand); display:inline-block; }
+  header.top .sp { flex:1; }
+  .link { background:none; border:none; color:var(--muted); padding:6px 8px; border-radius:6px; }
+  .link:hover { color:var(--ink); background:var(--soft); }
+  main { max-width:1040px; margin:0 auto; padding:24px 16px 120px; }
+
+  .btn { border:1px solid var(--line); background:var(--card); border-radius:10px; padding:10px 18px; font-weight:600; }
+  .btn.primary { background:var(--brand); border-color:var(--brand); color:var(--brand-ink); }
+  .btn.big { font-size:18px; padding:14px 26px; border-radius:12px; }
+  .muted { color:var(--muted); } .small { font-size:14px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; box-shadow:var(--shadow); }
+  h1 { font-size:28px; margin:0 0 4px; line-height:1.2; } h2 { font-size:20px; margin:0 0 4px; } h3 { font-size:16px; margin:0; }
+
+  .hero { padding:32px; display:flex; gap:24px; align-items:center; flex-wrap:wrap; }
+  .hero .txt { flex:1; min-width:240px; }
+  .steps-mini { display:flex; gap:10px; flex-wrap:wrap; margin-top:14px; }
+  .steps-mini span { font-size:14px; color:var(--muted); background:var(--soft); border:1px solid var(--line); padding:4px 10px; border-radius:999px; }
+  .steps-mini b { color:var(--brand); margin-right:4px; }
+  .section { margin-top:28px; }
+  .section > h2 { margin-bottom:12px; }
+  .list { display:flex; flex-direction:column; gap:10px; }
+  .item { display:flex; gap:14px; align-items:center; padding:12px; }
+  .item img, .item .ph { width:64px; height:64px; object-fit:cover; border-radius:10px; background:var(--soft); flex:none; }
+  .item .body { flex:1; min-width:0; }
+  .item .body p { margin:2px 0 0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .tag { display:inline-block; font-size:13px; padding:2px 9px; border-radius:999px; background:var(--soft); border:1px solid var(--line); margin-right:4px; }
+  .tag.ok { background:var(--ok-soft); color:var(--ok); border-color:transparent; }
+  .tag.warn { background:var(--warn-soft); color:var(--warn); border-color:transparent; }
+  .tag.bad { background:var(--brand-soft); color:var(--bad); border-color:transparent; }
+  .empty { padding:22px; text-align:center; color:var(--muted); }
+
+  .stepper { display:flex; gap:8px; margin-bottom:22px; }
+  .stepper div { flex:1; display:flex; align-items:center; gap:10px; padding:10px 12px; border-radius:12px; background:var(--card); border:1px solid var(--line); color:var(--muted); font-weight:600; font-size:15px; }
+  .stepper div b { width:30px; height:30px; flex:none; border-radius:50%; display:grid; place-items:center; background:var(--soft); border:1px solid var(--line); }
+  .stepper div.on { color:var(--ink); border-color:var(--brand); }
+  .stepper div.on b { background:var(--brand); color:#fff; border-color:var(--brand); }
+  .stepper div.done b { background:var(--ok); color:#fff; border-color:var(--ok); }
+  @media (max-width:700px) { .stepper div span { display:none; } .stepper div { justify-content:center; } }
+  .step-head { margin-bottom:18px; }
+  .step-head p { margin:4px 0 0; color:var(--muted); }
+  .footer { position:fixed; left:0; right:0; bottom:0; background:var(--card); border-top:1px solid var(--line); padding:12px 16px; z-index:5; }
+  .footer .in { max-width:1040px; margin:0 auto; display:flex; gap:12px; align-items:center; }
+  .footer .in .sp { flex:1; }
+  @media (max-width:560px) { .footer .note { display:none; } .btn.big { font-size:16px; padding:12px 16px; } }
+
+  .chips { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px; }
+  .chip { border:1px solid var(--line); background:var(--card); border-radius:999px; padding:6px 14px; font-size:15px; }
+  .chip[aria-pressed=true] { background:var(--ink); color:var(--bg); border-color:var(--ink); }
+  .pics { display:grid; grid-template-columns:repeat(auto-fill, minmax(170px, 1fr)); gap:12px; }
+  .pic { position:relative; padding:0; border:3px solid transparent; border-radius:14px; overflow:hidden; background:var(--card); text-align:left; box-shadow:var(--shadow); }
+  .pic img, .pic .ph { width:100%; aspect-ratio:1; object-fit:cover; display:block; background:var(--soft); }
+  .pic .cap { padding:8px 10px; font-size:13px; color:var(--muted); line-height:1.35; height:62px; overflow:hidden; }
+  .pic .kind { position:absolute; left:8px; top:8px; background:rgba(0,0,0,.65); color:#fff; font-size:12px; padding:2px 8px; border-radius:999px; }
+  .pic .top { position:absolute; left:8px; top:36px; background:var(--ok); color:#fff; font-size:12px; padding:2px 8px; border-radius:999px; }
+  .pic .num { position:absolute; right:8px; top:8px; width:30px; height:30px; border-radius:50%; border:2px solid #fff; background:rgba(0,0,0,.35); color:#fff; display:grid; place-items:center; font-weight:700; }
+  .pic[aria-pressed=true] { border-color:var(--brand); }
+  .pic[aria-pressed=true] .num { background:var(--brand); }
+
+  .tiles { display:grid; grid-template-columns:repeat(auto-fill, minmax(210px, 1fr)); gap:12px; }
+  .tile { display:flex; gap:12px; align-items:center; padding:16px; border:2px solid var(--line); border-radius:14px; background:var(--card); text-align:left; }
+  .ic { width:42px; height:42px; border-radius:12px; display:grid; place-items:center; color:#fff; font-weight:800; font-size:18px; flex:none; }
+  .tile .t { font-weight:700; } .tile .s { font-size:13px; color:var(--muted); }
+  .tile .box { margin-left:auto; width:26px; height:26px; border-radius:8px; border:2px solid var(--line); display:grid; place-items:center; flex:none; }
+  .tile[aria-pressed=true] { border-color:var(--brand); background:var(--brand-soft); }
+  .tile[aria-pressed=true] .box { background:var(--brand); border-color:var(--brand); color:#fff; }
+  .tile[aria-pressed=true] .box::after { content:"✓"; font-weight:800; }
+  .group { margin-bottom:26px; }
+  .group h3 { margin-bottom:10px; font-size:17px; }
+  input.wide { width:100%; padding:12px 14px; border:1px solid var(--line); border-radius:12px; background:var(--card); font-size:16px; }
+
+  .posts-tabs { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:16px; }
+  .ptab { display:flex; align-items:center; gap:8px; border:2px solid var(--line); background:var(--card); border-radius:12px; padding:8px 12px; font-weight:600; font-size:15px; }
+  .ptab[aria-selected=true] { border-color:var(--ink); }
+  .dot { width:10px; height:10px; border-radius:50%; background:var(--line); flex:none; display:inline-block; }
+  .dot.ok { background:var(--ok); } .dot.bad { background:var(--bad); }
+  .dot.spin { background:none; border:2px solid var(--muted); border-top-color:transparent; animation:spin 1s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  .review { display:grid; grid-template-columns:300px 1fr; gap:24px; padding:20px; }
+  @media (max-width:760px) { .review { grid-template-columns:1fr; } .phone { max-width:300px; margin:0 auto; } }
+  .phone { background:#000; border-radius:22px; padding:8px; aspect-ratio:9/16; display:grid; place-items:center; color:#ddd; text-align:center; overflow:hidden; width:100%; }
+  .phone.square { aspect-ratio:1; }
+  .phone video, .phone img { width:100%; height:100%; object-fit:contain; border-radius:16px; }
+  .phone .wait { padding:20px; font-size:15px; }
+  .phone .wait .dot.spin { width:34px; height:34px; border-width:3px; margin:0 auto 12px; display:block; border-color:#888; border-top-color:transparent; }
+  textarea.post { width:100%; min-height:180px; padding:12px; border:1px solid var(--line); border-radius:12px; background:var(--soft); font-size:16px; line-height:1.5; resize:vertical; }
+  .problems { border-radius:12px; padding:12px 14px; margin:12px 0; }
+  .problems.block { background:var(--brand-soft); color:var(--bad); }
+  .problems.warn { background:var(--warn-soft); color:var(--warn); }
+  .problems ul { margin:6px 0 0; padding-left:20px; }
+  .good { background:var(--ok-soft); color:var(--ok); border-radius:12px; padding:10px 14px; margin:12px 0; font-weight:600; }
+  details.final summary { cursor:pointer; color:var(--muted); font-size:14px; margin-top:10px; }
+  details.final pre { white-space:pre-wrap; font:14px/1.45 ui-monospace, Menlo, monospace; background:var(--soft); padding:12px; border-radius:10px; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+
+  .when { display:grid; grid-template-columns:repeat(auto-fill, minmax(230px, 1fr)); gap:12px; }
+  .when .tile { flex-direction:column; align-items:flex-start; gap:4px; }
+  input[type=datetime-local] { padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:var(--card); margin-top:6px; }
+  .done-screen { text-align:center; padding:48px 24px; }
+  .done-screen .check { width:84px; height:84px; border-radius:50%; background:var(--ok); color:#fff; font-size:46px; display:grid; place-items:center; margin:0 auto 18px; }
+
+  .login { max-width:380px; margin:10vh auto; padding:28px; display:flex; flex-direction:column; gap:12px; }
+  .login input { padding:12px 14px; border:1px solid var(--line); border-radius:10px; background:var(--soft); }
+  .error { color:var(--bad); }
+  #toast { position:fixed; bottom:88px; left:50%; transform:translateX(-50%); background:var(--ink); color:var(--bg); padding:10px 16px; border-radius:10px; display:none; z-index:10; max-width:90vw; }
 </style>
 </head>
 <body>
 <div id="app"></div>
-<div id="toast" role="status"></div>
+<div id="toast" role="status" aria-live="polite"></div>
 <script>
 "use strict";
+// ---------------------------------------------------------------- helpers
 const $ = (tag, props = {}, ...kids) => {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
     if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
     else if (k === "class") el.className = v;
+    else if (k === "value") el.value = v;
     else if (v !== false && v != null) el.setAttribute(k, v === true ? "" : v);
   }
   for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
   return el;
 };
-const toast = (msg) => { const t = document.getElementById("toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 4000); };
+const toast = (msg) => { const t = document.getElementById("toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 5000); };
 async function api(method, url, body) {
   const send = method === "GET" ? undefined : JSON.stringify(body ?? {});
   const res = await fetch(url, { method, headers: { ...(send ? { "Content-Type": "application/json" } : {}), "X-Requested-With": "ss2" }, body: send });
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && url !== "/login") { state.user = null; render(); throw new Error("Please sign in again."); }
+  if (res.status === 401 && url !== "/login") { S.user = null; show(); throw new Error("Please sign in again."); }
   if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
   return data;
 }
-const state = { user: null, tab: "review", meta: null, picked: new Set() };
-const app = document.getElementById("app");
+const fmtWhen = (iso) => new Date(iso).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
+// How each place looks, and a plain note on what it is.
+const LOOK = {
+  facebook_reel: { mark: "f", color: "#1877f2", note: "Short video on Facebook" },
+  facebook_post: { mark: "f", color: "#1877f2", note: "Photo and text on Facebook" },
+  facebook_story: { mark: "f", color: "#6b4fd8", note: "24-hour story, no text" },
+  instagram_reel: { mark: "IG", color: "#d62976", note: "Short video on Instagram" },
+  tiktok_video: { mark: "♪", color: "#111111", note: "Short video on TikTok" },
+  youtube_short: { mark: "▶", color: "#ff0000", note: "Short video on YouTube" },
+  gbp_post: { mark: "G", color: "#34a853", note: "Shows on Google Maps and Search" },
+};
+const VIDEO_PLATFORMS = ["facebook_reel", "tiktok_video", "youtube_short", "instagram_reel", "facebook_story"];
+const LANGS = { en: "English", es: "Español" };
+const TOPICS = ["Hail damage", "New roof", "Roof repair", "Free inspection", "Before and after", "Our crew at work", "Metal roof", "Storm season"];
+
+// ---------------------------------------------------------------- state
+const S = { user: null, meta: null, view: "home", wiz: null };
+const newWizard = () => ({ step: 1, mediaIds: [], filter: "all", platforms: [], languages: ["en", "es"], angle: "", postIds: [], active: 0, progress: {}, when: "tomorrow_am", custom: "", sent: 0, errors: [] });
+const root = document.getElementById("app");
+let poller = null;
 
 async function boot() {
-  try { state.meta = await api("GET", "/api/me"); state.user = state.meta.user; } catch { state.user = null; }
-  render();
+  try { S.meta = await api("GET", "/api/me"); S.user = S.meta.user; } catch { S.user = null; }
+  show();
 }
 
-function render() {
-  app.replaceChildren();
-  if (!state.user) return app.append(loginView());
-  const tabs = [["review", "Review queue"], ["media", "Media"], ["create", "New posts"], ["all", "All posts"]];
-  app.append(
-    $("header", {}, $("h1", {}, "Marva Social Studio"),
-      $("nav", {}, tabs.map(([id, label]) => $("button", { class: "tab", "aria-selected": String(state.tab === id), onclick: () => { state.tab = id; render(); } }, label))),
-      $("span", { class: "me" }, state.user, " · ", $("button", { onclick: async () => { await api("POST", "/logout"); state.user = null; render(); } }, "Sign out"))),
+function show() {
+  clearInterval(poller); poller = null;
+  root.replaceChildren();
+  if (!S.user) return root.append(loginView());
+  root.append(
+    $("header", { class: "top" },
+      $("div", { class: "logo" }, $("i"), "Marva Social Studio"),
+      $("span", { class: "sp" }),
+      S.view !== "home" && $("button", { class: "link", onclick: () => go("home") }, "Home"),
+      S.view !== "library" && $("button", { class: "link", onclick: () => go("library") }, "Photo library"),
+      $("button", { class: "link", onclick: async () => { await api("POST", "/logout"); S.user = null; show(); } }, `Sign out (${S.user})`)),
     $("main", { id: "main" }, $("p", { class: "muted" }, "Loading...")));
-  ({ review: reviewView, media: mediaView, create: createView, all: allView })[state.tab]().then((v) => document.getElementById("main").replaceChildren(...[v].flat())).catch((e) => toast(e.message));
+  const views = { home: homeView, wizard: wizardView, library: libraryView };
+  Promise.resolve(views[S.view]()).then((v) => document.getElementById("main").replaceChildren(...[v].flat(3).filter(Boolean))).catch((e) => toast(e.message));
 }
+const go = (view) => { S.view = view; window.scrollTo(0, 0); show(); };
+const rerender = () => show();
 
 function loginView() {
-  const user = $("input", { type: "text", autocomplete: "username", placeholder: "Name" });
+  const user = $("input", { type: "text", autocomplete: "username", placeholder: "Your name" });
   const pw = $("input", { type: "password", autocomplete: "current-password", placeholder: "Password" });
   const err = $("p", { class: "error" });
-  const go = async (e) => { e.preventDefault(); try { await api("POST", "/login", { user: user.value.trim(), password: pw.value }); await boot(); } catch (x) { err.textContent = x.message; } };
-  return $("form", { class: "card login", onsubmit: go }, $("h2", {}, "Marva Social Studio"), user, pw, $("button", { class: "primary", type: "submit" }, "Sign in"), err);
+  const submit = async (e) => { e.preventDefault(); try { await api("POST", "/login", { user: user.value.trim(), password: pw.value }); await boot(); } catch (x) { err.textContent = x.message; } };
+  return $("form", { class: "card login", onsubmit: submit }, $("h2", {}, "Marva Social Studio"), $("p", { class: "muted small" }, "Sign in to make posts."), user, pw, $("button", { class: "btn primary big", type: "submit" }, "Sign in"), err);
 }
 
-const label = (s) => (state.meta.postStatuses.find((x) => x.id === s) || {}).label || s;
-const platformLabel = (p) => (state.meta.platforms.find((x) => x.id === p) || {}).label || p;
-const statusPill = (s) => $("span", { class: "pill " + ({ ready_for_review: "ok", approved: "ok", scheduled: "ok", published: "ok", needs_fix: "warn", sending: "warn", failed: "bad", rejected: "bad" }[s] || "") }, label(s));
-
-async function reviewView() {
-  const [ready, fix, failed] = await Promise.all(["ready_for_review", "needs_fix", "failed"].map((s) => api("GET", "/api/posts?status=" + s)));
-  const posts = [...failed, ...fix, ...ready];
-  if (!posts.length) return $("p", { class: "muted" }, "Nothing waiting for review. New posts show up here after you create them on the New posts tab.");
-  return $("div", { class: "grid" }, posts.map(postCard));
+// ---------------------------------------------------------------- shared bits
+const thumbOf = (mediaId) => $("img", { src: `/api/media/${mediaId}/thumb`, alt: "", loading: "lazy", onerror: (e) => e.target.replaceWith($("div", { class: "ph" })) });
+const platformName = (id) => (S.meta.platforms.find((p) => p.id === id) || {}).label || id;
+const mark = (id, size = 42) => $("span", { class: "ic", style: `background:${LOOK[id]?.color || "#555"};width:${size}px;height:${size}px;font-size:${Math.round(size * 0.43)}px` }, LOOK[id]?.mark || "•");
+const statusTag = (p) => {
+  const map = { drafting: ["Writing...", ""], needs_fix: ["Needs a fix", "warn"], ready_for_review: ["Ready", "ok"], approved: ["Approved", "ok"], sending: ["Sending...", ""],
+    scheduled: [p.scheduledFor ? "Scheduled " + fmtWhen(p.scheduledFor) : "Draft in Metricool", "ok"], published: ["Posted", "ok"], failed: ["Didn't send", "bad"], rejected: ["Removed", ""] };
+  const [t, c] = map[p.status] || [p.status, ""];
+  return $("span", { class: "tag " + c }, t);
+};
+function postRow(p, action) {
+  return $("div", { class: "card item" }, thumbOf(p.mediaIds[0]),
+    $("div", { class: "body" }, $("div", {}, $("strong", {}, platformName(p.platform)), " ", $("span", { class: "tag" }, LANGS[p.language]), statusTag(p)),
+      $("p", { class: "muted small" }, p.error || p.body || "Claude is writing...")),
+    action);
 }
 
-async function allView() {
+// ---------------------------------------------------------------- home
+async function homeView() {
   const posts = await api("GET", "/api/posts");
-  if (!posts.length) return $("p", { class: "muted" }, "No posts yet.");
-  return $("div", { class: "grid" }, posts.map(postCard));
+  const waiting = posts.filter((p) => ["drafting", "needs_fix", "ready_for_review"].includes(p.status));
+  const trouble = posts.filter((p) => p.status === "failed");
+  const sent = posts.filter((p) => ["scheduled", "published", "sending", "approved"].includes(p.status)).slice(0, 12);
+  const start = () => { S.wiz = newWizard(); go("wizard"); };
+
+  // Posts made together (same photos, same minute) are checked together.
+  const batches = new Map();
+  for (const p of waiting) { const k = p.mediaIds.join(",") + "|" + p.createdAt.slice(0, 16); if (!batches.has(k)) batches.set(k, []); batches.get(k).push(p); }
+  const openBatch = (group) => { S.wiz = { ...newWizard(), step: 3, mediaIds: group[0].mediaIds, postIds: group.map((x) => x.id) }; go("wizard"); };
+
+  return [
+    $("div", { class: "card hero" },
+      $("div", { class: "txt" },
+        $("h1", {}, "Make a post"),
+        $("p", { class: "muted" }, "Pick photos, choose where it goes, check the words, and approve. Claude writes it in English and Spanish and follows the posting rules."),
+        $("div", { class: "steps-mini" }, ["Pick photos", "Choose where", "Check it", "Approve"].map((t, i) => $("span", {}, $("b", {}, i + 1), t)))),
+      $("button", { class: "btn primary big", onclick: start }, "Start a new post →")),
+    trouble.length > 0 && $("div", { class: "section" }, $("h2", {}, "Needs attention"),
+      $("div", { class: "list" }, trouble.map((p) => postRow(p, p.approvedBy && $("button", { class: "btn", onclick: async (e) => {
+        e.target.disabled = true; try { await api("POST", `/api/posts/${p.id}/retry`); toast("Sent again."); show(); } catch (x) { toast(x.message); e.target.disabled = false; } } }, "Try again"))))),
+    $("div", { class: "section" }, $("h2", {}, "Waiting for your OK"),
+      batches.size === 0 ? $("div", { class: "card empty" }, "Nothing waiting. Start a new post above.")
+        : $("div", { class: "list" }, [...batches.values()].map((group) => $("div", { class: "card item" }, thumbOf(group[0].mediaIds[0]),
+            $("div", { class: "body" }, $("strong", {}, `${group.length} post${group.length > 1 ? "s" : ""}: `, [...new Set(group.map((x) => platformName(x.platform)))].join(", ")),
+              $("p", { class: "muted small" }, group[0].body || "Claude is writing...")),
+            $("button", { class: "btn primary", onclick: () => openBatch(group) }, "Check and approve"))))),
+    $("div", { class: "section" }, $("h2", {}, "Sent to Metricool"),
+      sent.length === 0 ? $("div", { class: "card empty" }, "Nothing sent yet.") : $("div", { class: "list" }, sent.map((p) => postRow(p)))),
+  ];
 }
 
-function postCard(p) {
-  const editable = ["needs_fix", "ready_for_review", "approved"].includes(p.status);
-  const body = $("textarea", { "aria-label": "Post text" }); body.value = p.body;
-  const tag = $("input", { type: "text", "aria-label": "Topic hashtag" }); tag.value = p.topicTag;
-  const when = $("input", { type: "datetime-local", "aria-label": "Publish time (optional)" });
-  const preview = p.mediaRef
-    ? (p.mediaRef.startsWith("job:") ? $("video", { src: `/api/posts/${p.id}/preview`, controls: true, preload: "metadata" }) : $("img", { class: "preview", src: `/api/posts/${p.id}/preview`, alt: "" }))
-    : $("p", { class: "muted" }, p.status === "failed" ? "" : "Preparing the video or photo...");
-  const act = (fn) => async (e) => { e.target.disabled = true; try { await fn(); render(); } catch (x) { toast(x.message); e.target.disabled = false; } };
-  const blocking = p.violations.some((v) => v.severity === "block");
-  return $("div", { class: "card" },
-    $("div", { class: "row" }, $("strong", {}, platformLabel(p.platform)), $("span", { class: "pill" }, p.language === "es" ? "Español" : "English"), statusPill(p.status)),
-    preview,
-    p.error && $("p", { class: "error" }, p.error),
-    p.violations.length > 0 && $("ul", { class: "v" }, p.violations.map((v) => $("li", { class: v.severity }, v.message))),
-    editable ? [body, $("div", { class: "row" }, $("span", { class: "muted" }, "Topic tag #"), tag,
-      $("button", { onclick: act(() => api("PUT", `/api/posts/${p.id}`, { body: body.value, topicTag: tag.value })) }, "Save text"))] : null,
-    $("details", {}, $("summary", { class: "muted" }, "Exact text that will post"), $("pre", { class: "final" }, p.text)),
-    p.status === "ready_for_review" && $("div", { class: "row" },
-      when, $("button", { class: "primary", disabled: blocking || !p.mediaRef, onclick: act(() => api("POST", `/api/posts/${p.id}/approve`, { scheduledFor: when.value ? new Date(when.value).toISOString() : null })) },
-        "Approve and send to Metricool"),
-      $("span", { class: "muted" }, "No time = saved as a draft in Metricool.")),
-    p.status === "failed" && p.approvedBy && $("button", { onclick: act(() => api("POST", `/api/posts/${p.id}/retry`)) }, "Try sending again"),
-    !["published", "rejected", "sending", "scheduled"].includes(p.status) && $("button", { onclick: act(async () => { const reason = prompt("Why reject this post?"); if (reason) await api("POST", `/api/posts/${p.id}/reject`, { reason }); }) }, "Reject"),
-    p.approvedBy && $("p", { class: "muted" }, `Approved by ${p.approvedBy}` + (p.scheduledFor ? ` for ${new Date(p.scheduledFor).toLocaleString()}` : "")));
+// ---------------------------------------------------------------- wizard
+const STEP_NAMES = ["Pick photos", "Choose where", "Check it", "Approve"];
+const W = () => S.wiz;
+function stepper(step) {
+  return $("div", { class: "stepper" }, STEP_NAMES.map((n, i) => $("div", { class: i + 1 === step ? "on" : i + 1 < step ? "done" : "" }, $("b", {}, i + 1 < step ? "✓" : i + 1), $("span", {}, n))));
+}
+function footer(back, next) {
+  return $("div", { class: "footer" }, $("div", { class: "in" },
+    back ? $("button", { class: "btn", onclick: back.onclick }, back.label || "← Back") : $("button", { class: "btn", onclick: () => go("home") }, "Cancel"),
+    $("span", { class: "sp" }), next.note && $("span", { class: "muted small note" }, next.note),
+    $("button", { class: "btn primary big", disabled: !!next.disabled, onclick: next.onclick, id: "next" }, next.label)));
 }
 
-async function mediaView() {
+async function wizardView() {
+  if (!S.wiz) S.wiz = newWizard();
+  const steps = [null, step1, step2, step3, step4, stepDone];
+  return [W().step <= 4 && stepper(W().step), ...(await steps[W().step]())];
+}
+
+// Step 1: pick photos and videos
+async function step1() {
+  const w = W();
+  const media = (await api("GET", "/api/media?status=selected")).sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || b.createdAt.localeCompare(a.createdAt));
+  const shown = media.filter((m) => w.filter === "all" || (w.filter === "video" ? m.kind === "video" : m.kind === "photo"));
+  const count = $("span");
+  const sync = () => { count.textContent = w.mediaIds.length ? `${w.mediaIds.length} picked` : "Tap the ones you want"; const n = document.getElementById("next"); if (n) n.disabled = !w.mediaIds.length; };
+  const cards = shown.map((m) => {
+    const num = $("span", { class: "num" });
+    const card = $("button", { class: "pic", onclick: () => {
+      const i = w.mediaIds.indexOf(m.id);
+      if (i >= 0) w.mediaIds.splice(i, 1); else if (w.mediaIds.length < 12) w.mediaIds.push(m.id); else return toast("12 is the most for one post.");
+      refresh(); sync();
+    } }, thumbOf(m.id), $("span", { class: "kind" }, m.kind === "video" ? `▶ Video${m.duration ? " · " + Math.round(m.duration) + "s" : ""}` : "Photo"),
+      (m.score ?? 0) >= 85 && $("span", { class: "top" }, "★ Top pick"), num, $("div", { class: "cap" }, m.description || m.name));
+    card._num = num; card._id = m.id; return card;
+  });
+  const refresh = () => cards.forEach((c) => { const i = w.mediaIds.indexOf(c._id); c.setAttribute("aria-pressed", String(i >= 0)); c._num.textContent = i >= 0 ? i + 1 : ""; });
+  refresh(); setTimeout(sync);
+  const filt = (id, label) => $("button", { class: "chip", "aria-pressed": String(w.filter === id), onclick: () => { w.filter = id; rerender(); } }, label);
+  return [
+    $("div", { class: "step-head" }, $("h1", {}, "Which photos or videos?"), $("p", {}, "Claude picked these from the Drive folder as good to post. Tap to choose. The order you tap is the order they play.")),
+    $("div", { class: "chips" }, filt("all", `All (${media.length})`), filt("video", "Videos"), filt("photo", "Photos")),
+    media.length === 0 ? $("div", { class: "card empty" }, "No photos are ready yet. Claude is still going through the Drive folder. Check back in a few minutes.") : $("div", { class: "pics" }, cards),
+    footer(null, { label: "Next →", disabled: !w.mediaIds.length, note: count, onclick: () => {
+      if (!w.platforms.length) {
+        const enabled = S.meta.platforms.map((p) => p.id);
+        const hasVideo = media.some((m) => w.mediaIds.includes(m.id) && m.kind === "video");
+        w.platforms = (hasVideo ? ["facebook_reel", "tiktok_video", "youtube_short"] : ["facebook_post", "gbp_post"]).filter((p) => enabled.includes(p));
+      }
+      w.step = 2; window.scrollTo(0, 0); rerender();
+    } }),
+  ];
+}
+
+// Step 2: where and which language
+async function step2() {
+  const w = W();
+  const tile = (pressed, ic, title, sub, onclick) => $("button", { class: "tile", "aria-pressed": String(pressed), onclick }, ic, $("div", {}, $("div", { class: "t" }, title), $("div", { class: "s" }, sub)), $("span", { class: "box" }));
+  const toggle = (list, id) => { const i = list.indexOf(id); i >= 0 ? list.splice(i, 1) : list.push(id); rerender(); };
+  const plats = S.meta.platforms;
+  const video = plats.filter((p) => VIDEO_PLATFORMS.includes(p.id)), still = plats.filter((p) => !VIDEO_PLATFORMS.includes(p.id));
+  const platTile = (p) => tile(w.platforms.includes(p.id), mark(p.id), p.label, LOOK[p.id]?.note || "", () => toggle(w.platforms, p.id));
+  const angle = $("input", { class: "wide", type: "text", maxlength: "300", value: w.angle, placeholder: "Optional. For example: hail damage repair in McAllen", oninput: (e) => (w.angle = e.target.value) });
+  const total = w.platforms.length * w.languages.length;
+  return [
+    $("div", { class: "step-head" }, $("h1", {}, "Where should it go?"), $("p", {}, "Pick the places to post. Each place gets its own version.")),
+    $("div", { class: "group" }, $("h3", {}, "Short videos (made from your photos and clips)"), $("div", { class: "tiles" }, video.map(platTile))),
+    still.length > 0 && $("div", { class: "group" }, $("h3", {}, "Photo posts"), $("div", { class: "tiles" }, still.map(platTile))),
+    $("div", { class: "group" }, $("h3", {}, "Language"), $("div", { class: "tiles" },
+      Object.entries(LANGS).map(([id, l]) => tile(w.languages.includes(id), $("span", { class: "ic", style: "background:#5f6872" }, id.toUpperCase()), l, id === "en" ? "Post in English" : "Publicar en español", () => toggle(w.languages, id))))),
+    $("div", { class: "group" }, $("h3", {}, "What's it about? (optional)"),
+      $("div", { class: "chips" }, TOPICS.map((t) => $("button", { class: "chip", "aria-pressed": String(w.angle === t), onclick: () => { w.angle = w.angle === t ? "" : t; rerender(); } }, t))), angle),
+    footer({ onclick: () => { w.step = 1; rerender(); } }, {
+      label: total ? `Write my ${total} post${total > 1 ? "s" : ""} →` : "Pick a place", disabled: !total,
+      onclick: async (e) => {
+        e.target.disabled = true; e.target.textContent = "Starting...";
+        try {
+          const posts = await api("POST", "/api/posts", { mediaIds: w.mediaIds, platforms: w.platforms, languages: w.languages, angle: w.angle.trim() || null });
+          w.postIds = posts.map((p) => p.id); w.active = 0; w.step = 3; window.scrollTo(0, 0); rerender();
+        } catch (x) { toast(x.message); e.target.disabled = false; e.target.textContent = "Try again"; }
+      },
+    }),
+  ];
+}
+
+// Step 3: check each post while Claude writes and the video is made
+const blocked = (p) => p.violations.some((v) => v.severity === "block");
+const postReady = (pr) => pr && pr.post.status === "ready_for_review" && pr.media.state === "done" && !blocked(pr.post);
+const postState = (pr) => {
+  if (!pr) return ["spin", "Loading"];
+  const s = pr.post.status;
+  if (s === "rejected") return ["", "Removed"];
+  if (s === "drafting") return ["spin", "Writing..."];
+  if (s === "failed") return ["bad", "Problem"];
+  if (s === "needs_fix" || blocked(pr.post)) return ["bad", "Needs a fix"];
+  if (pr.media.state === "failed") return ["bad", "Video failed"];
+  if (pr.media.state !== "done") return ["spin", "Making video..."];
+  return ["ok", "Ready"];
+};
+async function loadProgress() {
+  const w = W();
+  const out = await Promise.all(w.postIds.map((id) => api("GET", `/api/posts/${id}/progress`).catch(() => null)));
+  w.postIds.forEach((id, i) => { if (out[i]) w.progress[id] = out[i]; });
+}
+async function step3() {
+  const w = W();
+  await loadProgress();
+  const live = w.postIds.filter((id) => w.progress[id]?.post.status !== "rejected");
+  if (w.active >= w.postIds.length) w.active = 0;
+  const pr = w.progress[w.postIds[w.active]];
+  const busy = live.some((id) => postState(w.progress[id])[0] === "spin");
+  const allReady = live.length > 0 && live.every((id) => postReady(w.progress[id]));
+  // Refresh while Claude works, but never while someone is typing or watching a video.
+  if (busy) poller = setInterval(() => {
+    const a = document.activeElement;
+    if (a?.tagName === "TEXTAREA" || a?.tagName === "INPUT" || [...document.querySelectorAll("video")].some((v) => !v.paused)) return;
+    rerender();
+  }, 4000);
+
+  const tabs = $("div", { class: "posts-tabs", role: "tablist" }, w.postIds.map((id, i) => {
+    const p = w.progress[id]?.post; const [dot, label] = postState(w.progress[id]);
+    return $("button", { class: "ptab", role: "tab", "aria-selected": String(i === w.active), onclick: () => { w.active = i; rerender(); } },
+      $("span", { class: "dot " + dot }), p ? `${platformName(p.platform)} · ${p.language.toUpperCase()}` : "...", $("span", { class: "muted small" }, label));
+  }));
+  const nextIdx = w.postIds.findIndex((id, i) => i > w.active && w.progress[id]?.post.status !== "rejected");
+  const note = !live.length ? "All posts removed" : allReady ? "All set" : busy ? "Claude is still working. About a minute." : "Fix the red ones, or remove them.";
+  return [
+    $("div", { class: "step-head" }, $("h1", {}, "Check your posts"), $("p", {}, "Tap each one at the top. Change any words you want, then save. Red means it breaks a posting rule and must be fixed first.")),
+    tabs,
+    pr ? postEditor(pr, nextIdx) : $("div", { class: "card empty" }, "Loading..."),
+    footer({ onclick: () => { w.step = 2; rerender(); } }, { label: "All good: next →", disabled: !allReady, note, onclick: () => { w.step = 4; window.scrollTo(0, 0); rerender(); } }),
+  ];
+}
+function postEditor(pr, nextIdx) {
+  const { post: p, media } = pr;
+  const w = W();
+  const isVideo = p.mediaRef ? p.mediaRef.startsWith("job:") : PLATFORM_IS_VIDEO(p.platform);
+  const phone = $("div", { class: "phone" + (isVideo ? "" : " square") },
+    p.status === "drafting" ? $("div", { class: "wait" }, $("span", { class: "dot spin" }), "Claude is writing this post...")
+      : media.state === "failed" ? $("div", { class: "wait" }, "The video didn't come out. ", media.error || "")
+      : media.state !== "done" ? $("div", { class: "wait" }, $("span", { class: "dot spin" }), isVideo ? "Making your video... about a minute" : "Getting the photo ready...")
+      : isVideo ? $("video", { src: `/api/posts/${p.id}/preview`, controls: true, playsinline: true, preload: "metadata" })
+      : $("img", { src: `/api/posts/${p.id}/preview`, alt: "Photo for this post" }));
+  const title = $("div", { class: "row" }, mark(p.platform, 32), $("h2", {}, `${platformName(p.platform)} · ${LANGS[p.language]}`));
+  if (p.status === "drafting") return $("div", { class: "card review" }, phone, $("div", {}, title, $("p", { class: "muted" }, "The words show up here in a moment.")));
+  if (p.status === "rejected") return $("div", { class: "card review" }, phone, $("div", {}, title, $("p", { class: "muted" }, "You removed this post. It won't be sent.")));
+
+  const editable = ["needs_fix", "ready_for_review"].includes(p.status);
+  const text = $("textarea", { class: "post", "aria-label": "Post text", value: p.body, disabled: !editable });
+  const tag = $("input", { class: "wide", type: "text", "aria-label": "Topic hashtag", value: p.topicTag, disabled: !editable, style: "max-width:260px" });
+  const save = $("button", { class: "btn primary", style: "display:none", onclick: async (e) => {
+    e.target.disabled = true; e.target.textContent = "Checking...";
+    try { await api("PUT", `/api/posts/${p.id}`, { body: text.value, topicTag: tag.value.replace(/^#/, "") }); toast("Saved and checked again."); rerender(); }
+    catch (x) { toast(x.message); e.target.disabled = false; e.target.textContent = "Save changes"; }
+  } }, "Save changes");
+  const dirty = () => { save.style.display = text.value !== p.body || tag.value !== p.topicTag ? "" : "none"; };
+  text.addEventListener("input", dirty); tag.addEventListener("input", dirty);
+  const blocks = p.violations.filter((v) => v.severity === "block"), warns = p.violations.filter((v) => v.severity !== "block");
+  const remove = $("button", { class: "link", onclick: async () => {
+    const reason = prompt("Remove this post? Say why in a few words:", "Don't need this one");
+    if (!reason) return;
+    try { await api("POST", `/api/posts/${p.id}/reject`, { reason }); rerender(); } catch (x) { toast(x.message); }
+  } }, "Remove this post");
+  return $("div", { class: "card review" }, phone,
+    $("div", {}, title,
+      p.error && $("div", { class: "problems block" }, p.error),
+      blocks.length > 0 && $("div", { class: "problems block" }, $("strong", {}, "Fix this before it can post:"), $("ul", {}, blocks.map((v) => $("li", {}, v.message)))),
+      warns.length > 0 && $("div", { class: "problems warn" }, $("strong", {}, "Double-check:"), $("ul", {}, warns.map((v) => $("li", {}, v.message)))),
+      !p.violations.length && $("div", { class: "good" }, "✓ Follows the posting rules"),
+      p.platform === "facebook_story" ? $("p", { class: "muted" }, "Stories post the video only, with no text.") : [text,
+        $("div", { class: "row", style: "margin-top:10px" }, $("span", { class: "muted small" }, "Hashtag #"), tag, save)],
+      $("details", { class: "final" }, $("summary", {}, "See exactly what will post (with phone number and hashtags)"), $("pre", {}, p.text)),
+      $("div", { class: "row", style: "margin-top:16px" },
+        nextIdx > 0 && $("button", { class: "btn", onclick: () => { w.active = nextIdx; rerender(); } }, "Next post →"),
+        $("span", { style: "flex:1" }), remove)));
+}
+const PLATFORM_IS_VIDEO = (id) => VIDEO_PLATFORMS.includes(id);
+
+// Step 4: when, then approve
+function whenISO(w) {
+  if (w.when === "draft") return null;
+  if (w.when === "custom") return w.custom ? new Date(w.custom).toISOString() : undefined;
+  const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(w.when === "tomorrow_am" ? 9 : 18, 0, 0, 0);
+  return d.toISOString();
+}
+async function step4() {
+  const w = W();
+  await loadProgress();
+  const live = w.postIds.filter((id) => postReady(w.progress[id]));
+  const opt = (id, title, sub, extra) => $("button", { class: "tile", "aria-pressed": String(w.when === id), onclick: () => { w.when = id; rerender(); } }, $("div", { class: "t" }, title), $("div", { class: "s" }, sub), extra);
+  const tmr = (h) => { const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(h, 0, 0, 0); return fmtWhen(d.toISOString()); };
+  const custom = $("input", { type: "datetime-local", value: w.custom, onchange: (e) => { w.custom = e.target.value; w.when = "custom"; rerender(); }, onclick: (e) => e.stopPropagation() });
+  const at = whenISO(w);
+  const badTime = w.when === "custom" && (!at || Date.parse(at) < Date.now() + 10 * 60e3);
+  return [
+    $("div", { class: "step-head" }, $("h1", {}, "When should it go out?"), $("p", {}, `You're approving ${live.length} post${live.length === 1 ? "" : "s"}. They go to Metricool, which posts them at that time.`)),
+    $("div", { class: "when" },
+      opt("tomorrow_am", "Tomorrow morning", tmr(9)),
+      opt("tomorrow_pm", "Tomorrow evening", tmr(18)),
+      opt("custom", "Pick a day and time", "Your choice", custom),
+      opt("draft", "Don't schedule yet", "Save as a draft in Metricool")),
+    badTime && $("p", { class: "error" }, "Pick a time at least 10 minutes from now."),
+    $("div", { class: "section" }, $("h2", {}, "Going out"), $("div", { class: "list" }, live.map((id) => postRow(w.progress[id].post)))),
+    footer({ onclick: () => { w.step = 3; rerender(); } }, {
+      label: `✓ Approve and send ${live.length}`, disabled: !live.length || badTime,
+      onclick: async (e) => {
+        e.target.disabled = true; e.target.textContent = "Sending...";
+        const when = whenISO(w); let ok = 0; const errors = [];
+        for (const id of live) {
+          const p = w.progress[id].post;
+          try { await api("POST", `/api/posts/${id}/approve`, { scheduledFor: when }); ok++; }
+          catch (x) { errors.push(`${platformName(p.platform)} (${p.language.toUpperCase()}): ${x.message}`); }
+        }
+        w.sent = ok; w.errors = errors; w.step = 5; window.scrollTo(0, 0); rerender();
+      },
+    }),
+  ];
+}
+
+async function stepDone() {
+  const w = W();
+  const at = whenISO(w);
+  return [$("div", { class: "card done-screen" },
+    $("div", { class: "check" }, "✓"),
+    $("h1", {}, w.sent ? `${w.sent} post${w.sent === 1 ? "" : "s"} sent to Metricool` : "Nothing was sent"),
+    w.sent > 0 && $("p", { class: "muted" }, at ? `They'll go out ${fmtWhen(at)}.` : "They're saved as drafts in Metricool. Schedule them there when you're ready."),
+    w.errors.length > 0 && $("div", { class: "problems block", style: "text-align:left" }, $("strong", {}, "These didn't send:"), $("ul", {}, w.errors.map((e) => $("li", {}, e)))),
+    $("div", { class: "row", style: "justify-content:center;margin-top:20px" },
+      $("button", { class: "btn primary big", onclick: () => { S.wiz = newWizard(); rerender(); } }, "Make another post"),
+      $("button", { class: "btn big", onclick: () => go("home") }, "Back home")))];
+}
+
+// ---------------------------------------------------------------- library: Claude's picks, with overrides
+async function libraryView() {
   const items = await api("GET", "/api/media");
-  const runNow = $("button", { onclick: async (e) => { e.target.disabled = true; try { await api("POST", "/api/tick"); render(); } catch (x) { toast(x.message); } } }, "Check Drive now");
-  const head = $("div", { class: "row" }, runNow, $("span", { class: "muted" }, "New files in the Drive inbox are picked up every few minutes."));
-  if (!items.length) return [head, $("p", { class: "muted" }, "No files yet.")];
-  const act = (fn) => async () => { try { await fn(); render(); } catch (x) { toast(x.message); } };
-  return [head, $("div", { class: "grid" }, items.map((m) => $("div", { class: "card" },
-    $("div", { class: "row" }, $("strong", {}, m.name), $("span", { class: "pill " + ({ selected: "ok", rejected: "bad", failed: "bad" }[m.status] || "") }, m.status), m.score != null && $("span", { class: "muted" }, `score ${m.score}`)),
-    m.description && $("p", {}, m.description),
-    m.rejectReason && $("p", { class: "muted" }, m.rejectReason),
-    $("div", { class: "row" },
-      m.status === "rejected" && $("button", { onclick: act(() => api("POST", `/api/media/${m.id}/override`, { keep: true })) }, "Use it anyway"),
-      m.status === "selected" && $("button", { onclick: act(() => api("POST", `/api/media/${m.id}/override`, { keep: false })) }, "Don't use"),
-      m.status === "failed" && $("button", { onclick: act(() => api("POST", `/api/media/${m.id}/retry`)) }, "Try again")))))];
-}
-
-async function createView() {
-  const media = await api("GET", "/api/media?status=selected");
-  if (!media.length) return $("p", { class: "muted" }, "No selected photos or videos yet. Add files to the Drive inbox, then check the Media tab.");
-  const boxes = media.map((m) => { const c = $("input", { type: "checkbox", value: m.id }); return $("label", { class: "row" }, c, `${m.kind === "video" ? "🎬" : "📷"} ${m.name}`, $("span", { class: "muted" }, m.description || "")); });
-  const plats = state.meta.platforms.map((p) => $("label", { class: "row" }, $("input", { type: "checkbox", value: p.id, checked: ["facebook_reel", "tiktok_video", "youtube_short"].includes(p.id) }), p.label));
-  const langs = [["en", "English"], ["es", "Español"]].map(([id, l]) => $("label", { class: "row" }, $("input", { type: "checkbox", value: id, checked: true }), l));
-  const angle = $("input", { type: "text", placeholder: "Optional angle, e.g. hail season, attic heat", style: "width:100%" });
-  const vals = (els) => els.map((l) => l.querySelector("input")).filter((i) => i.checked).map((i) => i.value);
-  const btn = $("button", { class: "primary", onclick: async () => {
-    btn.disabled = true; btn.textContent = "Writing posts...";
-    try { const out = await api("POST", "/api/posts", { mediaIds: vals(boxes), platforms: vals(plats), languages: vals(langs), angle: angle.value.trim() || null }); toast(`${out.length} posts created. They're in the review queue.`); state.tab = "review"; render(); }
-    catch (x) { toast(x.message); btn.disabled = false; btn.textContent = "Write posts"; }
-  } }, "Write posts");
-  return $("div", { class: "card" },
-    $("fieldset", {}, $("legend", {}, "1. Photos and videos for one post"), boxes),
-    $("fieldset", {}, $("legend", {}, "2. Where"), plats),
-    $("fieldset", {}, $("legend", {}, "3. Languages"), langs),
-    angle, btn, $("p", { class: "muted" }, "Each platform and language gets its own post. Nothing is sent until you approve it."));
+  const f = S.libFilter || "selected";
+  const inF = (m, id) => id === "all" || m.status === id || (id === "new" && m.status === "analyzing");
+  const shown = items.filter((m) => inF(m, f));
+  const n = (id) => items.filter((m) => inF(m, id)).length;
+  const chip = (id, label) => $("button", { class: "chip", "aria-pressed": String(f === id), onclick: () => { S.libFilter = id; show(); } }, label);
+  const act = (fn) => async (e) => { e.stopPropagation(); e.target.disabled = true; try { await fn(); show(); } catch (x) { toast(x.message); e.target.disabled = false; } };
+  return [
+    $("div", { class: "step-head" }, $("h1", {}, "Photo library"), $("p", {}, "Everything from the Drive folder. Claude sorts each file into good to post or skipped. If you disagree, change it here.")),
+    $("div", { class: "chips" }, chip("selected", `Good to post (${n("selected")})`), chip("rejected", `Skipped (${n("rejected")})`), chip("new", `Still sorting (${n("new")})`),
+      n("failed") > 0 && chip("failed", `Couldn't open (${n("failed")})`),
+      $("button", { class: "chip", onclick: async (e) => { e.target.disabled = true; e.target.textContent = "Checking..."; try { await api("POST", "/api/tick"); show(); } catch (x) { toast(x.message); } } }, "↻ Check Drive now")),
+    shown.length === 0 ? $("div", { class: "card empty" }, "Nothing here.") : $("div", { class: "pics" }, shown.slice(0, 300).map((m) => $("div", { class: "pic" },
+      m.sourceId ? thumbOf(m.id) : $("div", { class: "ph" }), $("span", { class: "kind" }, m.kind === "video" ? "▶ Video" : "Photo"),
+      $("div", { class: "cap" }, m.status === "rejected" ? (m.rejectReason || "Skipped") : (m.description || m.name)),
+      $("div", { style: "padding:0 10px 10px" },
+        m.status === "rejected" && $("button", { class: "btn", onclick: act(() => api("POST", `/api/media/${m.id}/override`, { keep: true })) }, "Use it anyway"),
+        m.status === "selected" && $("button", { class: "btn", onclick: act(() => api("POST", `/api/media/${m.id}/override`, { keep: false })) }, "Don't use"),
+        m.status === "failed" && $("button", { class: "btn", onclick: act(() => api("POST", `/api/media/${m.id}/retry`)) }, "Try again"))))),
+    shown.length > 300 && $("p", { class: "muted" }, `Showing 300 of ${shown.length}.`),
+  ];
 }
 
 boot();

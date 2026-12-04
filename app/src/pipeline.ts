@@ -150,6 +150,59 @@ export class Pipeline {
     return posts;
   }
 
+  /**
+   * The guided flow: posts are created at once and written in the background, so the page
+   * never waits on Claude. The page polls each post until it leaves "drafting".
+   */
+  async startPosts(input: { mediaIds: string[]; platforms: Platform[]; languages: Language[]; angle: string | null }) {
+    const posts: Post[] = [];
+    for (const platform of input.platforms)
+      for (const language of input.languages) posts.push(await this.d.studio.createPost({ mediaIds: input.mediaIds, platform, language }));
+    const work = Promise.all(
+      posts.map(async (post) => {
+        try {
+          const drafted = await draftPost({ studio: this.d.studio, repo: this.d.repo, writer: this.d.writer }, post.id, input.angle);
+          await this.prepareMedia(drafted);
+        } catch (err) {
+          this.log(`draft ${post.id}: ${(err as Error).message}`);
+        }
+      }),
+    );
+    this.background = work;
+    return posts;
+  }
+  /** For tests: the last batch of background drafting. */
+  background: Promise<unknown> = Promise.resolve();
+
+  /** Where a post's video or photo stands, in words the page can show. */
+  async mediaState(post: Post): Promise<{ state: "waiting" | "rendering" | "done" | "failed"; error: string | null }> {
+    if (!post.mediaRef) return { state: "waiting", error: null };
+    if (post.mediaRef.startsWith("source:")) return { state: "done", error: null };
+    const job = await this.d.renderer.job(post.mediaRef.slice(4));
+    if (job.status === "done") return { state: "done", error: null };
+    if (job.status === "failed") return { state: "failed", error: job.error ?? "The video failed to render." };
+    return { state: "rendering", error: null };
+  }
+
+  /** A small preview image for a media item (made once, then kept). */
+  async thumb(mediaId: string): Promise<Buffer | null> {
+    const cached = await this.d.repo.getThumb(mediaId);
+    if (cached) return cached;
+    const m = await this.d.repo.getMedia(mediaId);
+    if (!m?.sourceId) return null;
+    const [frame] = await this.d.renderer.frames(m.sourceId, 1);
+    if (!frame) return null;
+    const jpeg = Buffer.from(frame.base64, "base64");
+    await this.d.repo.setThumb(mediaId, jpeg);
+    return jpeg;
+  }
+
+  /** Writing that was cut off by a restart is marked failed so it can be redone. */
+  async failStuckDrafts(now = Date.now(), maxMinutes = 15): Promise<void> {
+    for (const p of await this.d.repo.listPosts("drafting"))
+      if (now - Date.parse(p.updatedAt) > maxMinutes * 60e3) await this.d.studio.failDraft(p.id, "Writing was interrupted. Start the post again.");
+  }
+
   /** Gives a drafted post its finished media: a rendered reel, or the photo itself. */
   async prepareMedia(post: Post): Promise<Post> {
     if (post.mediaRef || !["needs_fix", "ready_for_review"].includes(post.status)) return post;
@@ -201,6 +254,7 @@ export class Pipeline {
           if (this.d.renderer.ready && !(await this.d.renderer.ready())) return this.log("analyze: waiting for renderer v2");
           return this.analyzePending();
         }],
+        ["drafts", () => this.failStuckDrafts()],
         ["renders", async () => {
           for (const status of ["ready_for_review", "needs_fix"] as const)
             for (const p of await this.d.repo.listPosts(status)) if (!p.mediaRef) await this.prepareMedia(p);

@@ -51,3 +51,9 @@ CREATE TABLE IF NOT EXISTS ss2_events (
   at VARCHAR(32) NOT NULL,
   INDEX idx_events_subject (subject_id, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Small preview image per media item, made once on first view.
+CREATE TABLE IF NOT EXISTS ss2_thumbs (
+  media_id CHAR(36) PRIMARY KEY,
+  jpeg MEDIUMBLOB NOT NULL
+) ENGINE=InnoDB;

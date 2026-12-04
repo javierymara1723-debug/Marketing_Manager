@@ -105,3 +105,19 @@ test("analysis stops at the daily cap", async () => {
   assert.equal(await p.analyzePending(2, new Date("2026-12-05T10:00:00Z")), 2);
   assert.equal(judged, 5);
 });
+
+test("guided flow: posts come back at once, get written in the background, and report render progress", async () => {
+  const h = harness();
+  await h.pipeline.tick();
+  const video = (await h.repo.listMedia("selected")).find((m) => m.kind === "video")!;
+  const posts = await h.pipeline.startPosts({ mediaIds: [video.id], platforms: ["tiktok_video", "facebook_reel"], languages: ["en", "es"], angle: null });
+  assert.equal(posts.length, 4);
+  assert.ok(posts.every((p) => p.status === "drafting"));
+  await h.pipeline.background;
+  const done = (await Promise.all(posts.map((p) => h.repo.getPost(p.id))))!;
+  assert.ok(done.every((p) => p!.status === "ready_for_review" && p!.mediaRef));
+  assert.equal((await h.pipeline.mediaState(done[0]!)).state, "rendering");
+  h.jobs.set(done[0]!.mediaRef!.slice(4), "done");
+  assert.equal((await h.pipeline.mediaState(done[0]!)).state, "done");
+  assert.equal((await h.pipeline.thumb(video.id))!.toString("base64"), (await h.pipeline.thumb(video.id))!.toString("base64"));
+});
