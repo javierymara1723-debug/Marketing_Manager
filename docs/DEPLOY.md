@@ -34,3 +34,16 @@ cd app && npm ci && npm run check          # typecheck + tests
 node scripts/demo.ts                        # demo with fake services at http://localhost:3000
 cd ../renderer && python3 -m unittest test_renderer
 ```
+
+## YouTube finishing step (optional)
+
+Shorts upload Private through Metricool. The Studio checks Marva's channel every
+`YOUTUBE_FINISH_MINUTES` (default 30), fixes each new Private Short's description sign-off,
+category (Howto & Style), made-for-kids (No) and language, keeps Metricool's title and tags, and
+then makes it Public. Anything that breaks the Texas insurance rules stays Private and is shown
+on the home page.
+
+Env vars: `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET` (Google Cloud OAuth "Web application"
+client with redirect URI `<PUBLIC_URL>/youtube/callback`), optional `PUBLIC_URL` (defaults to
+https://studio-staging.marvaroofing.com). Then sign in and click **Connect YouTube** on the home
+page. The refresh token is stored encrypted in `ss2_settings` with a key from `SESSION_SECRET`.

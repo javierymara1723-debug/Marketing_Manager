@@ -13,6 +13,7 @@ import { Pipeline } from "./pipeline.ts";
 import { Planner } from "./plan.ts";
 import { parseUsers } from "./web/auth.ts";
 import { buildApp } from "./web/app.ts";
+import { ShortsFinisher } from "./shortsFinisher.ts";
 
 function need(name: string): string {
   const v = process.env[name];
@@ -117,10 +118,17 @@ export async function start() {
     log: (m) => console.log(`[pipeline] ${m}`),
   });
   const planner = new Planner({ repo, studio, pipeline, metricool });
+  // YouTube finishing step: on when the Google OAuth client is set (YOUTUBE_CLIENT_ID / _SECRET).
+  const e = process.env;
+  const oauth = e.YOUTUBE_CLIENT_ID && e.YOUTUBE_CLIENT_SECRET
+    ? { clientId: e.YOUTUBE_CLIENT_ID.trim(), clientSecret: e.YOUTUBE_CLIENT_SECRET.trim(), redirectUri: `${(e.PUBLIC_URL ?? "https://studio-staging.marvaroofing.com").replace(/\/$/, "")}/youtube/callback` }
+    : null;
+  const finisher = new ShortsFinisher({ repo, oauth, secret: need("SESSION_SECRET"), log: (m) => console.log(`[youtube] ${m}`) });
   const users = parseUsers(need("APP_USERS"));
   if (users.size === 0) throw new Error("APP_USERS has no users");
   const app = buildApp({
     studio, repo, pipeline, users, planner,
+    youtube: { oauth, finisher },
     preview: (ref) => renderer.previewRequest(ref),
     sessionSecret: need("SESSION_SECRET"),
     secureCookies: process.env.INSECURE_COOKIES !== "1",
@@ -150,4 +158,6 @@ export async function start() {
   const minutes = Number(process.env.TICK_MINUTES ?? 5);
   if (minutes > 0) setInterval(() => void pipeline.tick(), minutes * 60e3).unref();
   void pipeline.tick();
+  const ytMinutes = Number(process.env.YOUTUBE_FINISH_MINUTES ?? 30);
+  if (ytMinutes > 0) setInterval(() => void finisher.run(), ytMinutes * 60e3).unref();
 }

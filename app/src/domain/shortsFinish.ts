@@ -1,0 +1,113 @@
+// Finishing step for YouTube Shorts. Shorts upload Private on purpose (George, Dec 4 2026);
+// this decides the final title, description, tags and settings, and whether it is safe to make
+// the Short Public. Pure: no network, so it is easy to test.
+import { checkBody, isBlocking, PHONE, youtubeTitle, type Language } from "./rules.ts";
+
+export interface YoutubeVideo {
+  id: string;
+  title: string;
+  description: string;
+  tags: string[];
+  categoryId: string;
+  privacyStatus: "private" | "unlisted" | "public";
+  uploadStatus: string;
+  publishedAt: string;
+  durationSeconds: number;
+  madeForKids: boolean | null;
+  defaultLanguage?: string;
+}
+
+export interface FinishedShort {
+  title: string;
+  description: string;
+  tags: string[];
+  categoryId: string;
+  language: Language;
+}
+
+/** YouTube's "Howto & Style" category. */
+export const HOWTO_STYLE = "26";
+const MAX_AGE_DAYS = 7;
+const MAX_SHORT_SECONDS = 180;
+const REQUIRED_HASHTAGS = ["#Shorts", "#MarvaRoofing", "#RGV", "#956", "#McAllen"];
+const TAGS = {
+  en: ["Marva Roofing", "roofing McAllen", "roofer Rio Grande Valley", "RGV roofing", "roof repair", "roof inspection", "roof replacement", "McAllen roofer"],
+  es: ["Marva Roofing", "techos McAllen", "techero RGV", "reparación de techos", "inspección de techo", "roofing McAllen", "roofer Rio Grande Valley", "RGV roofing"],
+};
+const CONTACT = {
+  en: [`📞 Call Marva Roofing: ${PHONE}`, "marvaroofing.com", "The Valley's Trusted Roofer"],
+  es: [`📞 Llama a Marva Roofing: ${PHONE}`, "marvaroofing.com", "El techero de confianza del Valle"],
+};
+// Lines that are an old sign-off; they are replaced by the standard one.
+const SIGNOFF = /956[-.\s]?217[-.\s]?9989|marvaroofing\.com|trusted roofer|techero de confianza|^marva roofing\s*[—-]/i;
+
+/** Why a video is left alone, or null when the finishing step should handle it. */
+export function skipReason(v: YoutubeVideo, now = Date.now()): string | null {
+  if (v.privacyStatus !== "private") return "not private";
+  if (v.uploadStatus !== "processed") return "still processing";
+  if (v.durationSeconds <= 0 || v.durationSeconds > MAX_SHORT_SECONDS) return "not a Short";
+  if (now - Date.parse(v.publishedAt) > MAX_AGE_DAYS * 86400e3) return "older than 7 days";
+  const text = `${v.title} ${v.description} ${v.tags.join(" ")}`;
+  if (!/marva\s*roofing|#marvaroofing/i.test(text)) return "not a Marva Roofing reel";
+  return null;
+}
+
+export function detectLanguage(v: Pick<YoutubeVideo, "title" | "description" | "defaultLanguage">): Language {
+  if (v.defaultLanguage?.startsWith("es")) return "es";
+  if (v.defaultLanguage?.startsWith("en")) return "en";
+  const text = `${v.title} ${v.description}`.toLowerCase();
+  const es = (text.match(/[¿¡ñ]|\b(de|tu|tus|el|la|los|las|que|qué|por|para|techo|techos|tejas|llama|cómo|así)\b/g) ?? []).length;
+  const en = (text.match(/\b(the|your|you|what|why|how|this|roof|call|of|and|is)\b/g) ?? []).length;
+  return es > en ? "es" : "en";
+}
+
+/** "WHAT GOES UNDER YOUR SHINGLES?" -> "What Goes Under Your Shingles?" (English) or sentence case (Spanish). */
+function fixCaps(hook: string, language: Language): string {
+  const letters = hook.replace(/[^\p{L}]/gu, "");
+  if (!letters || letters !== letters.toUpperCase()) return hook;
+  const lower = hook.toLowerCase();
+  if (language === "es") return lower.replace(/^([¿¡]?)(\p{L})/u, (_m, p: string, c: string) => p + c.toUpperCase());
+  return lower.replace(/(^|[\s¿¡"(])(\p{L})/gu, (_m, p: string, c: string) => p + c.toUpperCase());
+}
+
+export function finishShort(v: YoutubeVideo): FinishedShort {
+  const language = detectLanguage(v);
+  // Metricool already sends the Studio's title; it is only rebuilt when the brand suffix is missing.
+  const title = /\|\s*marva roofing\s*$/i.test(v.title) && v.title.length <= 100
+    ? v.title
+    : youtubeTitle("", "", fixCaps(v.title.replace(/\s*\|\s*marva roofing\s*$/i, "").trim(), language));
+  const hook = title.replace(/\s*\|\s*marva roofing\s*$/i, "").trim();
+
+  const hashtags: string[] = [];
+  const body: string[] = [];
+  for (const raw of v.description.split("\n")) {
+    for (const h of raw.match(/#[\p{L}\p{N}_]+/gu) ?? []) hashtags.push(h);
+    const line = raw.replace(/#[\p{L}\p{N}_]+/gu, "").trim();
+    if (line && !SIGNOFF.test(line)) body.push(line);
+  }
+  if (!body.length) body.push(hook);
+  const seen = new Set<string>();
+  const tagsLine = [...REQUIRED_HASHTAGS, ...hashtags]
+    .filter((h) => !seen.has(h.toLowerCase()) && seen.add(h.toLowerCase()))
+    .slice(0, 12)
+    .join(" ");
+  const description = [body.join("\n"), CONTACT[language].join("\n"), tagsLine].join("\n\n");
+
+  // George's approved tag set (Dec 4) comes from the Metricool draft and is kept as is.
+  if (v.tags.length) return { title, description: description.slice(0, 5000), tags: v.tags, categoryId: HOWTO_STYLE, language };
+  const tagSeen = new Set<string>();
+  const tags = [...TAGS[language]]
+    .map((t) => t.trim())
+    .filter((t) => t && !tagSeen.has(t.toLowerCase()) && tagSeen.add(t.toLowerCase()));
+  // YouTube allows 500 characters of tags in total; keep it to 15 tags well under that.
+  while (tags.length > 15 || tags.join(",").length > 450) tags.pop();
+
+  return { title, description: description.slice(0, 5000), tags, categoryId: HOWTO_STYLE, language };
+}
+
+/** Texas insurance-law and brand checks on the finished text. Any problem keeps the Short Private. */
+export function finishProblems(f: FinishedShort): string[] {
+  const text = `${f.title}\n${f.description.split("\n\n")[0]}`;
+  const v = checkBody(text, f.language).filter((x) => x.rule !== "short-posts" && x.rule !== "no-links-in-body");
+  return isBlocking(v) ? v.filter((x) => x.severity === "block").map((x) => x.message) : [];
+}

@@ -10,7 +10,9 @@ import { ANALYZE_CHOICES, ANALYZE_PER_DAY_KEY, MAX_UPLOAD_BYTES, type Pipeline }
 import { DEFAULT_REEL_RULES, REEL_RULES_KEY, ReelRulesSchema } from "../domain/reelRules.ts";
 import type { Planner } from "../plan.ts";
 import { TOPICS } from "../domain/planner.ts";
-import { checkPassword, makeSession, readSession, sessionCookie } from "./auth.ts";
+import { checkPassword, makeSession, readSession, sessionCookie, COOKIE } from "./auth.ts";
+import { authUrl, exchangeCode, type OAuthApp } from "../integrations/youtube.ts";
+import type { ShortsFinisher } from "../shortsFinisher.ts";
 
 const INSTALL_KEY_SHA256 = "6f2f0173db5a6a6d1f6d173fe87c980b46c3ee30e9d4ffe86b357cb13cb8eb68";
 const INSTALL_UNTIL = Date.parse("2026-12-07T00:00:00Z");
@@ -28,6 +30,8 @@ export interface AppDeps {
   fetch?: typeof fetch;
   /** Connection checks shown on /health (no secrets, read-only). */
   healthChecks?: () => Promise<Record<string, { ok: boolean; detail: string }>>;
+  /** YouTube finishing step (Private Shorts -> fixed settings -> Public). Optional. */
+  youtube?: { oauth: OAuthApp | null; finisher: Pick<ShortsFinisher, "status" | "run" | "saveToken" | "disconnect"> };
 }
 
 /** Instagram isn't connected in Metricool yet; ENABLED_PLATFORMS=... turns platforms on or off. */
@@ -285,6 +289,36 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     return plan().send(day, userOf(req)!);
   });
   app.post("/api/tick", async () => (await deps.pipeline.tick(), { ok: true }));
+
+  // ---- YouTube: connect Marva's channel once, then Shorts are finished and published on a schedule.
+  const yt = deps.youtube;
+  const ytSecret = `${deps.sessionSecret}:youtube-state`;
+  app.get("/api/youtube", async () => (yt ? yt.finisher.status() : { configured: false, connected: false, lastRun: null }));
+  app.post("/api/youtube/run", async () => {
+    if (!yt) throw Object.assign(new Error("YouTube is not set up."), { statusCode: 409 });
+    return (await yt.finisher.run()) ?? { results: [], error: "Not connected yet, or a run is already going." };
+  });
+  app.post("/api/youtube/disconnect", async (req) => {
+    await yt?.finisher.disconnect(userOf(req)!);
+    return { ok: true };
+  });
+  // Plain page links (not /api): the session cookie is checked here, and Google's redirect back
+  // carries a signed state instead, because a SameSite=Strict cookie is not sent on that redirect.
+  app.get("/youtube/connect", async (req, reply) => {
+    const user = userOf(req);
+    if (!user) return reply.redirect("/");
+    if (!yt?.oauth) return reply.code(409).type("text/plain").send("YouTube is not set up yet: YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET are missing.");
+    return reply.redirect(authUrl(yt.oauth, makeSession(user, ytSecret)));
+  });
+  app.get("/youtube/callback", async (req, reply) => {
+    const q = req.query as { code?: string; state?: string; error?: string };
+    const user = readSession(`${COOKIE}=${q.state ?? ""}`, ytSecret);
+    if (!yt?.oauth || !user) return reply.code(400).type("text/plain").send("This sign-in link expired. Go back to the Studio and click Connect YouTube again.");
+    if (q.error || !q.code) return reply.redirect("/#youtube-cancelled");
+    await yt.finisher.saveToken(await exchangeCode(yt.oauth, q.code, deps.fetch), user);
+    void yt.finisher.run();
+    return reply.redirect("/#youtube-connected");
+  });
 
   // The private render or photo, streamed through the app for signed-in people only.
   app.get("/api/posts/:id/preview", async (req, reply: FastifyReply) => {

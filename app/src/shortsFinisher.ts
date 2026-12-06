@@ -1,0 +1,103 @@
+// Runs on its own schedule inside the Studio: finds Marva's new Private Shorts, fixes every
+// setting, then makes them Public. Replaces the Claude chat task, so it works with no one watching.
+import type { Repository } from "./db/repository.ts";
+import { finishProblems, finishShort, skipReason } from "./domain/shortsFinish.ts";
+import { openToken, sealToken, YoutubeClient, type OAuthApp } from "./integrations/youtube.ts";
+
+export const YT_TOKEN_KEY = "youtube_refresh_token";
+export const YT_LAST_RUN_KEY = "youtube_last_run";
+
+export interface FinishResult {
+  id: string;
+  title: string;
+  url: string;
+  outcome: "published" | "held" | "failed";
+  note?: string;
+}
+export interface FinishRun {
+  at: string;
+  channel?: string;
+  results: FinishResult[];
+  error?: string;
+}
+
+export interface FinisherDeps {
+  repo: Repository;
+  oauth: OAuthApp | null;
+  secret: string;
+  log?: (m: string) => void;
+  fetch?: typeof fetch;
+  now?: () => number;
+}
+
+export class ShortsFinisher {
+  private running = false;
+  private d: FinisherDeps;
+  constructor(d: FinisherDeps) {
+    this.d = d;
+  }
+
+  get configured() {
+    return this.d.oauth !== null;
+  }
+
+  async connected(): Promise<boolean> {
+    return typeof (await this.d.repo.getSetting(YT_TOKEN_KEY)) === "string";
+  }
+
+  async saveToken(refreshToken: string, actor: string) {
+    await this.d.repo.setSetting(YT_TOKEN_KEY, sealToken(refreshToken, this.d.secret), actor);
+  }
+
+  async disconnect(actor: string) {
+    await this.d.repo.setSetting(YT_TOKEN_KEY, null, actor);
+  }
+
+  async status() {
+    return {
+      configured: this.configured,
+      connected: await this.connected(),
+      lastRun: ((await this.d.repo.getSetting(YT_LAST_RUN_KEY)) as FinishRun | null) ?? null,
+    };
+  }
+
+  /** One pass. Safe to call any time; overlapping calls are skipped. */
+  async run(): Promise<FinishRun | null> {
+    if (!this.d.oauth || this.running) return null;
+    const sealed = await this.d.repo.getSetting(YT_TOKEN_KEY);
+    if (typeof sealed !== "string") return null;
+    this.running = true;
+    const run: FinishRun = { at: new Date(this.d.now?.() ?? Date.now()).toISOString(), results: [] };
+    try {
+      const yt = new YoutubeClient(this.d.oauth, openToken(sealed, this.d.secret), this.d.fetch);
+      const ch = await yt.channel();
+      run.channel = ch.title;
+      for (const v of await yt.recentUploads(ch.uploads)) {
+        if (skipReason(v, this.d.now?.()) !== null) continue;
+        const f = finishShort(v);
+        const url = `https://youtube.com/shorts/${v.id}`;
+        const problems = finishProblems(f);
+        try {
+          // Settings are always fixed; the Short only goes Public when every check passes.
+          await yt.update(v.id, { ...f, privacyStatus: problems.length ? "private" : "public" });
+          run.results.push(problems.length
+            ? { id: v.id, title: f.title, url, outcome: "held", note: `Kept Private: ${problems.join(" ")}` }
+            : { id: v.id, title: f.title, url, outcome: "published" });
+          await this.d.repo.addEvent({ subject: "post", subjectId: `youtube:${v.id}`, from: "private", to: problems.length ? "private" : "public", actor: "system", note: f.title, at: run.at });
+        } catch (err) {
+          run.results.push({ id: v.id, title: f.title, url, outcome: "failed", note: (err as Error).message });
+        }
+      }
+    } catch (err) {
+      run.error = (err as Error).message;
+    } finally {
+      this.running = false;
+    }
+    for (const r of run.results) this.d.log?.(`${r.outcome}: ${r.title} ${r.url}${r.note ? ` (${r.note})` : ""}`);
+    if (run.error) this.d.log?.(`error: ${run.error}`);
+    // Keep the last run that did something (or failed), so the page shows useful news.
+    if (run.results.length || run.error || !(await this.d.repo.getSetting(YT_LAST_RUN_KEY)))
+      await this.d.repo.setSetting(YT_LAST_RUN_KEY, run, "system");
+    return run;
+  }
+}
