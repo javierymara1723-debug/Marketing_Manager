@@ -247,6 +247,27 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     await deps.studio.retry(id, userOf(req)!);
     return deps.pipeline.send(id);
   });
+  // "Fix and try again" on Home: the text is rebuilt; posts whose time already passed go back into
+  // the posting plan (one batch, so English and Spanish stay together), the rest go to Metricool at their time.
+  app.post("/api/posts/retry", async (req) => {
+    const { postIds } = z.object({ postIds: z.array(z.string()).min(1).max(40) }).parse(req.body);
+    const actor = userOf(req)!;
+    const late: string[] = [];
+    let sent = 0;
+    const errors: string[] = [];
+    for (const id of postIds) {
+      try {
+        const p = await deps.studio.retry(id, actor);
+        if (!p.scheduledFor || Date.parse(p.scheduledFor) < Date.now() + 30 * 60e3) { late.push(id); continue; }
+        const r = await deps.pipeline.send(id);
+        if (r.status === "scheduled") sent++; else errors.push(r.error ?? r.status);
+      } catch (err) {
+        errors.push((err as Error).message);
+      }
+    }
+    const placed = late.length && deps.planner ? await deps.planner.add(late, actor).catch((err) => (errors.push((err as Error).message), [])) : [];
+    return { sent, placed, errors };
+  });
   // A person asks for a failed video again (a voiced reel is only retried when someone asks).
   app.post("/api/posts/:id/remake", async (req) => {
     const id = (req.params as { id: string }).id;

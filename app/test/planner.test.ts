@@ -256,3 +256,26 @@ test("posts planned before batches were recorded: same footage made far apart co
   assert.equal(pid(posts[2]), base(posts[0]) + "-1");
   assert.equal(pid(posts[3]), "b123");
 });
+
+test("a TikTok post that failed on 4 hashtags is rebuilt with 5 on retry and goes back into the plan", async () => {
+  const { repo, studio, planner } = await service();
+  const m = await studio.registerMedia({ driveFileId: "dx", name: "shingles.mp4", mimeType: "video/mp4" });
+  await studio.startAnalysis(m.id);
+  await studio.finishAnalysis(m.id, { keep: true, score: 80, description: "x", roofSystem: "shingles", reason: null });
+  const p = await studio.createPost({ mediaIds: [m.id], platform: "tiktok_video", language: "en" });
+  await studio.applyDraft(p.id, { body: "Before a single shingle goes on, our crew nails synthetic underlayment down. Ask your roofer what goes under yours.", topicTag: "" });
+  await studio.setMediaRef(p.id, "job:abcdefghijklmnop0042");
+  await studio.approve(p.id, "george", new Date(NOW + 3 * 3600e3).toISOString());
+  // As it was sent before the fix: the text ended with only 4 hashtags.
+  const old = (await repo.getPost(p.id))!;
+  old.text = old.text.replace(/\s#Roofing$/, "");
+  await repo.updatePost(old, old.status);
+  await studio.markSending(p.id);
+  await studio.markSendFailed(p.id, "Not sent. Platform rules: TikTok video needs exactly 5 hashtags, has 4.");
+  const again = await studio.retry(p.id, "george");
+  assert.equal(again.text.match(/#[\p{L}\p{N}_]+/gu)!.length, 5);
+  assert.ok(again.text.endsWith("#Roofing"));
+  const placed = await planner.add([p.id], "george");
+  assert.equal(placed.length, 1);
+  assert.ok(Date.parse((await repo.getPost(p.id))!.scheduledFor!) > NOW);
+});

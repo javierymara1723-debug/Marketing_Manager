@@ -147,7 +147,11 @@ const SIGNOFF = {
 export function composePost({ platform, language, body, topicTag, sitePath }: ComposeInput): string {
   const rule = PLATFORM_RULES[platform];
   if (rule.maxChars === 0) return ""; // Stories carry no caption.
-  const topic = normalizeTopicTag(topicTag);
+  // The topic tag fills the last hashtag spot. When the draft has none, or it repeats a tag that's
+  // always there (#RGV, #MarvaRoofing...), a general one takes its place so the count stays exact.
+  const always = ["#MarvaRoofing", "#RGV", "#McAllen", "#956", "#RioGrandeValley", "#Shorts"].map((t) => t.toLowerCase());
+  const given = normalizeTopicTag(topicTag);
+  const topic = given && !always.includes(given.toLowerCase()) ? given : language === "es" ? "#Techos" : "#Roofing";
   const parts = [body.trim()];
   if (rule.cta) parts.push(rule.cta[language]);
   if (platform === "gbp_post") {

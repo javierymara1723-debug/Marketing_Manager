@@ -337,6 +337,19 @@ async function homeView() {
   const sent = posts.filter((p) => ["scheduled", "published", "sending"].includes(p.status)).slice(0, 12);
   const planned = posts.filter((p) => p.status === "approved");
   const start = () => { S.wiz = newWizard(); go("wizard"); };
+  // Rebuilds the text with today's rules; a post whose time passed goes into the posting plan.
+  const retry = (ids) => async (e) => {
+    e.target.disabled = true;
+    try {
+      const r = await api("POST", "/api/posts/retry", { postIds: ids });
+      const bits = [];
+      if (r.placed.length) bits.push(`Fixed and added to the posting plan: ${r.placed.map((x) => `${LANGS[x.lang]} ${fmtWhen(x.at)}`).join(", ")}. Send that day from the Posting plan.`);
+      if (r.sent) bits.push(`${r.sent} sent to Metricool.`);
+      if (r.errors.length) bits.push(`Still a problem: ${r.errors.join(" ")}`);
+      toast(bits.join(" ") || "Done.");
+    } catch (x) { toast(x.message); }
+    show(true);
+  };
 
   // Posts made together (same photos, same minute) are checked together.
   const batches = new Map();
@@ -350,9 +363,9 @@ async function homeView() {
         $("p", { class: "muted" }, "Pick photos, choose where it goes, check the words, and approve. Claude writes it in English and Spanish and follows the posting rules."),
         $("div", { class: "steps-mini" }, ["Pick photos", "Choose where", "Check it", "Approve"].map((t, i) => $("span", {}, $("b", {}, i + 1), t)))),
       $("button", { class: "btn primary big", onclick: start }, "Start a new post →")),
-    trouble.length > 0 && $("div", { class: "section" }, $("h2", {}, "Needs attention"),
-      $("div", { class: "list" }, trouble.map((p) => postRow(p, p.approvedBy && $("button", { class: "btn", onclick: async (e) => {
-        e.target.disabled = true; try { await api("POST", `/api/posts/${p.id}/retry`); toast("Sent again."); show(); } catch (x) { toast(x.message); e.target.disabled = false; } } }, "Try again"))))),
+    trouble.length > 0 && $("div", { class: "section" }, $("div", { class: "row" }, $("h2", {}, "Needs attention"), $("span", { class: "sp" }),
+        trouble.filter((p) => p.approvedBy).length > 1 && $("button", { class: "btn primary", onclick: retry(trouble.filter((p) => p.approvedBy).map((p) => p.id)) }, `Fix and try all ${trouble.filter((p) => p.approvedBy).length} again`)),
+      $("div", { class: "list" }, trouble.map((p) => postRow(p, p.approvedBy && $("button", { class: "btn", onclick: retry([p.id]) }, "Fix and try again"))))),
     $("div", { class: "section" }, $("h2", {}, "Waiting for your OK"),
       batches.size === 0 ? $("div", { class: "card empty" }, "Nothing waiting. Start a new post above.")
         : $("div", { class: "list" }, [...batches.values()].map((group) => $("div", { class: "card item" }, thumbOf(group[0].mediaIds[0]),
