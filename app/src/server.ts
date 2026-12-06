@@ -1,6 +1,6 @@
 // Production wiring. All secrets come from Hostinger environment variables.
 import { ClaudeClient } from "./ai/claude.ts";
-import { vidiqHealth, VidiqClient, VidiqVoice } from "./integrations/vidiq.ts";
+import { vidiqHealth, VidiqClient, VidiqTitles, VidiqVoice } from "./integrations/vidiq.ts";
 import { KIT_FILES, ReelMaker } from "./reels/marvaReel.ts";
 import { ClaudeDraftWriter, ClaudeScriptWriter } from "./ai/drafts.ts";
 import { ClaudeMediaJudge } from "./ai/selection.ts";
@@ -108,6 +108,7 @@ export async function start() {
   const metricool = new MetricoolClient({ token: need("METRICOOL_TOKEN"), userId: need("METRICOOL_USER_ID"), blogId: need("METRICOOL_BLOG_ID") });
   const pipeline = new Pipeline({
     reels,
+    titles: process.env.VIDIQ_API_KEY ? new VidiqTitles(new VidiqClient(process.env.VIDIQ_API_KEY)) : undefined,
     analyzePerDay: Number(process.env.ANALYZE_PER_DAY ?? 30),
     studio,
     repo,

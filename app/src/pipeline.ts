@@ -4,7 +4,8 @@
 import type { Repository } from "./db/repository.ts";
 import type { Studio } from "./domain/studio.ts";
 import type { MediaItem, Post } from "./domain/types.ts";
-import { PLATFORM_INFO, type Language, type Platform } from "./domain/rules.ts";
+import { PLATFORM_INFO, youtubeTitle, type Language, type Platform } from "./domain/rules.ts";
+import { pickTitle } from "./domain/titlePick.ts";
 import { analyzeMedia, isEditedName, EDITED_REASON, type MediaJudge, type Precheck } from "./ai/selection.ts";
 import { judgeInspection, describeInspection, type Inspection } from "./domain/mediaQuality.ts";
 import { findDuplicate, duplicateReason, type PrintEntry } from "./domain/duplicates.ts";
@@ -76,6 +77,8 @@ export interface PipelineDeps {
     release?(jobId: string): Promise<void>;
     footage?(media: MediaItem[], language: Language, liveJobs?: Set<string>): Promise<{ detail: string }>;
   };
+  /** vidIQ title scoring for YouTube Shorts at send time. Without it, Shorts keep the AI-written title. */
+  titles?: { score(title: string): Promise<number>; suggest(input: { title: string; description: string; language: Language }): Promise<{ title: string; score: number }[]> };
   /** Most files Claude judges per day, so a big backlog can't run up cost or fill the video server's disk. */
   analyzePerDay?: number;
 }
@@ -661,9 +664,33 @@ export class Pipeline {
 
   send(postId: string) {
     return sendApproved(
-      { studio: this.d.studio, repo: this.d.repo, metricool: this.d.metricool, publishMedia: (ref) => this.d.renderer.publishRef(ref) },
+      {
+        studio: this.d.studio, repo: this.d.repo, metricool: this.d.metricool, publishMedia: (ref) => this.d.renderer.publishRef(ref),
+        pickYoutubeTitle: this.d.titles ? (p) => this.pickYoutubeTitle(p) : undefined,
+      },
       postId,
     );
+  }
+
+  /**
+   * vidIQ title pick for a Short, once per post (a retried send reuses it, so credits are spent once).
+   * Returns the title's words without " | Marva Roofing", or null to keep the post's own.
+   */
+  private async pickYoutubeTitle(post: Post): Promise<string | null> {
+    const key = `yt_title:${post.id}`;
+    const saved = (await this.d.repo.getSetting(key)) as { title: string } | null;
+    if (saved?.title) return saved.title;
+    const t = this.d.titles!;
+    const currentFull = youtubeTitle(post.body, post.hook, post.title);
+    const [score, ideas] = await Promise.all([
+      t.score(currentFull),
+      t.suggest({ title: currentFull.replace(/\s*\|\s*Marva Roofing$/i, ""), description: post.body, language: post.language }),
+    ]);
+    const pick = pickTitle({ title: currentFull, score }, ideas, post.language);
+    const words = pick.title.replace(/\s*\|\s*Marva Roofing$/i, "");
+    await this.d.repo.setSetting(key, { title: words, score: pick.score, from: pick.from, was: score }, "system");
+    this.log(`[vidiq] title for ${post.id}: "${pick.title}" ${pick.score} (${pick.from}; was ${score})`);
+    return words;
   }
 
   /** Background work. Never overlaps itself; one failing step doesn't stop the others. */

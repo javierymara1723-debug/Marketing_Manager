@@ -27,7 +27,7 @@ test("keeps Metricool's title and approved tags, rebuilds the sign-off once", ()
   const f = finishShort(short());
   assert.equal(f.title, "WHAT GOES UNDER YOUR SHINGLES? | Marva Roofing");
   assert.deepEqual(f.tags, [...YOUTUBE_TAGS]);
-  assert.equal(f.categoryId, "26");
+  assert.equal(f.categoryId, "24");
   assert.equal(f.language, "en");
   assert.equal(f.description.match(/956-217-9989/g)?.length, 1);
   assert.match(f.description, /^Here is what sits under the shingles on this job\.\n\n📞 Call Marva Roofing: 956-217-9989/);
@@ -79,11 +79,14 @@ test("finisher fixes settings then makes the Short Public", async () => {
   const run = await f.run();
   assert.equal(run?.results.length, 1);
   assert.equal(run?.results[0]!.outcome, "published");
-  assert.equal(puts.length, 1);
+  assert.equal(puts.length, 2, "settings, then paid promotion = No");
+  assert.deepEqual(puts[1], { id: "a", paidProductPlacementDetails: { hasPaidProductPlacement: false } });
   assert.equal(puts[0].id, "a");
+  assert.equal(puts[0].status.containsSyntheticMedia, false);
+  assert.equal(puts[0].snippet.defaultAudioLanguage, "en");
   assert.equal(puts[0].status.privacyStatus, "public");
   assert.equal(puts[0].status.selfDeclaredMadeForKids, false);
-  assert.equal(puts[0].snippet.categoryId, "26");
+  assert.equal(puts[0].snippet.categoryId, "24");
   assert.match(puts[0].snippet.description, /956-217-9989/);
   assert.ok(await repo.getSetting(YT_LAST_RUN_KEY));
 });
