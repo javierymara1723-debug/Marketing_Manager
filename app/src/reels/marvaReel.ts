@@ -22,7 +22,10 @@ export const KIT_KEY = "reel_kit";
 export const USAGE_KEY = "clip_usage";
 export const MUSIC_KEY = "music_usage";
 export const VOICE_KEY = "reel_voices";
+/** Longest hold: English sections wait 90 days. */
 export const REUSE_DAYS = 90;
+/** Days before a section can come back in the same language. George, Dec 6: Spanish may reuse after 14 days. */
+export const reuseDays = (language: Language) => (language === "es" ? 14 : REUSE_DAYS);
 const DAY = 86_400_000;
 
 type Src = { driveId: string; sourceId: string; seconds: number };
@@ -135,9 +138,9 @@ export class FootageError extends Error {
   }
 }
 
-/** Seconds of each video this language hasn't used in 90 days (or that a live draft holds), for messages and the log. */
+/** Seconds of each video this language hasn't used recently (or that a live draft holds), for messages and the log. */
 export function footageLeft(media: MediaItem[], language: Language, usage: ClipUse[], now: Date) {
-  const cutoff = now.getTime() - REUSE_DAYS * DAY;
+  const cutoff = now.getTime() - reuseDays(language) * DAY;
   const taken = usage.filter((u) => u.language === language && Date.parse(u.at) >= cutoff);
   const videos = media.filter((m) => m.sourceId && m.kind === "video");
   const rows = videos.map((v) => {
@@ -163,13 +166,13 @@ export function footageLeft(media: MediaItem[], language: Language, usage: ClipU
 
 /**
  * Picks a fresh section of footage for each shot. Videos first, round robin; a section used in this
- * reel, or in this language within 90 days, is never used again. Photos fill in, each once.
+ * reel, or in this language within reuseDays (90 English, 14 Spanish), is never used again. Photos fill in, each once.
  */
 export function pickShots(
   media: MediaItem[], needs: { seconds: number; motion: MarvaReelPlan["shots"][number]["motion"]; speed: 0.5 | 1; flash: boolean }[],
   language: Language, usage: ClipUse[], now: Date,
 ): { shots: MarvaReelPlan["shots"]; used: ClipUse[] } {
-  const cutoff = now.getTime() - REUSE_DAYS * DAY;
+  const cutoff = now.getTime() - reuseDays(language) * DAY;
   const taken = usage.filter((u) => u.language === language && Date.parse(u.at) >= cutoff);
   const videos = media.filter((m) => m.sourceId && m.kind === "video" && (m.duration ?? 0) >= 1.5);
   const photos = media.filter((m) => m.sourceId && m.kind === "photo");
@@ -197,7 +200,7 @@ export function pickShots(
         const f = footageLeft(media, language, usage, now);
         const lang = LANG_NAME[language] ?? language;
         throw new FootageError(
-          `Not enough fresh footage for the ${lang} reel. These clips have about ${f.left} s that ${lang} reels haven't used in the last 90 days; this reel needs about ${need} s. Press Back and add 1 or 2 more videos.`,
+          `Not enough fresh footage for the ${lang} reel. These clips have about ${f.left} s that ${lang} reels haven't used in the last ${reuseDays(language)} days; this reel needs about ${need} s. Press Back and add 1 or 2 more videos.`,
           `needs ${need}s in ${needs.length} shots; ${f.detail}`,
         );
       }
@@ -330,7 +333,7 @@ export class ReelMaker {
       Date.parse(u.at) >= now - (u.pending || !u.job ? PENDING_DAYS : REUSE_DAYS) * DAY);
   }
 
-  /** The reel's post was approved: its footage is now used for 90 days. */
+  /** The reel's post was approved: its footage is held (90 days English, 14 Spanish). */
   async commit(jobId: string): Promise<void> {
     const at = this.now().toISOString();
     const all = await this.liveUsage();

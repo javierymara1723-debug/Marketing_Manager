@@ -182,3 +182,14 @@ test("running out of footage says how much is left and how much is needed", () =
     assert.match((err as FootageError).detail, /4s left \(1 approved sections, 0 drafts\)/);
   }
 });
+
+test("Spanish can reuse a section after 14 days; English waits 90", () => {
+  const v = mk("video", 4, 1);
+  const needs = [{ seconds: 2, motion: "pushin" as const, speed: 1 as const, flash: false }];
+  const at = new Date(NOW.getTime() - 15 * 86_400_000).toISOString();
+  const used = (language: "en" | "es"): ClipUse[] => [{ driveId: v.driveFileId, language, start: 0, end: 4, at, job: "j", pending: false }];
+  assert.equal(pickShots([v], needs, "es", used("es"), NOW).shots.length, 1);
+  assert.throws(() => pickShots([v], needs, "en", used("en"), NOW), /last 90 days/);
+  const recent = [{ ...used("es")[0]!, at: new Date(NOW.getTime() - 5 * 86_400_000).toISOString() }];
+  assert.throws(() => pickShots([v], needs, "es", recent, NOW), /last 14 days/);
+});
