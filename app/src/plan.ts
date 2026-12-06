@@ -14,7 +14,7 @@ import type { Platform } from "./domain/rules.ts";
 import { PLATFORM_RULES } from "./domain/platformRules.ts";
 import type { MetricoolScheduled } from "./integrations/metricool.ts";
 import {
-  addDays, dayOf, dayProblems, moveOne, postsToMove, DEFAULT_SLOTS, langFromText, LEAD_MINUTES, PLAN_DAYS, placePiece, slotTimes,
+  addDays, dayOf, dayProblems, freeTimeOn, moveOne, postsToMove, DEFAULT_SLOTS, langFromText, LEAD_MINUTES, PLAN_DAYS, placePiece, slotTimes,
   topicFromSystems, topicFromText, TOPIC_LABEL, TOPICS, type PlanEntry, type Topic,
 } from "./domain/planner.ts";
 
@@ -343,7 +343,23 @@ export class Planner {
 
   /** A person drags a post to a time slot. Allowed even if it breaks a rule; the page then shows the warning. */
   moveTo(entryId: string, iso: string, actor: string) {
+    return this.serial(() => this.moveToUnlocked(entryId, iso, actor));
+  }
+
+  /** A person drags a post onto a day (not a time): it goes to that day's best free time. */
+  moveToDay(entryId: string, day: string, actor: string) {
     return this.serial(async () => {
+      const { from, to } = this.window();
+      const all = await this.load(from, to);
+      const taken = [...all.entries, ...all.others].filter((e) => e.id !== entryId && e.at !== null && dayOf(e.at!) === day).map((e) => e.at!);
+      const at = freeTimeOn(day, taken, this.now() + LEAD_MINUTES * 60e3);
+      if (at === null) throw new RuleError("That day has no free time left. Drop it onto a post to swap them, or pick another day.");
+      return this.moveToUnlocked(entryId, new Date(at).toISOString(), actor);
+    });
+  }
+
+  private moveToUnlocked(entryId: string, iso: string, actor: string) {
+    return (async () => {
       const at = Date.parse(iso);
       if (!(at > this.now() + LEAD_MINUTES * 60e3)) throw new RuleError("That time is too soon. Pick a later slot.");
       const { from, to } = this.window();
@@ -361,7 +377,7 @@ export class Planner {
       for (const p of all.posts.filter((p) => p.status === "approved" && `${all.pid(p)}:${p.language}` === entryId))
         await this.d.studio.reschedule(p.id, actor, new Date(at).toISOString());
       return { at: new Date(at).toISOString() };
-    });
+    })();
   }
 
   /** Moves every post on a day that breaks a spacing rule, one at a time, until the day is clean. */

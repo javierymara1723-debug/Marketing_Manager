@@ -12,6 +12,7 @@ import { buildApp } from "../src/web/app.ts";
 import { hashPassword } from "../src/web/auth.ts";
 import type { DraftRequest } from "../src/ai/drafts.ts";
 import { Performance } from "../src/performance.ts";
+import { Planner } from "../src/plan.ts";
 import type { StatRow } from "../src/integrations/metricoolStats.ts";
 
 // Sample pictures and a short clip, made with ffmpeg so the demo looks like the real thing.
@@ -108,8 +109,19 @@ const sampleRows = (): StatRow[] => {
 };
 const performance = new Performance({ repo, metricool: { stats: async () => ({ rows: sampleRows(), errors: [] }) } });
 await performance.collect(true);
+// Posting plan with a fake Metricool calendar (one post "made elsewhere" tomorrow morning).
+const tomorrowMorning = new Date(Date.now() + 86400e3);
+tomorrowMorning.setUTCHours(15, 31, 0, 0);
+const elsewhere = [{ id: "mc1", at: tomorrowMorning.toISOString(), text: "Does your metal roof pop in the heat?", networks: ["facebook"], facebookType: "POST", draft: false }];
+const planner = new Planner({
+  repo, studio, pipeline,
+  metricool: {
+    listScheduled: async () => elsewhere,
+    moveScheduled: async (id: string, at: string) => { const e = elsewhere.find((x) => x.id === id); if (e) e.at = at; return id; },
+  },
+});
 const app = buildApp({
-  performance,
+  performance, planner,
   studio, repo, pipeline, users: new Map([["demo", hashPassword("demo-password-123")]]),
   preview: (ref) => ({ url: `http://127.0.0.1:3999/${ref}`, headers: {} }), sessionSecret: "demo".repeat(8), secureCookies: false,
 });

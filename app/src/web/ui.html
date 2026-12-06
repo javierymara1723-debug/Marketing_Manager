@@ -157,6 +157,7 @@
   .ghost { position:fixed; z-index:50; pointer-events:none; background:var(--card); border:1px solid var(--line); box-shadow:0 8px 24px rgba(0,0,0,.2); border-radius:10px; padding:6px 10px; font-size:14px; }
   .open-chips { gap:6px; }
   .slotchip { font-size:14px; padding:4px 10px; }
+  .card.day.over { outline:3px dashed var(--ok); outline-offset:2px; }
   .pickup { position:sticky; top:0; z-index:6; display:flex; gap:10px; align-items:center; justify-content:space-between; background:var(--ink); color:var(--bg); padding:10px 14px; border-radius:12px; margin-bottom:12px; }
   .pickup .btn { background:var(--bg); color:var(--ink); border-color:var(--bg); }
   .res h3 { margin:0 0 8px; font-size:17px; }
@@ -748,6 +749,7 @@ const TOPIC_COLOR = { shingles: "#b45309", metal: "#475569", flat: "#0e7490", ti
 const dayName = (day) => new Date(day + "T12:00:00Z").toLocaleDateString([], { weekday: "long", month: "short", day: "numeric", timeZone: "UTC" });
 const timeOf = (iso) => new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZone: "America/Chicago" });
 const todayCT = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
+const dayOfIso = (iso) => new Date(iso).toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
 const shiftDay = (day, n) => { const d = new Date(day + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 async function planView() {
   S.planStart = S.planStart || todayCT();
@@ -789,6 +791,13 @@ async function planView() {
     } catch (x) { toast(x.message); }
     show(true);
   };
+  // Dropped on a day but not on a time: Claude picks that day's best free time.
+  const dropOnDay = async (it, day) => {
+    S.pickup = null;
+    if (day === dayOfIso(it.at)) return;
+    try { const r = await api("POST", "/api/plan/move", { entry: it.entry, day }); toast(`Moved to ${fmtWhen(r.at)}.`); } catch (x) { toast(x.message); }
+    show(true);
+  };
   // Mouse drag built from pointer events (works the same in Safari, Chrome, Firefox and Edge).
   // Phones use the ⇅ Move button and a tap instead, so the page still scrolls normally.
   const draggable = (el, it) => {
@@ -798,7 +807,9 @@ async function planView() {
       const sx = e.clientX, sy = e.clientY; let ghost = null, over = null, px = sx, py = sy, timer = 0;
       // What's under the pointer now (also after the page scrolls under a still mouse).
       const aim = () => {
-        const hit = document.elementFromPoint(px, py)?.closest("[data-drop]");
+        // A time or a post first; anywhere else on a day's card means "that day, at its best free time".
+        const under = document.elementFromPoint(px, py);
+        const hit = under?.closest("[data-drop]") || under?.closest("[data-drop-day]");
         const next = hit && hit !== el ? hit : null;
         if (next !== over) { over?.classList.remove("over"); over = next; over?.classList.add("over"); }
       };
@@ -827,7 +838,8 @@ async function planView() {
         if (!ghost) return;
         const g = ghost; ghost = null;
         g.remove(); document.body.classList.remove("dragging"); el.classList.remove("picked"); over?.classList.remove("over");
-        if (over) dropOn(it, over.dataset.drop, over.dataset.entry || null);
+        if (over?.dataset.drop) dropOn(it, over.dataset.drop, over.dataset.entry || null);
+        else if (over?.dataset.dropDay) dropOnDay(it, over.dataset.dropDay);
       };
       document.addEventListener("pointermove", move); document.addEventListener("pointerup", up); document.addEventListener("pointercancel", up);
       window.addEventListener("scroll", wheel, { passive: true });
@@ -869,7 +881,7 @@ async function planView() {
     const rows = [...d.items, ...open].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     const chips = open.length > 0 && $("div", { class: "row open-chips" }, $("span", { class: "muted small" }, S.pickup ? "Tap a time:" : "Open times:"),
       open.map((o) => dropZone(o.at, { class: "chip slotchip" + (S.pickup ? " target" : "") }, timeOf(o.at))));
-    return $("div", { class: "card day" },
+    return $("div", { class: "card day", "data-drop-day": d.day },
       $("div", { class: "day-head" }, $("h2", {}, dayName(d.day)), $("span", { class: "sp" }),
         d.fixable > 0 && $("button", { class: "btn", onclick: busy(async () => { const r = await api("POST", "/api/plan/fix-day", { day: d.day }); toast(r.moved ? `Moved ${r.moved} post${r.moved === 1 ? "" : "s"} to open slots.` + (r.stuck ? ` ${r.stuck} couldn't move.` : "") : "Nothing could be moved."); }) }, `Fix spacing (${d.fixable})`),
         d.toSend > 0 && $("button", { class: "btn primary", onclick: sendDay(d.day, d.toSend) }, `Send this day to Metricool (${d.toSend})`)),
@@ -886,7 +898,7 @@ async function planView() {
         $("li", {}, $("b", {}, "In Metricool: "), "sent. Metricool posts it at that time."),
         $("li", {}, $("b", {}, "Made elsewhere: "), "already in Metricool from another tool or by hand. Claude plans around it. Set its topic so the spacing rules can see it."),
         $("li", {}, $("b", {}, "Open slot: "), "a free time. New posts you approve go into these."),
-        $("li", {}, $("b", {}, "Moving a post yourself: "), "drag it onto an open time (or onto another post to swap them), or press ⇅ Move and then tap an open time. If the new time breaks a rule, you'll see ⚠."),
+        $("li", {}, $("b", {}, "Moving a post yourself: "), "drag it onto an open time, onto another post to swap them, or onto any other day (Claude picks that day's best free time), or press ⇅ Move and then tap an open time. If the new time breaks a rule, you'll see ⚠."),
         $("li", {}, $("b", {}, "⚠ "), "two posts are too close, or the same topic runs back to back. Press Move it (or Fix spacing for the whole day) and Claude picks a better open slot."))),
     $("div", { class: "steps-mini", style: "margin-bottom:16px" }, ["Make posts (they land here)", "Look over each day", "Send to Metricool"].map((t, i) => $("span", {}, $("b", {}, i + 1), t))),
     S.pickup && $("div", { class: "pickup" }, $("span", {}, `Moving ${S.pickup.label}. Tap an open time below.`),

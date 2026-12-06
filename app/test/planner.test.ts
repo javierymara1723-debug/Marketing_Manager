@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  addDays, dayOf, dayProblems, placePiece, slotTimes, topicFromText, zonedTime, langFromText, type PlanEntry,
+  addDays, dayOf, dayProblems, freeTimeOn, placePiece, slotTimes, topicFromText, zonedTime, langFromText, type PlanEntry,
 } from "../src/domain/planner.ts";
 
 const NOW = Date.parse("2026-12-04T18:00:00Z"); // 12:00 PM Central, Friday
@@ -305,4 +305,15 @@ test("retry keeps the video: a TikTok post that lost its video gets it back from
   assert.equal(again.mediaRef, "job:twinjobtwinjob0001");
   assert.equal(again.approvedBy, "george");
   assert.equal(again.text.match(/#[\p{L}\p{N}_]+/gu)!.length, 5);
+});
+
+test("a post dropped on a day takes a planned slot, else a free half hour an hour from others", () => {
+  const day = "2026-12-08";
+  assert.equal(fmt(freeTimeOn(day, [], 0)!), "10:30 AM");
+  const full = slotTimes(day);
+  const t = freeTimeOn(day, full, 0)!;
+  assert.ok(full.every((x) => Math.abs(x - t) >= 3600e3), fmt(t));
+  assert.equal(fmt(t), "8:00 AM");
+  const everyHour = Array.from({ length: 14 }, (_, i) => zonedTime(day, `${String(7 + i).padStart(2, "0")}:15`));
+  assert.equal(freeTimeOn(day, everyHour, 0), null);
 });

@@ -1,0 +1,163 @@
+// Browser tests of the Studio's main flows, run against the local demo (fake Drive, Claude,
+// renderer and Metricool; nothing leaves the machine). They must pass before any merge to staging.
+// Run: npm run e2e   (needs Playwright with Chromium: npx playwright install chromium)
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { spawn, type ChildProcess } from "node:child_process";
+import { createRequire } from "node:module";
+import type { Browser, Page } from "playwright";
+
+const require = createRequire(import.meta.url);
+const { chromium } = require("playwright") as typeof import("playwright");
+const PORT = 3000 + Math.floor(Math.random() * 900) + 100;
+const BASE = `http://127.0.0.1:${PORT}`;
+let server: ChildProcess;
+let browser: Browser;
+let page: Page;
+
+const api = (method: string, path: string, body?: unknown) =>
+  page.evaluate(async ([m, p, b]) => {
+    const r = await fetch(p as string, { method: m as string, headers: { "content-type": "application/json", "x-requested-with": "ss2" }, body: b === undefined ? undefined : JSON.stringify(b) });
+    return r.json();
+  }, [method, path, body] as const);
+
+before(async () => {
+  server = spawn(process.execPath, ["scripts/demo.ts"], { env: { ...process.env, PORT: String(PORT) }, stdio: ["ignore", "pipe", "inherit"] });
+  await new Promise<void>((ok, fail) => {
+    const t = setTimeout(() => fail(new Error("demo did not start")), 30_000);
+    server.stdout!.on("data", (d: Buffer) => { if (String(d).includes("Demo on")) { clearTimeout(t); ok(); } });
+  });
+  browser = await chromium.launch(process.env.PW_CHROMIUM ? { executablePath: process.env.PW_CHROMIUM } : {});
+  page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  page.on("pageerror", (e) => assert.fail(`page error: ${e.message}`));
+});
+after(async () => {
+  await browser?.close();
+  server?.kill();
+});
+
+test("sign in", async () => {
+  await page.goto(BASE);
+  const inputs = page.locator("form input");
+  await inputs.nth(0).fill("demo");
+  await inputs.nth(1).fill("wrong-password");
+  await page.click("form button[type=submit]");
+  await page.getByText(/wrong|incorrect|didn't match|not right/i).first().waitFor({ timeout: 5000 });
+  await inputs.nth(1).fill("demo-password-123");
+  await page.click("form button[type=submit]");
+  await page.getByRole("button", { name: "Start a new post →" }).waitFor();
+  // Let the demo sort its Drive files (two are good to post).
+  for (let i = 0; i < 40; i++) {
+    await api("POST", "/api/tick", {});
+    const lib = await api("GET", "/api/library");
+    if (lib.media.filter((m: any) => m.status === "selected").length >= 2) return;
+    await page.waitForTimeout(500);
+  }
+  const lib = await api("GET", "/api/library");
+  assert.fail(`the demo's files were never sorted: ${lib.media.map((m: any) => `${m.name}=${m.status}`).join(", ")}`);
+});
+
+/** The 1-2-3-4 wizard: pick, choose where, check, approve into the plan. */
+const nav = async (name: string) => {
+  const b = page.locator("header button, nav button, button.link").filter({ hasText: new RegExp(`^${name}$`) });
+  if (await b.count()) await b.first().click();
+};
+
+async function makePost(pick: number) {
+  await nav("Home");
+  await page.getByRole("button", { name: "Start a new post →" }).click();
+  await page.locator("main .pics > *").nth(pick).click();
+  await page.getByRole("button", { name: "Next →" }).click();
+  await page.getByRole("button", { name: /Write my \d+ posts?/ }).click();
+  const next = page.getByRole("button", { name: "All good: next →" });
+  await next.waitFor();
+  await page.waitForFunction(() => [...document.querySelectorAll("button")].some((b) => b.textContent === "All good: next →" && !(b as HTMLButtonElement).disabled), null, { timeout: 30_000 });
+  await next.click();
+  await page.getByText("Add to the posting plan").click();
+  await page.getByRole("button", { name: /Approve and add \d+ to the plan/ }).click();
+  await page.getByText(/added|plan/i).first().waitFor();
+}
+
+test("make two posts with the 1-2-3-4 wizard; they land in the posting plan", async () => {
+  await makePost(0);
+  // Files already in a post leave the picker, so the next one is first now.
+  await makePost(0);
+  const plan = await api("GET", "/api/plan?days=14");
+  const planned = plan.days.flatMap((d: any) => d.items).filter((i: any) => i.state === "planned");
+  assert.ok(planned.length >= 4, `expected 4 planned entries, got ${planned.length}`);
+});
+
+const openPlan = async () => {
+  await nav("Posting plan");
+  await page.locator(".slot.drag").first().waitFor();
+};
+const timeOf = (entry: string) => api("GET", "/api/plan?days=7").then((p: any) => p.days.flatMap((d: any) => d.items).find((i: any) => i.entry === entry)?.at);
+
+/** Drags with the mouse the way a person does: press, move a little, move to the target, let go. */
+async function drag(from: string, to: string) {
+  const src = page.locator(from).first(), dst = page.locator(to).first();
+  await src.scrollIntoViewIfNeeded();
+  const a = (await src.boundingBox())!;
+  await page.mouse.move(a.x + a.width / 2, a.y + 24);
+  await page.mouse.down();
+  await page.mouse.move(a.x + a.width / 2 + 12, a.y + 36, { steps: 4 });
+  await dst.scrollIntoViewIfNeeded();
+  const d = (await dst.boundingBox())!;
+  await page.mouse.move(d.x + d.width / 2, d.y + d.height / 2, { steps: 12 });
+  await page.mouse.up();
+}
+
+test("posting plan: drag a post onto an open time; it moves and is saved", async () => {
+  await openPlan();
+  const entry = (await page.locator(".slot.drag[data-entry]").first().getAttribute("data-entry"))!;
+  const target = (await page.locator(".slot.open[data-drop]").last().getAttribute("data-drop"))!;
+  await drag(`.slot.drag[data-entry="${entry}"]`, `.slot.open[data-drop="${target}"]`);
+  await page.waitForFunction(async ([e, t]) => {
+    const r = await fetch("/api/plan?days=7").then((x) => x.json());
+    return r.days.flatMap((d: any) => d.items).some((i: any) => i.entry === e && Date.parse(i.at) === Date.parse(t));
+  }, [entry, target], { timeout: 10_000 });
+  // The page shows it there too, after its quiet refresh.
+  await page.locator(`[data-entry="${entry}"]`).first().waitFor();
+  assert.equal(Date.parse(await timeOf(entry)), Date.parse(target));
+});
+
+test("posting plan: drag a post onto another post; they swap times", async () => {
+  await openPlan();
+  const rows = page.locator(".slot.drag[data-entry]");
+  assert.ok((await rows.count()) >= 2, "two movable posts");
+  const a = (await rows.nth(0).getAttribute("data-entry"))!, b = (await rows.nth(1).getAttribute("data-entry"))!;
+  const [atA, atB] = [await timeOf(a), await timeOf(b)];
+  await drag(`.slot.drag[data-entry="${a}"]`, `.slot.drag[data-entry="${b}"]`);
+  await page.waitForFunction(async ([x, y, tx, ty]) => {
+    const items = (await fetch("/api/plan?days=7").then((r) => r.json())).days.flatMap((d: any) => d.items);
+    const at = (e: string) => Date.parse(items.find((i: any) => i.entry === e)?.at);
+    return at(x as string) === Date.parse(ty as string) && at(y as string) === Date.parse(tx as string);
+  }, [a, b, atA, atB], { timeout: 10_000 });
+});
+
+test("posting plan: ⇅ Move then tap an open time (the phone way)", async () => {
+  await openPlan();
+  const entry = (await page.locator(".slot.drag[data-entry]").first().getAttribute("data-entry"))!;
+  await page.locator(`.slot.drag[data-entry="${entry}"] .grab`).click();
+  const target = (await page.locator(".slot.open[data-drop]").first().getAttribute("data-drop"))!;
+  await page.locator(`.slot.open[data-drop="${target}"]`).click();
+  await page.waitForFunction(async ([e, t]) => {
+    const r = await fetch("/api/plan?days=7").then((x) => x.json());
+    return r.days.flatMap((d: any) => d.items).some((i: any) => i.entry === e && Date.parse(i.at) === Date.parse(t));
+  }, [entry, target], { timeout: 10_000 });
+});
+
+test("posting plan: drag a post onto another day's card; it moves to a free time that day", async () => {
+  await openPlan();
+  const entry = (await page.locator(".slot.drag[data-entry]").first().getAttribute("data-entry"))!;
+  const from = new Date(await timeOf(entry)).toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
+  const days = await page.locator(".card.day[data-drop-day]").evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.dropDay!));
+  const day = days.filter((d) => d > from).at(-1)!;
+  assert.ok(day, "a later day is on the page");
+  await drag(`.slot.drag[data-entry="${entry}"]`, `.card.day[data-drop-day="${day}"] h2`);
+  await page.waitForFunction(async ([e, d]) => {
+    const r = await fetch("/api/plan?days=7").then((x) => x.json());
+    const it = r.days.flatMap((x: any) => x.items).find((i: any) => i.entry === e);
+    return it && new Date(it.at).toLocaleDateString("en-CA", { timeZone: "America/Chicago" }) === d;
+  }, [entry, day], { timeout: 10_000 });
+});

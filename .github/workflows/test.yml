@@ -19,6 +19,25 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+  browser:
+    # Signs in, makes posts with the 1-2-3-4 wizard and drags posts around the posting plan
+    # in a real (headless) Chrome, against the local demo. Nothing leaves the machine.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - run: npm ci
+      - run: npm install --no-save playwright@1.63.0
+      - run: npx playwright install --with-deps chromium
+      - run: npm run e2e
   renderer:
     runs-on: ubuntu-latest
     defaults:
