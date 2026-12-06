@@ -58,6 +58,7 @@ export interface PipelineDeps {
     make(input: { media: MediaItem[]; language: Language; caption: string; hook: string; guide: string; liveJobs?: Set<string> }): Promise<string>;
     commit?(jobId: string): Promise<void>;
     release?(jobId: string): Promise<void>;
+    footage?(media: MediaItem[], language: Language, liveJobs?: Set<string>): Promise<{ detail: string }>;
   };
   /** Most files Claude judges per day, so a big backlog can't run up cost or fill the video server's disk. */
   analyzePerDay?: number;
@@ -416,10 +417,28 @@ export class Pipeline {
       const jobId = await pending!;
       return await this.d.studio.setMediaRef(post.id, `job:${jobId}`);
     } catch (err) {
-      this.log(`media for post ${post.id}: ${(err as Error).message}`);
+      const detail = (err as { detail?: string }).detail;
+      this.log(`media for post ${post.id}: ${(err as Error).message}${detail ? ` [${detail}]` : ""}`);
       // A voiced reel costs vidIQ credits: record the failure instead of retrying every minute.
       if (this.d.reels && needsReelFor(post, media)) return this.d.studio.setMediaError(post.id, (err as Error).message).catch(() => post);
       return post;
+    }
+  }
+
+  /** Logs what footage is left for reels that failed for lack of it (run at start, to see the real numbers). */
+  async footageReport(): Promise<void> {
+    const reels = this.d.reels;
+    if (!reels?.footage) return;
+    const seen = new Set<string>();
+    const live = await this.liveJobs();
+    for (const p of await this.d.repo.listPosts()) {
+      if (p.status === "rejected" || !p.error || !/fresh footage/i.test(p.error)) continue;
+      const key = `${p.language}|${p.mediaIds.join(",")}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const media = (await Promise.all(p.mediaIds.map((id) => this.d.repo.getMedia(id)))).filter((m): m is MediaItem => !!m);
+      const f = await reels.footage(media, p.language, live);
+      this.log(`footage report for post ${p.id}: ${media.length} items (${media.map((m) => `${m.kind}${m.sourceId ? "" : " not on video server"}`).join(", ")}); ${f.detail}`);
     }
   }
 

@@ -124,6 +124,42 @@ const BODY_STYLE: [MarvaReelPlan["shots"][number]["motion"], 0.5 | 1, boolean][]
 ];
 
 const overlaps = (a: number, b: number, c: number, d: number) => a < d && c < b;
+const LANG_NAME: Record<string, string> = { en: "English", es: "Spanish" };
+
+/** A reel that ran out of unused footage. `detail` is for the log: what each clip has left. */
+export class FootageError extends Error {
+  detail: string;
+  constructor(message: string, detail: string) {
+    super(message);
+    this.detail = detail;
+  }
+}
+
+/** Seconds of each video this language hasn't used in 90 days (or that a live draft holds), for messages and the log. */
+export function footageLeft(media: MediaItem[], language: Language, usage: ClipUse[], now: Date) {
+  const cutoff = now.getTime() - REUSE_DAYS * DAY;
+  const taken = usage.filter((u) => u.language === language && Date.parse(u.at) >= cutoff);
+  const videos = media.filter((m) => m.sourceId && m.kind === "video");
+  const rows = videos.map((v) => {
+    const mine = taken.filter((u) => u.driveId === v.driveFileId && u.end > u.start);
+    // Merge the used sections, then count what's left of the clip.
+    const spans = mine.map((u) => [u.start, u.end] as [number, number]).sort((a, b) => a[0] - b[0]);
+    let used = 0, at = -1, end = -1;
+    for (const [a, b] of spans) {
+      if (a > end) { if (end > at) used += end - at; at = a; end = b; } else end = Math.max(end, b);
+    }
+    if (end > at) used += end - at;
+    const dur = v.duration ?? 0;
+    return {
+      name: v.name, seconds: dur, left: Math.max(0, Math.round((dur - Math.min(dur, used)) * 10) / 10),
+      approved: mine.filter((u) => !u.pending).length, drafts: [...new Set(mine.filter((u) => u.pending).map((u) => u.job))].length,
+    };
+  });
+  const photos = media.filter((m) => m.sourceId && m.kind === "photo").length;
+  const left = Math.round(rows.reduce((n, r) => n + r.left, 0));
+  const detail = `${language}: ${rows.map((r) => `"${r.name}" ${r.seconds}s, ${r.left}s left (${r.approved} approved sections, ${r.drafts} drafts)`).join("; ") || "no videos"}; ${photos} photos`;
+  return { left, rows, photos, detail };
+}
 
 /**
  * Picks a fresh section of footage for each shot. Videos first, round robin; a section used in this
@@ -146,7 +182,7 @@ export function pickShots(
     for (let k = 0; k < videos.length && !pick; k++) {
       const v = videos[(turn + k) % videos.length]!;
       const busy = [...taken, ...used].filter((u) => u.driveId === v.driveFileId);
-      for (let start = 0.2; start + len <= v.duration! - 0.1; start += 0.5)
+      for (let start = 0.2; start + len <= v.duration! - 0.1; start += 0.25)
         if (!busy.some((u) => overlaps(start, start + len, u.start, u.end))) {
           pick = { sourceId: v.sourceId!, start: Math.round(start * 1000) / 1000, speed: need.speed, motion: need.motion, flash: need.flash };
           used.push({ driveId: v.driveFileId, language, start: pick.start, end: Math.round((start + len) * 1000) / 1000, at: now.toISOString() });
@@ -156,7 +192,15 @@ export function pickShots(
     }
     if (!pick) {
       const p = photos.find((ph) => !used.some((u) => u.driveId === ph.driveFileId));
-      if (!p) throw new Error("Not enough fresh footage for this reel. Pick more clips (sections already used in the last 90 days are skipped).");
+      if (!p) {
+        const need = Math.round(needs.reduce((n, x) => n + x.seconds * x.speed + 0.4, 0));
+        const f = footageLeft(media, language, usage, now);
+        const lang = LANG_NAME[language] ?? language;
+        throw new FootageError(
+          `Not enough fresh footage for the ${lang} reel. These clips have about ${f.left} s that ${lang} reels haven't used in the last 90 days; this reel needs about ${need} s. Press Back and add 1 or 2 more videos.`,
+          `needs ${need}s in ${needs.length} shots; ${f.detail}`,
+        );
+      }
       pick = { sourceId: p.sourceId!, start: 0, speed: need.speed, motion: need.motion === "punch" ? "punchin" : need.motion, flash: need.flash };
       used.push({ driveId: p.driveFileId, language, start: 0, end: 0, at: now.toISOString() });
     }
@@ -269,6 +313,13 @@ export class ReelMaker {
     const jobId = await this.d.renderer.submit(plan);
     await this.d.settings.set(USAGE_KEY, [...usage, ...used.map((u) => ({ ...u, job: jobId, pending: true }))]);
     return jobId;
+  }
+
+  /** What each clip has left for this language, for the log. */
+  async footage(media: MediaItem[], language: Language, liveJobs?: Set<string>) {
+    const all = await this.liveUsage();
+    const usage = liveJobs ? all.filter((u) => !u.pending || !u.job || liveJobs.has(u.job)) : all;
+    return footageLeft(media, language, usage, this.now());
   }
 
   /** Footage that still counts: approved within 90 days, or held by a reel made in the last 2 days. */
