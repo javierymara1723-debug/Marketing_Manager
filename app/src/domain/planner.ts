@@ -31,13 +31,16 @@ const NEAR_MINUTES = 30;
 /** Two posts in a row less than this apart are "back to back". */
 export const BACK_TO_BACK_MINUTES = 120;
 
-export const TOPICS = ["shingles", "metal", "flat", "tile", "tips", "other"] as const;
+export const TOPICS = ["shingles", "metal", "stone_coated", "tile", "flat", "tpo", "gutters", "tips", "other"] as const;
 export type Topic = (typeof TOPICS)[number];
 export const TOPIC_LABEL: Record<Topic, string> = {
   shingles: "Shingles",
   metal: "Metal",
+  stone_coated: "Stone coated steel",
   flat: "Flat / commercial",
+  tpo: "TPO",
   tile: "Tile",
+  gutters: "Gutters",
   tips: "Tips & inspections",
   other: "Other",
 };
@@ -105,8 +108,11 @@ export function slotTimes(day: string, slots = DEFAULT_SLOTS): number[] {
 // ---------------------------------------------------------------- topics
 
 const TOPIC_WORDS: [Topic, RegExp][] = [
+  ["gutters", /\bgutters?\b|downspouts?|canaletas?|canal[oó]n|canalones|bajantes?/i],
+  ["stone_coated", /stone[- ]coated|acero recubierto|recubierto de piedra|revestido de piedra/i],
+  ["tpo", /\btpo\b/i],
   ["metal", /\bmetal\b|standing seam|met[aá]lico/i],
-  ["flat", /\bflat\b|plano|commercial|comercial|parapet|coping|\btpo\b|modified|modbit|membrane|membrana/i],
+  ["flat", /\bflat\b|plano|commercial|comercial|parapet|coping|modified|modbit|membrane|membrana/i],
   ["tile", /\btiles?\b|\bteja de barro\b|\bclay\b/i],
   ["shingles", /shingle|asfalt|underlayment|tejas?\b/i],
   // General advice with no roof system: inspections, costs, storms, insurance questions.

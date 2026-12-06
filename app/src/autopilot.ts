@@ -1,0 +1,248 @@
+// Autopilot service: once a day it makes tomorrow's posts (one piece per roof system, English and
+// Spanish), and on every tick it sends finished pieces to Metricool. A post that fails any check
+// (Texas insurance law, platform rules, Spanish words) or whose video fails is held back, never sent.
+// George turned approval off for these on Dec 6 2026 ("created and posted to Metricool automatically").
+import type { Repository } from "./db/repository.ts";
+import type { Post, MediaItem } from "./domain/types.ts";
+import type { Language, Platform } from "./domain/rules.ts";
+import { PLATFORM_RULES } from "./domain/platformRules.ts";
+import { addDays, dayOf, LEAD_MINUTES, slotTimes, TOPIC_LABEL, type PlanEntry, type Topic } from "./domain/planner.ts";
+import {
+  angleFor, assignTimes, AUTOPILOT_DAYS_KEY, AUTOPILOT_KEY, AUTOPILOT_SLOTS, AUTO_TOPICS, BUILD_FROM_HOUR, chooseTopics, LANGS, LEARN_AFTER_DAYS,
+  MAKING_HOURS, PHOTO_PLATFORMS, platformsWithin, readSettings, REEL_MAX_CLIPS, REEL_PLATFORMS, scoresFromGroups, stockBySystem,
+  type AutoDay, type AutoPiece, type AutopilotSettings, type Choice,
+} from "./domain/autopilot.ts";
+
+export const ACTOR = "autopilot";
+const KEEP_DAYS = 45;
+
+export interface AutopilotDeps {
+  repo: Repository;
+  pipeline: {
+    pickable(): Promise<(MediaItem & { similar: number })[]>;
+    startPosts(input: { mediaIds: string[]; platforms: Platform[]; languages: Language[]; angle: string | null }): Promise<Post[]>;
+    mediaState(post: Post): Promise<{ state: "waiting" | "rendering" | "done" | "failed"; error: string | null }>;
+    send(postId: string): Promise<Post>;
+  };
+  planner: {
+    dayLineup(day: string): Promise<PlanEntry[]>;
+    adopt(postIds: string[], at: Partial<Record<Language, string>>, topic: Topic, actor: string): Promise<{ approved: Post[]; errors: { post: Post; error: string }[] }>;
+  };
+  /** "What's working" topic groups, for the learning phase. Optional. */
+  results?: () => Promise<{ label: string; posts: number; score: number }[]>;
+  log?: (m: string) => void;
+  now?: () => number;
+}
+
+const hourCT = (t: number) => Number(new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", hour: "numeric", hourCycle: "h23" }).format(new Date(t)));
+
+export class Autopilot {
+  private d: AutopilotDeps;
+  private running = false;
+  constructor(d: AutopilotDeps) {
+    this.d = d;
+  }
+  private now() {
+    return this.d.now?.() ?? Date.now();
+  }
+  private log(m: string) {
+    this.d.log?.(m);
+  }
+
+  async settings(): Promise<AutopilotSettings> {
+    return readSettings(await this.d.repo.getSetting(AUTOPILOT_KEY).catch(() => null));
+  }
+
+  async set(change: Partial<Pick<AutopilotSettings, "on" | "topicsPerDay" | "reelsPerDay">>, actor: string): Promise<AutopilotSettings> {
+    const cur = await this.settings();
+    const next = readSettings({
+      ...cur, ...change,
+      since: change.on && !cur.on ? new Date(this.now()).toISOString() : cur.since,
+      changedBy: actor, changedAt: new Date(this.now()).toISOString(),
+    });
+    await this.d.repo.setSetting(AUTOPILOT_KEY, next, actor);
+    return next;
+  }
+
+  async days(): Promise<Record<string, AutoDay>> {
+    return ((await this.d.repo.getSetting(AUTOPILOT_DAYS_KEY).catch(() => null)) ?? {}) as Record<string, AutoDay>;
+  }
+  private async saveDays(days: Record<string, AutoDay>) {
+    const oldest = addDays(dayOf(this.now()), -KEEP_DAYS);
+    for (const k of Object.keys(days)) if (k < oldest) delete days[k];
+    await this.d.repo.setSetting(AUTOPILOT_DAYS_KEY, days, ACTOR);
+  }
+
+  /** Every tick: finish (send or hold) pieces in the making; once a day, start tomorrow's. */
+  async run(force = false): Promise<{ built: string | null; sent: number; held: number } | null> {
+    if (this.running) return null;
+    this.running = true;
+    try {
+      const s = await this.settings();
+      const sentHeld = await this.finish(s.on);
+      let built: string | null = null;
+      if (s.on && (force || hourCT(this.now()) >= BUILD_FROM_HOUR)) {
+        const day = addDays(dayOf(this.now()), 1);
+        if (!(await this.days())[day]) built = (await this.build(day, s)) ? day : null;
+      }
+      return { built, ...sentHeld };
+    } catch (err) {
+      this.log(`autopilot: ${(err as Error).message}`);
+      return null;
+    } finally {
+      this.running = false;
+    }
+  }
+
+  /** What each roof system has left, for the page. */
+  async stock() {
+    const stock = stockBySystem(await this.d.pipeline.pickable());
+    return AUTO_TOPICS.map((t) => {
+      const s = stock.get(t)!;
+      return { topic: t, label: TOPIC_LABEL[t], videos: s.videos.length, videoSeconds: Math.round(s.videos.reduce((n, v) => n + v.seconds, 0)), photos: s.photos.length };
+    });
+  }
+
+  /** Makes one day's pieces: picks the systems, the files and the times, and starts the writing. */
+  async build(day: string, s: AutopilotSettings): Promise<AutoDay | null> {
+    const days = await this.days();
+    const now = this.now();
+    const lastUsed: Partial<Record<Topic, string>> = {};
+    const lastReel: Partial<Record<Topic, string>> = {};
+    for (const d of Object.values(days).sort((a, b) => a.day.localeCompare(b.day)))
+      for (const p of d.pieces) {
+        if (p.state === "held") continue;
+        lastUsed[p.topic] = d.day;
+        if (p.kind === "reel") lastReel[p.topic] = d.day;
+      }
+    // After a week of autopilot, the numbers choose (when there are enough of them).
+    let scores: Partial<Record<Topic, number>> | null = null;
+    if (s.since && now - Date.parse(s.since) >= LEARN_AFTER_DAYS * 86400e3 && this.d.results)
+      scores = scoresFromGroups(await this.d.results().catch(() => []));
+    const pickable = await this.d.pipeline.pickable();
+    const stock = stockBySystem(pickable);
+    const { picked, skipped } = chooseTopics({ stock, lastUsed, lastReel, topicsPerDay: s.topicsPerDay, reelsPerDay: s.reelsPerDay, scores });
+
+    // Times: the free autopilot slots, around what's already on the day.
+    const lineup = await this.d.planner.dayLineup(day);
+    const earliest = now + LEAD_MINUTES * 60e3;
+    const free = slotTimes(day, AUTOPILOT_SLOTS).filter((t) => t >= earliest && !lineup.some((e) => Math.abs(e.at! - t) < 30 * 60e3));
+    const used = new Map<Platform, number>();
+    for (const e of lineup) for (const p of e.platforms) used.set(p, (used.get(p) ?? 0) + 1);
+    const caps = Object.fromEntries(Object.entries(PLATFORM_RULES).map(([k, r]) => [k, r.maxPerDay])) as Record<Platform, number>;
+
+    const plan: (Choice & { id: string; media: string[]; platforms: Platform[] })[] = [];
+    const taken = new Set<string>();
+    for (const c of picked) {
+      const st = stock.get(c.topic)!;
+      const media = c.kind === "reel"
+        ? st.videos.filter((v) => !taken.has(v.id)).slice(0, REEL_MAX_CLIPS).map((v) => v.id)
+        : st.photos.filter((p) => !taken.has(p.id)).slice(0, 1).map((p) => p.id);
+      const platforms = platformsWithin(c.kind === "reel" ? REEL_PLATFORMS : PHOTO_PLATFORMS, used, caps);
+      if (!media.length || !platforms.length) {
+        skipped.push({ topic: c.topic, why: !media.length ? "No fresh files left." : "Today's safe number of posts on those platforms is used up." });
+        continue;
+      }
+      for (const p of platforms) used.set(p, (used.get(p) ?? 0) + 2);
+      media.forEach((m) => taken.add(m));
+      plan.push({ ...c, id: `${c.topic}`, media, platforms });
+    }
+    // Fewer pieces when the day is too full to keep the posting rules.
+    let times = null as ReturnType<typeof assignTimes>;
+    while (plan.length && !(times = assignTimes(plan.map((p) => ({ id: p.id, topic: p.topic, media: p.media, platforms: p.platforms })), free, lineup))) {
+      const dropped = plan.pop()!;
+      skipped.push({ topic: dropped.topic, why: "No room left on the day that keeps the posting rules." });
+    }
+    const record: AutoDay = { day, builtAt: new Date(now).toISOString(), pieces: [], skipped, how: scores ? "results" : "rotation" };
+    for (const p of plan) {
+      const t = times!.get(p.id)!;
+      try {
+        const posts = await this.d.pipeline.startPosts({ mediaIds: p.media, platforms: p.platforms, languages: LANGS, angle: angleFor(p.topic, p.kind) });
+        record.pieces.push({
+          topic: p.topic, kind: p.kind, mediaIds: p.media, postIds: posts.map((x) => x.id),
+          at: { en: new Date(t.en).toISOString(), es: new Date(t.es).toISOString() }, state: "making", notes: [], startedAt: new Date(this.now()).toISOString(),
+        });
+      } catch (err) {
+        skipped.push({ topic: p.topic, why: `Couldn't start: ${(err as Error).message}` });
+      }
+    }
+    days[day] = record;
+    await this.saveDays(days);
+    this.log(`built ${day}: ${record.pieces.map((p) => `${p.topic} ${p.kind}`).join(", ") || "nothing"}; skipped ${skipped.map((x) => x.topic).join(", ") || "none"}`);
+    return record;
+  }
+
+  /** Sends every piece that's finished; holds back posts that failed a check or whose media failed. */
+  async finish(on = true): Promise<{ sent: number; held: number }> {
+    const days = await this.days();
+    let sent = 0, held = 0, changed = false;
+    const now = this.now();
+    for (const d of Object.values(days))
+      for (const piece of d.pieces) {
+        if (piece.state !== "making") continue;
+        const posts = (await Promise.all(piece.postIds.map((id) => this.d.repo.getPost(id)))).filter((p): p is Post => !!p);
+        const states = await Promise.all(posts.map((p) => this.d.pipeline.mediaState(p).catch(() => ({ state: "waiting" as const, error: null }))));
+        const waiting = posts.some((p, i) => p.status === "drafting" || (["ready_for_review", "approved"].includes(p.status) && ["waiting", "rendering"].includes(states[i].state)));
+        const late = now - Date.parse(piece.startedAt) > MAKING_HOURS * 3600e3;
+        if (!on) {
+          // Stopped: nothing more goes to Metricool. Its posts wait in the Studio for a person.
+          piece.state = "held";
+          piece.notes = ["Autopilot was stopped before this was sent. It's in the Studio if you want to send it yourself."];
+          held += posts.length;
+          changed = true;
+          continue;
+        }
+        if (waiting && !late) continue;
+        changed = true;
+        const notes: string[] = [];
+        const ok: Post[] = [];
+        posts.forEach((p, i) => {
+          const where = `${PLATFORM_RULES[p.platform].label} (${p.language.toUpperCase()})`;
+          if (p.status === "needs_fix") notes.push(`${where}: ${p.violations.filter((v) => v.severity === "block").map((v) => v.message).join(" ") || p.error || "a check failed."}`);
+          else if (p.status === "failed" || p.status === "rejected") notes.push(`${where}: ${p.error ?? p.status}`);
+          else if (states[i].state === "failed") notes.push(`${where}: ${states[i].error ?? "the video failed."}`);
+          else if (p.status === "drafting" || states[i].state !== "done") notes.push(`${where}: took too long to make.`);
+          else if (Date.parse(piece.at[p.language] ?? "") < now + 10 * 60e3) notes.push(`${where}: finished after its posting time.`);
+          else ok.push(p);
+        });
+        let out: Post[] = [];
+        try {
+          const r = await this.d.planner.adopt(ok.map((p) => p.id), piece.at, piece.topic, ACTOR);
+          out = r.approved;
+          for (const e of r.errors) notes.push(`${PLATFORM_RULES[e.post.platform].label} (${e.post.language.toUpperCase()}): ${e.error}`);
+        } catch (err) {
+          notes.push(`Couldn't plan it: ${(err as Error).message}`);
+        }
+        let n = 0;
+        for (const p of out) {
+          const r = await this.d.pipeline.send(p.id).catch((err: Error) => ({ ...p, status: "failed", error: err.message }) as Post);
+          if (r.status === "scheduled") n++;
+          else notes.push(`${PLATFORM_RULES[p.platform].label} (${p.language.toUpperCase()}): Metricool said ${r.error ?? r.status}`);
+        }
+        piece.notes = notes;
+        piece.state = n === 0 ? "held" : n < posts.length ? "partly_sent" : "sent";
+        sent += n;
+        held += posts.length - n;
+        this.log(`${d.day} ${piece.topic} ${piece.kind}: ${n} sent, ${posts.length - n} held${notes.length ? ` (${notes.join(" | ")})` : ""}`);
+      }
+    if (changed) await this.saveDays(days);
+    return { sent, held };
+  }
+
+  /** The Autopilot page. */
+  async view() {
+    const [s, days, stock] = await Promise.all([this.settings(), this.days(), this.stock()]);
+    const posts = new Map((await this.d.repo.listPosts()).map((p) => [p.id, p]));
+    const list = Object.values(days).sort((a, b) => b.day.localeCompare(a.day)).slice(0, 14).map((d) => ({
+      ...d,
+      pieces: d.pieces.map((p) => ({
+        ...p, label: TOPIC_LABEL[p.topic],
+        posts: p.postIds.map((id) => posts.get(id)).filter((x): x is Post => !!x).map((x) => ({ id: x.id, platform: x.platform, label: PLATFORM_RULES[x.platform].label, language: x.language, status: x.status, hook: x.hook, body: x.body.slice(0, 200) })),
+      })),
+      skipped: d.skipped.map((x) => ({ ...x, label: TOPIC_LABEL[x.topic] })),
+    }));
+    const now = this.now();
+    const learning = s.since ? Math.max(0, LEARN_AFTER_DAYS - Math.floor((now - Date.parse(s.since)) / 86400e3)) : LEARN_AFTER_DAYS;
+    return { settings: s, days: list, stock, learningInDays: learning, buildsAt: "noon", slots: AUTOPILOT_SLOTS };
+  }
+}

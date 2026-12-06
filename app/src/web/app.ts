@@ -14,6 +14,7 @@ import { checkPassword, makeSession, readSession, sessionCookie, COOKIE } from "
 import { authUrl, exchangeCode, type OAuthApp } from "../integrations/youtube.ts";
 import type { ShortsFinisher } from "../shortsFinisher.ts";
 import type { Performance } from "../performance.ts";
+import type { Autopilot } from "../autopilot.ts";
 
 /** Key for the VPS cron that keeps the Studio awake and runs its jobs (only the hash is stored here). */
 const CRON_KEY_SHA256 = "c50ec41852a65342622a70284281ab6079428227be5f6c467acd762b334b87f4";
@@ -35,6 +36,8 @@ export interface AppDeps {
   healthChecks?: () => Promise<Record<string, { ok: boolean; detail: string }>>;
   /** Post and reel numbers from Metricool ("What's working"). Optional so older tests keep working. */
   performance?: Pick<Performance, "collect" | "view">;
+  /** Automatic daily posts per roof system. Optional so older tests keep working. */
+  autopilot?: Pick<Autopilot, "view" | "set" | "run">;
   /** YouTube finishing step (Private Shorts -> fixed settings -> Public). Optional. */
   youtube?: { oauth: OAuthApp | null; finisher: Pick<ShortsFinisher, "status" | "run" | "saveToken" | "disconnect"> & Partial<Pick<ShortsFinisher, "replaceText">> };
 }
@@ -339,7 +342,18 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       deps.performance?.collect().catch((err: Error) => ({ error: err.message })) ?? null,
       deps.pipeline.tick().catch(() => {}),
     ]);
-    return { ok: true, at: new Date().toISOString(), youtube, results };
+    const autopilot = (await deps.autopilot?.run().catch((err: Error) => ({ error: err.message }))) ?? null;
+    return { ok: true, at: new Date().toISOString(), youtube, results, autopilot };
+  });
+
+  app.get("/api/autopilot", async (_req, reply) => (deps.autopilot ? deps.autopilot.view() : reply.code(404).send({ error: "Autopilot isn't set up." })));
+  app.put("/api/autopilot", async (req, reply) => {
+    if (!deps.autopilot) return reply.code(404).send({ error: "Autopilot isn't set up." });
+    const change = z.object({ on: z.boolean().optional(), topicsPerDay: z.number().int().min(1).max(5).optional(), reelsPerDay: z.number().int().min(0).max(5).optional() }).parse(req.body);
+    const settings = await deps.autopilot.set(change, userOf(req)!);
+    // Turned on: tomorrow's posts start right away instead of waiting for the afternoon.
+    if (change.on) void deps.autopilot.run(true);
+    return settings;
   });
 
   // Same key: fix one phrase in a published video's description (wording corrections George approves).

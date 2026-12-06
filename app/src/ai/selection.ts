@@ -3,13 +3,24 @@ import type { Studio } from "../domain/studio.ts";
 import type { MediaItem } from "../domain/types.ts";
 import type { ImageInput } from "./claude.ts";
 
+/** What Claude can call a file. "unknown" is stored as no roof system. */
+export const ROOF_SYSTEMS = ["shingles", "metal", "stone_coated", "tile", "flat", "tpo", "gutters", "other", "unknown"] as const;
+export const ROOF_SYSTEM_HELP =
+  "Main subject. shingles: asphalt shingles. metal: standing seam or exposed-fastener metal panels. " +
+  "stone_coated: stone-coated steel panels (metal with a granule surface, shaped like shingles, shake or tile). " +
+  "tile: clay or concrete tile. tpo: white or light gray single-ply membrane with heat-welded seams on a flat or low-slope roof. " +
+  "flat: other flat or commercial roofs (modified bitumen, built-up, coatings, parapets). " +
+  "gutters: gutters or downspouts are the main thing shown. other: something else. unknown: can't tell.";
+
 export const VerdictSchema = z.object({
   keep: z.boolean().describe("True if this is usable for Marva's social media."),
   score: z.number().describe("0 to 100. 80+ means a strong post on its own."),
   description: z
     .string()
     .describe("Plain, factual description of what is visible: roof type, materials, work stage, damage. Only what you can see."),
-  roofSystem: z.enum(["shingles", "metal", "tile", "flat", "other", "unknown"]),
+  roofSystem: z
+    .enum(ROOF_SYSTEMS)
+    .describe(ROOF_SYSTEM_HELP),
   reason: z.string().nullable().describe("If keep is false, why in one short sentence."),
   privacyConcern: z
     .boolean()
@@ -35,6 +46,8 @@ export interface MediaJudge {
   judge(input: { item: MediaItem; images: ImageInput[]; notes?: string[] }): Promise<Verdict>;
   /** A cheaper second look at files picked before the edit rule existed. */
   edited?(images: ImageInput[]): Promise<boolean>;
+  /** Just the roof system (for files sorted before the newer systems existed). */
+  system?(images: ImageInput[]): Promise<string | null>;
 }
 
 export class ClaudeMediaJudge implements MediaJudge {
@@ -62,6 +75,9 @@ export class ClaudeMediaJudge implements MediaJudge {
       effort: "low",
     });
     return r.bakedInEdits;
+  }
+  system(images: ImageInput[]) {
+    return classifyRoofSystem(this.claude, images);
   }
 }
 
@@ -116,4 +132,21 @@ export async function analyzeMedia(
   } catch (err) {
     return deps.studio.failAnalysis(item.id, err instanceof Error ? err.message : String(err));
   }
+}
+
+export const RoofSystemSchema = z.object({ roofSystem: VerdictSchema.shape.roofSystem });
+
+/** A second look at files sorted before stone coated, TPO and gutters were their own systems (Dec 6 2026). */
+export async function classifyRoofSystem(
+  claude: { structured: <T>(o: { system: string; prompt: string; schema: z.ZodType<T>; images: ImageInput[]; effort: "low" }) => Promise<T> },
+  images: ImageInput[],
+): Promise<string | null> {
+  const r = await claude.structured({
+    system: SELECTION_SYSTEM,
+    prompt: "Which roof system is the main subject of this file?",
+    schema: RoofSystemSchema,
+    images,
+    effort: "low",
+  });
+  return r.roofSystem === "unknown" ? null : r.roofSystem;
 }

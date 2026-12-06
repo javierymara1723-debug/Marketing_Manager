@@ -228,6 +228,44 @@ export class Planner {
     return [...byLang.keys()].map((id) => ({ lang: id.split(":")[1], at: new Date(placed.get(id)!).toISOString() }));
   }
 
+  /** Everything on one day (Studio posts and Metricool's own), for autopilot to plan around. */
+  dayLineup(day: string) {
+    return this.serial(async () => {
+      const { from, to } = this.window();
+      const all = await this.load(from, to);
+      return [...all.entries, ...all.others].filter((e) => e.at !== null && dayOf(e.at) === day);
+    });
+  }
+
+  /**
+   * Autopilot already chose the times: record the piece (and its topic) and approve each post for
+   * its language's time. Sending is the caller's job.
+   */
+  adopt(postIds: string[], at: Partial<Record<"en" | "es", string>>, topic: Topic, actor: string) {
+    return this.serial(async () => {
+      const posts = (await Promise.all(postIds.map((id) => this.d.repo.getPost(id)))).filter((p): p is Post => !!p);
+      const rec = await this.recorded();
+      const batch = posts.map((p) => rec[p.id]).find(Boolean) ?? "b" + randomBytes(6).toString("hex");
+      for (const p of posts) rec[p.id] = batch;
+      await this.d.repo.setSetting(PLAN_PIECES_KEY, rec, actor);
+      const topics = await this.topics();
+      topics[batch] = topic;
+      await this.d.repo.setSetting(PLAN_TOPICS_KEY, topics, actor);
+      const approved: Post[] = [];
+      const errors: { post: Post; error: string }[] = [];
+      for (const p of posts) {
+        const when = at[p.language];
+        if (!when || p.status !== "ready_for_review") continue;
+        try {
+          approved.push(await this.d.pipeline.approve(p.id, actor, when));
+        } catch (err) {
+          errors.push({ post: p, error: (err as Error).message });
+        }
+      }
+      return { approved, errors };
+    });
+  }
+
   /** Planned pieces whose time is too close or past: placed again. */
   private async replaceMissed(actor: string) {
     const { from, to } = this.window();
