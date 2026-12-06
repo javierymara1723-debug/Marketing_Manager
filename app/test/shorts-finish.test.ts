@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MemoryRepository } from "../src/db/repository.ts";
-import { detectLanguage, finishProblems, finishShort, skipReason, type YoutubeVideo } from "../src/domain/shortsFinish.ts";
+import { detectLanguage, finishProblems, finishShort, skipReason, type YoutubeVideo , needsSettingsUpdate } from "../src/domain/shortsFinish.ts";
 import { isoSeconds, openToken, sealToken } from "../src/integrations/youtube.ts";
 import { ShortsFinisher, YT_LAST_RUN_KEY } from "../src/shortsFinisher.ts";
 import { YOUTUBE_TAGS } from "../src/integrations/metricool.ts";
@@ -30,7 +30,9 @@ test("keeps Metricool's title and approved tags, rebuilds the sign-off once", ()
   assert.equal(f.categoryId, "24");
   assert.equal(f.language, "en");
   assert.equal(f.description.match(/956-217-9989/g)?.length, 1);
-  assert.match(f.description, /^Here is what sits under the shingles on this job\.\n\n📞 Call Marva Roofing: 956-217-9989/);
+  assert.match(f.description, /^Here is what sits under the shingles on this job\.\nRoofing contractor in McAllen and the Rio Grande Valley: roof repair, roof replacement and roof inspection\.\n\n📞 Call Marva Roofing: 956-217-9989/);
+  // Running it again changes nothing (no second keyword line).
+  assert.equal(finishShort(short({ description: f.description })).description, f.description);
   assert.match(f.description, /#Shorts #MarvaRoofing #RGV #956 #McAllen #Underlayment$/);
 });
 
@@ -39,6 +41,8 @@ test("Spanish Short gets the Spanish sign-off; missing suffix and tags are fille
   assert.equal(f.language, "es");
   assert.equal(f.title, "¿Qué va debajo de tus tejas? | Marva Roofing");
   assert.match(f.description, /Llama a Marva Roofing: 956-217-9989/);
+  // The title's words lead the description (vidIQ's first-lines check).
+  assert.match(f.description, /^¿Qué va debajo de tus tejas\?\nAsí se ve el techo por dentro\.\nTechos en McAllen/);
   assert.ok(f.tags.includes("techos McAllen"));
   assert.equal(detectLanguage({ title: "Is your roof leaking?", description: "" }), "en");
 });
@@ -68,7 +72,7 @@ test("finisher fixes settings then makes the Short Public", async () => {
     if (u.includes("/videos?part=snippet,status,contentDetails"))
       return json({ items: [
         { id: "a", snippet: { title: "Roof check | Marva Roofing", description: "Check your vents.", tags: ["Marva Roofing"], categoryId: "22", publishedAt: "2026-12-05T16:00:00Z" }, status: { privacyStatus: "private", uploadStatus: "processed" }, contentDetails: { duration: "PT20S" } },
-        { id: "b", snippet: { title: "Old public", description: "Marva Roofing", publishedAt: "2026-12-05T16:00:00Z" }, status: { privacyStatus: "public", uploadStatus: "processed" }, contentDetails: { duration: "PT20S" } },
+        { id: "b", snippet: { title: "Old public", description: "Marva Roofing", categoryId: "24", publishedAt: "2026-12-05T16:00:00Z" }, status: { privacyStatus: "public", uploadStatus: "processed" }, contentDetails: { duration: "PT20S" } },
       ] });
     if (init?.method === "PUT") { puts.push(JSON.parse(String(init.body))); return json({}); }
     return new Response("{}", { status: 404 });
@@ -96,4 +100,11 @@ test("Spanish Short descriptions say papel sintético", () => {
   assert.equal(f.language, "es");
   assert.match(f.description, /papel sintético/);
   assert.doesNotMatch(f.description, /bajo techo/i);
+});
+
+test("recent Public Marva Shorts on the old category get today's settings once", () => {
+  assert.equal(needsSettingsUpdate(short({ privacyStatus: "public", categoryId: "26" }), NOW), true);
+  assert.equal(needsSettingsUpdate(short({ privacyStatus: "public", categoryId: "24" }), NOW), false);
+  assert.equal(needsSettingsUpdate(short({ privacyStatus: "public", categoryId: "26", title: "Client video", description: "", tags: [] }), NOW), false);
+  assert.equal(needsSettingsUpdate(short({ privacyStatus: "public", categoryId: "26", publishedAt: "2026-10-01T00:00:00Z" }), NOW), false);
 });
