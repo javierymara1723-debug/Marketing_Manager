@@ -24,11 +24,11 @@ function addAll(pieces: PlanEntry[][], start: PlanEntry[] = []) {
 }
 const fmt = (t: number) => new Date(t).toLocaleTimeString("en-US", { timeZone: "America/Chicago", hour: "numeric", minute: "2-digit" });
 
-test("Central time slots: 7:00 AM every 1.5 h, through daylight saving", () => {
+test("Central time slots: 2 + 2 a day at the best hours, through daylight saving", () => {
   assert.equal(new Date(zonedTime("2026-12-05", "07:00")).toISOString(), "2026-12-05T13:00:00.000Z");
   assert.equal(new Date(zonedTime("2026-07-05", "07:00")).toISOString(), "2026-07-05T12:00:00.000Z");
   assert.equal(new Date(zonedTime("2027-03-14", "07:00")).toISOString(), "2027-03-14T12:00:00.000Z"); // DST starts 2 AM that day
-  assert.deepEqual(slotTimes(TOMORROW).map(fmt), ["7:00 AM", "8:30 AM", "10:00 AM", "11:30 AM", "1:00 PM", "2:30 PM", "4:00 PM", "5:30 PM"]);
+  assert.deepEqual(slotTimes(TOMORROW).map(fmt), ["10:30 AM", "1:00 PM", "4:00 PM", "6:30 PM"]);
   assert.equal(addDays("2026-12-31", 1), "2027-01-01");
   assert.equal(dayOf(Date.parse("2026-12-05T05:30:00Z")), "2026-12-04"); // 11:30 PM Central
 });

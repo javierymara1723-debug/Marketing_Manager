@@ -7,6 +7,7 @@ import type { Repository } from "../db/repository.ts";
 import { checkPost, videoTitle, youtubeTitle, type Platform } from "../domain/rules.ts";
 import { checkPlatformMedia, PLATFORM_RULES } from "../domain/platformRules.ts";
 import { zonedTime } from "../domain/planner.ts";
+import { statRequests, type StatRow } from "./metricoolStats.ts";
 
 export const TIMEZONE = "America/Chicago";
 
@@ -220,6 +221,21 @@ export class MetricoolClient {
     const body = { ...post, publicationDate: { dateTime: toLocalDateTime(iso), timezone: post.publicationDate?.timezone ?? TIMEZONE } };
     const data = await this.call("PUT", `/v2/scheduler/posts/${encodeURIComponent(id)}`, body);
     return String(data?.data?.id ?? data?.id ?? id);
+  }
+
+  /** Per-post numbers for everything published in the range (read-only). Errors are per network. */
+  async stats(fromIso: string, toIso: string): Promise<{ rows: StatRow[]; errors: string[] }> {
+    const fetchedAt = new Date().toISOString();
+    const rows: StatRow[] = [];
+    const errors: string[] = [];
+    for (const r of statRequests(fromIso, toIso)) {
+      try {
+        rows.push(...r.parse(await this.call("GET", r.path), fetchedAt));
+      } catch (err) {
+        errors.push(`${r.name}: ${(err as Error).message.slice(0, 160)}`);
+      }
+    }
+    return { rows, errors };
   }
 
   async getStatus(id: string): Promise<string | null> {

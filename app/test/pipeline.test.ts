@@ -166,7 +166,7 @@ test("Google Business link comes from the site page list; unknown pages fall bac
   await h.pipeline.background;
   const p = (await h.repo.getPost(gbp!.id))!;
   assert.equal(p.sitePath, "/roof-ventilation-mcallen/");
-  assert.match(p.text, /https:\/\/marvaroofing\.com\/roof-ventilation-mcallen\/$/);
+  assert.match(p.text, /https:\/\/marvaroofing\.com\/roof-ventilation-mcallen\/\?utm_source=google&utm_medium=organic&utm_campaign=gbp_post&utm_content=studio_en$/);
 });
 
 test("coming back from step 3 keeps reels that worked and redoes only the failed ones", async () => {

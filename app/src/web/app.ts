@@ -13,6 +13,7 @@ import { TOPICS } from "../domain/planner.ts";
 import { checkPassword, makeSession, readSession, sessionCookie, COOKIE } from "./auth.ts";
 import { authUrl, exchangeCode, type OAuthApp } from "../integrations/youtube.ts";
 import type { ShortsFinisher } from "../shortsFinisher.ts";
+import type { Performance } from "../performance.ts";
 
 /** Key for the VPS cron that keeps the Studio awake and runs its jobs (only the hash is stored here). */
 const CRON_KEY_SHA256 = "c50ec41852a65342622a70284281ab6079428227be5f6c467acd762b334b87f4";
@@ -32,6 +33,8 @@ export interface AppDeps {
   fetch?: typeof fetch;
   /** Connection checks shown on /health (no secrets, read-only). */
   healthChecks?: () => Promise<Record<string, { ok: boolean; detail: string }>>;
+  /** Post and reel numbers from Metricool ("What's working"). Optional so older tests keep working. */
+  performance?: Pick<Performance, "collect" | "view">;
   /** YouTube finishing step (Private Shorts -> fixed settings -> Public). Optional. */
   youtube?: { oauth: OAuthApp | null; finisher: Pick<ShortsFinisher, "status" | "run" | "saveToken" | "disconnect"> & Partial<Pick<ShortsFinisher, "replaceText">> };
 }
@@ -315,16 +318,28 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   });
   app.post("/api/tick", async () => (await deps.pipeline.tick(), { ok: true }));
 
+  // What's working: each post's numbers, compared fairly, turned into make-more / make-less calls.
+  app.get("/api/results", async (req) => {
+    if (!deps.performance) throw new RuleError("Results aren't set up.");
+    const { days } = z.object({ days: z.coerce.number().int().min(7).max(90).default(28) }).parse(req.query);
+    return deps.performance.view(days);
+  });
+  app.post("/api/results/refresh", async () => {
+    if (!deps.performance) throw new RuleError("Results aren't set up.");
+    return (await deps.performance.collect(true)) ?? { saved: 0, errors: ["A read is already running. Try again in a minute."] };
+  });
+
   // Hostinger stops the app after a few idle minutes, so timers alone don't run overnight.
   // A cron on the VPS calls this every 10 minutes: it wakes the app and runs the jobs.
   app.get("/cron/tick", async (req, reply) => {
     const key = String((req.query as { key?: string }).key ?? "");
     if (createHash("sha256").update(key).digest("hex") !== CRON_KEY_SHA256) return reply.code(403).send({ error: "bad key" });
-    const [youtube] = await Promise.all([
+    const [youtube, results] = await Promise.all([
       deps.youtube?.finisher.run().catch((err: Error) => ({ error: err.message })) ?? null,
+      deps.performance?.collect().catch((err: Error) => ({ error: err.message })) ?? null,
       deps.pipeline.tick().catch(() => {}),
     ]);
-    return { ok: true, at: new Date().toISOString(), youtube };
+    return { ok: true, at: new Date().toISOString(), youtube, results };
   });
 
   // Same key: fix one phrase in a published video's description (wording corrections George approves).

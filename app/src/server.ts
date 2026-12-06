@@ -14,6 +14,7 @@ import { Planner } from "./plan.ts";
 import { parseUsers } from "./web/auth.ts";
 import { buildApp } from "./web/app.ts";
 import { ShortsFinisher } from "./shortsFinisher.ts";
+import { Performance } from "./performance.ts";
 
 function need(name: string): string {
   const v = process.env[name];
@@ -124,10 +125,11 @@ export async function start() {
     ? { clientId: e.YOUTUBE_CLIENT_ID.trim(), clientSecret: e.YOUTUBE_CLIENT_SECRET.trim(), redirectUri: `${(e.PUBLIC_URL ?? "https://studio-staging.marvaroofing.com").replace(/\/$/, "")}/youtube/callback` }
     : null;
   const finisher = new ShortsFinisher({ repo, oauth, secret: need("SESSION_SECRET"), log: (m) => console.log(`[youtube] ${m}`) });
+  const performance = new Performance({ repo, metricool, log: (m) => console.log(`[results] ${m}`) });
   const users = parseUsers(need("APP_USERS"));
   if (users.size === 0) throw new Error("APP_USERS has no users");
   const app = buildApp({
-    studio, repo, pipeline, users, planner,
+    studio, repo, pipeline, users, planner, performance,
     youtube: { oauth, finisher },
     preview: (ref) => renderer.previewRequest(ref),
     sessionSecret: need("SESSION_SECRET"),
@@ -163,4 +165,5 @@ export async function start() {
   void pipeline.footageReport().catch((err) => console.log(`[pipeline] footage report: ${(err as Error).message}`));
   const ytMinutes = Number(process.env.YOUTUBE_FINISH_MINUTES ?? 30);
   if (ytMinutes > 0) setInterval(() => void finisher.run(), ytMinutes * 60e3).unref();
+  void performance.collect().catch((err) => console.log(`[results] ${(err as Error).message}`));
 }

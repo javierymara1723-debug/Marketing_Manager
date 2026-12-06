@@ -143,6 +143,14 @@ const SIGNOFF = {
   es: { call: "Llama al", ytPhone: "📞 Llama a Marva Roofing: 956-217-9989", ytTagline: "El techero de confianza del Valle" },
 } as const;
 
+/**
+ * Tracking tags on the Learn more link, so Google Analytics can tell visits (and calls or forms
+ * that follow) from Studio's Google Business posts apart from other Google traffic (George, Dec 6).
+ */
+export function gbpTracking(language: Language): string {
+  return `?utm_source=google&utm_medium=organic&utm_campaign=gbp_post&utm_content=studio_${language}`;
+}
+
 /** Builds the final post text: body + call to action + sign-off + hashtags, shaped for the platform. */
 export function composePost({ platform, language, body, topicTag, sitePath }: ComposeInput): string {
   const rule = PLATFORM_RULES[platform];
@@ -157,7 +165,7 @@ export function composePost({ platform, language, body, topicTag, sitePath }: Co
   if (platform === "gbp_post") {
     // The page link must be alone on the last line: Metricool turns it into Google's Learn more button.
     parts.push(BRAND_LINE);
-    parts.push(`${SITE}${sitePath && sitePath.startsWith("/") ? sitePath : "/"}`);
+    parts.push(`${SITE}${sitePath && sitePath.startsWith("/") ? sitePath : "/"}${gbpTracking(language)}`);
     return parts.join("\n\n");
   }
   if (platform === "youtube_short") {

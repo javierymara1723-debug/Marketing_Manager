@@ -22,7 +22,7 @@ test("every platform's composed post passes its own rules", () => {
 test("Google Business: page link alone on the last line, no phone, no hashtags, no emoji", () => {
   const input = { platform: "gbp_post" as const, language: "en" as const, body, topicTag: "Hail", sitePath: "/hail-damage-repair-mcallen/" };
   const text = composePost(input);
-  assert.match(text, /\nhttps:\/\/marvaroofing\.com\/hail-damage-repair-mcallen\/$/);
+  assert.match(text, /\nhttps:\/\/marvaroofing\.com\/hail-damage-repair-mcallen\/\?utm_source=google&utm_medium=organic&utm_campaign=gbp_post&utm_content=studio_en$/);
   assert.doesNotMatch(text, /956-217-9989|#/);
   // A link anywhere but the last line gets no Learn more button (seen on live posts), so it's blocked.
   const moved = `${body}\n\nhttps://marvaroofing.com/hail-damage-repair-mcallen/\n\nMarva Roofing`;

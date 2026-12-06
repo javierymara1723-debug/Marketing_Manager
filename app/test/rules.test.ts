@@ -55,7 +55,7 @@ test("composes a Facebook Reel with CTA, sign-off and exactly 4 hashtags", () =>
 test("Google Business posts end with the matching page and have no hashtags", () => {
   const input = { platform: "gbp_post" as const, language: "en" as const, body: "Hail can bruise shingles.", topicTag: "Hail", sitePath: "/hail-damage-repair-mcallen/" };
   const text = composePost(input);
-  assert.match(text, /\nhttps:\/\/marvaroofing\.com\/hail-damage-repair-mcallen\/$/);
+  assert.match(text, /\nhttps:\/\/marvaroofing\.com\/hail-damage-repair-mcallen\/\?utm_source=google&utm_medium=organic&utm_campaign=gbp_post&utm_content=studio_en$/);
   assert.doesNotMatch(text, /#/);
   assert.equal(isBlocking(checkPost({ ...input, text })), false);
 });

@@ -1,5 +1,6 @@
 import type { MediaItem, Post, StatusEvent } from "../domain/types.ts";
 import type { MediaStatus, PostStatus } from "../domain/status.ts";
+import type { StatRow } from "../integrations/metricoolStats.ts";
 
 /** Storage used by the app. MariaDB in production, memory in tests. */
 export interface Repository {
@@ -23,11 +24,23 @@ export interface Repository {
 
   addEvent(event: Omit<StatusEvent, "id">): Promise<void>;
   listEvents(subjectId: string): Promise<StatusEvent[]>;
+
+  /** Saves the latest numbers per published item (network + its id); a newer read replaces an older one. */
+  upsertStats(rows: StatRow[]): Promise<void>;
+  /** Items published on or after this moment. */
+  listStats(sinceIso: string): Promise<StatRow[]>;
 }
 
 const clone = <T>(v: T): T => structuredClone(v);
 
 export class MemoryRepository implements Repository {
+  stats = new Map<string, StatRow>();
+  async upsertStats(rows: StatRow[]) {
+    for (const r of rows) this.stats.set(`${r.network}:${r.networkId}`, clone(r));
+  }
+  async listStats(sinceIso: string) {
+    return [...this.stats.values()].filter((r) => (r.publishedAt ?? "") >= sinceIso).map(clone);
+  }
   private media = new Map<string, MediaItem>();
   private posts = new Map<string, Post>();
   private events: StatusEvent[] = [];

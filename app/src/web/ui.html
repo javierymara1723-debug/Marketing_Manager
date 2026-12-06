@@ -159,6 +159,17 @@
   .slotchip { font-size:14px; padding:4px 10px; }
   .pickup { position:sticky; top:0; z-index:6; display:flex; gap:10px; align-items:center; justify-content:space-between; background:var(--ink); color:var(--bg); padding:10px 14px; border-radius:12px; margin-bottom:12px; }
   .pickup .btn { background:var(--bg); color:var(--ink); border-color:var(--bg); }
+  .res h3 { margin:0 0 8px; font-size:17px; }
+  .res .card { padding:14px 16px; margin-bottom:14px; }
+  .res table { width:100%; border-collapse:collapse; font-size:15px; }
+  .res td, .res th { text-align:left; padding:6px 4px; border-bottom:1px solid var(--line); }
+  .res th { color:var(--muted); font-weight:600; font-size:13px; }
+  .res td.n, .res th.n { text-align:right; }
+  .finding { display:flex; gap:10px; align-items:flex-start; padding:6px 0; }
+  .bar { display:grid; grid-template-columns:minmax(120px,1.2fr) 2fr 70px; gap:10px; align-items:center; padding:4px 0; font-size:15px; }
+  .bar .track { background:var(--soft); border:1px solid var(--line); border-radius:999px; height:12px; overflow:hidden; }
+  .bar .fill { height:100%; background:var(--ok); }
+  .bar .fill.low { background:var(--warn); }
   .legend { padding:10px 14px; margin-bottom:12px; font-size:14px; }
   .legend summary { cursor:pointer; font-weight:600; }
   .legend ul { margin:8px 0 0; padding-left:20px; }
@@ -227,7 +238,7 @@ function show(quiet = false) {
   const main = document.getElementById("main");
   // A background refresh swaps in the new content only once it is ready: no "Loading..." flash.
   if (quiet && main && S.user) {
-    const views = { home: homeView, wizard: wizardView, library: libraryView, rules: rulesView, plan: planView };
+    const views = { home: homeView, wizard: wizardView, library: libraryView, rules: rulesView, plan: planView, results: resultsView };
     const y = window.scrollY;
     return Promise.resolve(views[S.view]()).then((v) => { main.replaceChildren(...[v].flat(3).filter(Boolean)); window.scrollTo(0, y); }).catch((e) => toast(e.message));
   }
@@ -239,11 +250,12 @@ function show(quiet = false) {
       $("span", { class: "sp" }),
       S.view !== "home" && $("button", { class: "link", onclick: () => go("home") }, "Home"),
       S.view !== "plan" && $("button", { class: "link", onclick: () => go("plan") }, "Posting plan"),
+      S.view !== "results" && $("button", { class: "link", onclick: () => go("results") }, "What's working"),
       S.view !== "library" && $("button", { class: "link", onclick: () => go("library") }, "Photo library"),
       S.view !== "rules" && $("button", { class: "link", onclick: () => go("rules") }, "Reel rules"),
       $("button", { class: "link", onclick: async () => { await api("POST", "/logout"); S.user = null; show(); } }, `Sign out (${S.user})`)),
     $("main", { id: "main" }, $("p", { class: "muted" }, "Loading...")));
-  const views = { home: homeView, wizard: wizardView, library: libraryView, rules: rulesView, plan: planView };
+  const views = { home: homeView, wizard: wizardView, library: libraryView, rules: rulesView, plan: planView, results: resultsView };
   Promise.resolve(views[S.view]()).then((v) => document.getElementById("main").replaceChildren(...[v].flat(3).filter(Boolean))).catch((e) => toast(e.message));
 }
 const go = (view) => { S.view = view; S.pickup = null; window.scrollTo(0, 0); show(); };
@@ -255,6 +267,62 @@ function loginView() {
   const err = $("p", { class: "error" });
   const submit = async (e) => { e.preventDefault(); try { await api("POST", "/login", { user: user.value.trim(), password: pw.value }); await boot(); } catch (x) { err.textContent = x.message; } };
   return $("form", { class: "card login", onsubmit: submit }, $("h2", {}, "Marva Social Studio"), $("p", { class: "muted small" }, "Sign in to make posts."), user, pw, $("button", { class: "btn primary big", type: "submit" }, "Sign in"), err);
+}
+
+
+// ---------------------------------------------------------------- what's working
+// Each post's numbers (from Metricool), compared with a typical post on the same platform, so the
+// office can see what to make more and less of. 1.0x = typical.
+async function resultsView() {
+  S.resDays = S.resDays || 28;
+  const r = await api("GET", `/api/results?days=${S.resDays}`);
+  const x = (n) => (n >= 1 ? `${Math.round(n * 10) / 10}×` : `${Math.round(n * 100)}%`);
+  const refresh = async (e) => {
+    e.target.disabled = true;
+    try { const out = await api("POST", "/api/results/refresh"); toast(out.errors?.length ? `Updated ${out.saved}. Problems: ${out.errors.join(" ")}` : `Updated ${out.saved} posts.`); } catch (err) { toast(err.message); }
+    show(true);
+  };
+  const bars = (title, groups, note) => groups.length ? $("div", { class: "card" }, $("h3", {}, title), note && $("p", { class: "muted small" }, note),
+    groups.map((g) => $("div", { class: "bar" },
+      $("span", {}, g.label, $("span", { class: "muted small" }, ` · ${g.posts}`)),
+      $("div", { class: "track" }, $("div", { class: "fill" + (g.score < 0.8 ? " low" : ""), style: `width:${Math.min(100, Math.round(g.score / 3 * 100))}%` })),
+      $("b", {}, x(g.score))))) : null;
+  const list = (title, items) => items.length ? $("div", { class: "card" }, $("h3", {}, title),
+    $("table", {}, $("tr", {}, $("th", {}, "Post"), $("th", {}, "Where"), $("th", { class: "n" }, "Views"), $("th", { class: "n" }, "vs typical")),
+      items.map((i) => $("tr", {},
+        $("td", {}, i.url ? $("a", { href: i.url, target: "_blank", rel: "noopener" }, i.text) : i.text, $("div", { class: "muted small" }, `${i.when ? fmtWhen(i.when) : ""}${i.fromStudio ? " · Studio" : ""}`)),
+        $("td", {}, i.where), $("td", { class: "n" }, i.views ?? "–"), $("td", { class: "n" }, x(i.score)))))) : null;
+  const t = r.volumeTest;
+  const change = (a, b) => (a ? `${b >= a ? "+" : ""}${Math.round((b - a) / a * 100)}%` : "–");
+  return $("div", { class: "res" },
+    $("div", { class: "row", style: "display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px" },
+      $("h2", { style: "margin:0" }, "What's working"), $("span", { class: "sp", style: "flex:1" }),
+      $("select", { onchange: (e) => { S.resDays = Number(e.target.value); show(true); } },
+        [14, 28, 60, 90].map((d) => $("option", { value: d, selected: d === S.resDays }, `Last ${d} days`))),
+      $("button", { class: "btn small", onclick: refresh }, "Get the newest numbers")),
+    $("p", { class: "muted small" }, `Numbers from Metricool for Facebook, TikTok and YouTube. Each post is compared with a typical post on the same platform: 1× is typical, 2× is twice the views. Posts younger than 3 days are still growing and aren't compared yet. ${r.lastRun?.at ? `Last read ${fmtWhen(r.lastRun.at)}.` : "Not read yet."}`),
+    r.lastRun?.errors?.length ? $("p", { class: "error small" }, `Couldn't read: ${r.lastRun.errors.join(" · ")}`) : null,
+    $("div", { class: "card" }, $("h3", {}, "What to do"),
+      r.findings.map((f) => $("div", { class: "finding" }, $("span", { class: "tag " + (f.kind === "more" ? "ok" : f.kind === "less" ? "warn" : "") }, f.kind === "more" ? "More" : f.kind === "less" ? "Less" : "Note"), $("span", {}, f.text)))),
+    t && $("div", { class: "card" }, $("h3", {}, `The ${t.label} test (${t.start} to ${t.end})`),
+      $("p", { class: "muted small" }, `Since the test started, compared with the same number of days just before it (${t.during.days} days each).`),
+      $("table", {},
+        $("tr", {}, $("th", {}), $("th", { class: "n" }, "Before"), $("th", { class: "n" }, "During"), $("th", { class: "n" }, "Change")),
+        $("tr", {}, $("td", {}, "Posts a day"), $("td", { class: "n" }, t.before.postsPerDay), $("td", { class: "n" }, t.during.postsPerDay), $("td", { class: "n" }, change(t.before.postsPerDay, t.during.postsPerDay))),
+        $("tr", {}, $("td", {}, "Views a day, all posts"), $("td", { class: "n" }, t.before.viewsPerDay), $("td", { class: "n" }, t.during.viewsPerDay), $("td", { class: "n" }, change(t.before.viewsPerDay, t.during.viewsPerDay))),
+        $("tr", {}, $("td", {}, "Typical views per post"), $("td", { class: "n" }, t.before.typicalViewsPerPost), $("td", { class: "n" }, t.during.typicalViewsPerPost), $("td", { class: "n" }, change(t.before.typicalViewsPerPost, t.during.typicalViewsPerPost)))),
+      $("p", { class: "muted small" }, "If views a day hold steady with half the posts, fewer and better posts win.")),
+    r.networks.length ? $("div", { class: "card" }, $("h3", {}, "By platform"),
+      $("table", {}, $("tr", {}, $("th", {}, ""), $("th", { class: "n" }, "Posts"), $("th", { class: "n" }, "Views"), $("th", { class: "n" }, "Typical post"), $("th", { class: "n" }, "Avg. watched"), $("th", { class: "n" }, "Link clicks")),
+        r.networks.map((n) => $("tr", {}, $("td", {}, n.label), $("td", { class: "n" }, n.posts), $("td", { class: "n" }, n.views.toLocaleString()), $("td", { class: "n" }, n.typicalViews),
+          $("td", { class: "n" }, n.avgWatchSeconds != null ? `${n.avgWatchSeconds} s` : "–"), $("td", { class: "n" }, n.clicks ?? "–"))))) : $("div", { class: "card empty" }, "No numbers yet. Click Get the newest numbers."),
+    bars("Topics", r.groups.topic),
+    bars("English or Spanish", r.groups.language),
+    bars("Time of day", r.groups.timeOfDay, "Central time."),
+    bars("Studio posts or posts made elsewhere", r.groups.source),
+    list("Best posts", r.top),
+    list("Weakest posts", r.bottom),
+    $("p", { class: "muted small" }, "Calls and form sends from the website will be added here once website tracking is on."));
 }
 
 // ---------------------------------------------------------------- shared bits

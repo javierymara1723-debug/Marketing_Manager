@@ -80,3 +80,18 @@ approved.
 3. Renderer v2 on the VPS. 
 4. Drive intake, approval screen, Metricool sending. 
 5. Back up the live site, deploy to a staging subdomain, then switch over with the owner's OK.
+
+## What's working (Dec 6, 2026)
+
+Every 6 hours (on the VPS cron's `/cron/tick`) the app reads per-post numbers from Metricool's
+analytics for Facebook reels and posts, TikTok and YouTube (`app/src/integrations/metricoolStats.ts`),
+links each item to the Studio post with the same words, platform and time (`app/src/domain/results.ts`),
+and stores the latest numbers in `ss2_post_stats`. The "What's working" page scores every item
+against a typical item on its own platform and turns topic, language and time-of-day groups into
+"make more" and "make less" calls. It also compares the 2 + 2 a day volume test (Dec 7 to Jan 3)
+with the same number of days before it.
+
+Google Business "Learn more" links carry `utm_source=google&utm_medium=organic&utm_campaign=gbp_post`
+so Google Analytics can count visits from Studio posts.
+
+Every pull request runs the app's type check and tests and the renderer's tests (`.github/workflows/test.yml`).
