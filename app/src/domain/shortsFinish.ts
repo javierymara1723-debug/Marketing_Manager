@@ -27,7 +27,8 @@ export interface FinishedShort {
 }
 
 /** YouTube's "Howto & Style" category. */
-export const HOWTO_STYLE = "26";
+/** YouTube category for Marva Shorts: Entertainment (George, Dec 6 2026; was Howto & Style "26"). */
+export const SHORTS_CATEGORY = "24";
 const MAX_AGE_DAYS = 7;
 const MAX_SHORT_SECONDS = 180;
 const REQUIRED_HASHTAGS = ["#Shorts", "#MarvaRoofing", "#RGV", "#956", "#McAllen"];
@@ -97,7 +98,7 @@ export function finishShort(raw: YoutubeVideo): FinishedShort {
   const description = [body.join("\n"), CONTACT[language].join("\n"), tagsLine].join("\n\n");
 
   // George's approved tag set (Dec 4) comes from the Metricool draft and is kept as is.
-  if (v.tags.length) return { title, description: description.slice(0, 5000), tags: v.tags, categoryId: HOWTO_STYLE, language };
+  if (v.tags.length) return { title, description: description.slice(0, 5000), tags: v.tags, categoryId: SHORTS_CATEGORY, language };
   const tagSeen = new Set<string>();
   const tags = [...TAGS[language]]
     .map((t) => t.trim())
@@ -105,7 +106,7 @@ export function finishShort(raw: YoutubeVideo): FinishedShort {
   // YouTube allows 500 characters of tags in total; keep it to 15 tags well under that.
   while (tags.length > 15 || tags.join(",").length > 450) tags.pop();
 
-  return { title, description: description.slice(0, 5000), tags, categoryId: HOWTO_STYLE, language };
+  return { title, description: description.slice(0, 5000), tags, categoryId: SHORTS_CATEGORY, language };
 }
 
 /** Texas insurance-law and brand checks on the finished text. Any problem keeps the Short Private. */

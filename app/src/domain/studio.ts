@@ -312,6 +312,14 @@ export class Studio {
     });
   }
 
+  /** Search title chosen at send time (vidIQ pick for YouTube Shorts). */
+  setTitleWhileSending(id: string, title: string) {
+    return this.updateInPlace(id, (p) => {
+      if (p.status !== "sending") throw new RuleError("The title is picked only while the post is being sent.");
+      p.title = title.replace(/[<>]/g, "").trim().slice(0, 100);
+    });
+  }
+
   /** Public URL, set only while sending an approved post. */
   setMediaUrl(id: string, url: string) {
     return this.updateInPlace(id, (p) => {

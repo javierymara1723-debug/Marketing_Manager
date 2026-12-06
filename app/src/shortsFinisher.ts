@@ -1,7 +1,7 @@
 // Runs on its own schedule inside the Studio: finds Marva's new Private Shorts, fixes every
 // setting, then makes them Public. Replaces the Claude chat task, so it works with no one watching.
 import type { Repository } from "./db/repository.ts";
-import { finishProblems, finishShort, skipReason } from "./domain/shortsFinish.ts";
+import { detectLanguage, finishProblems, finishShort, SHORTS_CATEGORY, skipReason } from "./domain/shortsFinish.ts";
 import { openToken, sealToken, YoutubeClient, type OAuthApp } from "./integrations/youtube.ts";
 
 export const YT_TOKEN_KEY = "youtube_refresh_token";
@@ -72,6 +72,18 @@ export class ShortsFinisher {
       this.d.log?.(`text fix on https://youtube.com/shorts/${id}: "${from}" -> "${to}"`);
     }
     return r;
+  }
+
+  /** Brings an already-posted Short up to today's settings (category, languages, AI = No, paid promotion = No). */
+  async applySettings(id: string) {
+    const sealed = await this.d.repo.getSetting(YT_TOKEN_KEY);
+    if (!this.d.oauth || typeof sealed !== "string") throw new Error("YouTube is not connected.");
+    const yt = new YoutubeClient(this.d.oauth, openToken(sealed, this.d.secret), this.d.fetch);
+    const v = (await yt.recentUploads((await yt.channel()).uploads, 50)).find((x) => x.id === id);
+    const language = v ? detectLanguage(v) : "en";
+    const r = await yt.applyStandardSettings(id, SHORTS_CATEGORY, language);
+    this.d.log?.(`settings on https://youtube.com/shorts/${id}: Entertainment, ${language}, AI no${r.paidPromotionError ? `, paid promotion not set (${r.paidPromotionError})` : ", paid promotion no"}`);
+    return { id, language, ...r };
   }
 
   /** One pass. Safe to call any time; overlapping calls are skipped. */

@@ -46,7 +46,8 @@ const NETWORK: Record<Platform, (p: Post) => Record<string, unknown>> = {
       privacy: "private",
       title: youtubeTitle(p.body, p.hook, p.title),
       madeForKids: false,
-      category: "HOWTO_STYLE",
+      // George (Dec 6): Shorts are Entertainment.
+      category: "ENTERTAINMENT",
       tags: YOUTUBE_TAGS,
       // Real job footage with an AI narrator isn't "realistic altered content" under YouTube's rules.
       isAiGeneratedContent: false,
@@ -253,6 +254,8 @@ export async function sendApproved(
     metricool: Pick<MetricoolClient, "createPost">;
     /** Makes the approved media public and returns its URL (renderer publish). */
     publishMedia: (mediaRef: string) => Promise<string>;
+    /** YouTube Shorts only: the vidIQ-picked title (core words, no suffix), or null to keep the post's own. Never blocks a send. */
+    pickYoutubeTitle?: (post: Post) => Promise<string | null>;
     now?: () => Date;
   },
   postId: string,
@@ -260,7 +263,11 @@ export async function sendApproved(
   const claimed = await deps.studio.markSending(postId);
   try {
     if (!claimed.mediaRef) throw new Error("This post has no finished media.");
-    const ready = await deps.studio.setMediaUrl(postId, await deps.publishMedia(claimed.mediaRef));
+    let ready = await deps.studio.setMediaUrl(postId, await deps.publishMedia(claimed.mediaRef));
+    if (ready.platform === "youtube_short" && deps.pickYoutubeTitle) {
+      const picked = await deps.pickYoutubeTitle(ready).catch(() => null);
+      if (picked && picked !== ready.title) ready = await deps.studio.setTitleWhileSending(postId, picked).catch(() => ready);
+    }
     const id = await deps.metricool.createPost(buildPayload(ready, (deps.now ?? (() => new Date()))()));
     return await deps.studio.markScheduled(postId, id);
   } catch (err) {

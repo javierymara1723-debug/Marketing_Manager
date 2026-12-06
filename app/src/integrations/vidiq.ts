@@ -180,3 +180,33 @@ export function estimateWords(lines: { text: string; start: number }[], total: n
   });
   return out;
 }
+
+/**
+ * vidIQ title scoring for Shorts: one title-ideas call and one score of today's title (about 10 credits).
+ * Results are kept per post so a retried send never pays twice.
+ */
+export class VidiqTitles {
+  private c: VidiqClient;
+  private ready: Promise<void> | null = null;
+  private channelId: string;
+  constructor(client: VidiqClient, channelId = "UCFliS9VWGnho1d4nQvjYh7Q") {
+    this.c = client; this.channelId = channelId;
+  }
+  private connect() {
+    this.ready ??= this.c.connect().catch((e) => { this.ready = null; throw e; });
+    return this.ready;
+  }
+  async score(title: string): Promise<number> {
+    await this.connect();
+    const r = await this.c.call("vidiq_score_title", { title, type: "short", channelId: this.channelId });
+    return Number(r?.score) || 0;
+  }
+  async suggest(input: { title: string; description: string; language: "en" | "es" }): Promise<{ title: string; score: number }[]> {
+    await this.connect();
+    const r = await this.c.call("vidiq_generate_titles", {
+      title: input.title.slice(0, 500), description: input.description.slice(0, 5000), language: input.language,
+      type: "short", numTitles: 6, regionCode: "US",
+    });
+    return (r?.titles ?? []).map((t: any) => ({ title: String(t?.title ?? ""), score: Number(t?.score) || 0 }));
+  }
+}

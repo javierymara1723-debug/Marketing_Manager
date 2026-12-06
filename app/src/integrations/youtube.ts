@@ -146,12 +146,44 @@ export class YoutubeClient {
     return { changed: true, description: next };
   }
 
-  /** Writes the finished settings. Snippet and status are replaced as a whole, so every field is sent. */
+  /**
+   * Writes the finished settings. Snippet and status are replaced as a whole, so every field is sent.
+   * Audio and title language follow the video; AI/synthetic content is declared No (real job footage).
+   * Paid promotion = No is a separate call so a refusal there never blocks publishing.
+   */
   async update(id: string, f: { title: string; description: string; tags: string[]; categoryId: string; language: string; privacyStatus: "private" | "public" }) {
-    return this.call("PUT", "/videos?part=snippet,status", {
+    const out = await this.call("PUT", "/videos?part=snippet,status", {
       id,
       snippet: { title: f.title, description: f.description, tags: f.tags, categoryId: f.categoryId, defaultLanguage: f.language, defaultAudioLanguage: f.language },
-      status: { privacyStatus: f.privacyStatus, selfDeclaredMadeForKids: false, embeddable: true, publicStatsViewable: true },
+      status: { privacyStatus: f.privacyStatus, selfDeclaredMadeForKids: false, embeddable: true, publicStatsViewable: true, containsSyntheticMedia: false },
     });
+    await this.declareNoPaidPromotion(id);
+    return out;
   }
+
+  /** "Includes paid promotion" = No. YouTube stopped assuming No (Nov 2026), so it is always sent. */
+  async declareNoPaidPromotion(id: string): Promise<string | null> {
+    try {
+      await this.call("PUT", "/videos?part=paidProductPlacementDetails", { id, paidProductPlacementDetails: { hasPaidProductPlacement: false } });
+      return null;
+    } catch (err) {
+      return (err as Error).message;
+    }
+  }
+
+  /** Re-applies category, languages, AI = No and paid promotion = No to a video, keeping its words and privacy. */
+  async applyStandardSettings(id: string, categoryId: string, language: string) {
+    const d = await this.call("GET", `/videos?part=snippet,status&id=${encodeURIComponent(id)}`);
+    const v = d.items?.[0];
+    if (!v) throw new Error(`Video ${id} not found on this channel.`);
+    const s = v.snippet;
+    const snippet: Record<string, unknown> = { title: s.title, description: s.description ?? "", categoryId, defaultLanguage: language, defaultAudioLanguage: language };
+    if (s.tags) snippet.tags = s.tags;
+    await this.call("PUT", "/videos?part=snippet,status", {
+      id, snippet,
+      status: { privacyStatus: v.status.privacyStatus, selfDeclaredMadeForKids: false, embeddable: v.status.embeddable ?? true, publicStatsViewable: v.status.publicStatsViewable ?? true, containsSyntheticMedia: false },
+    });
+    return { paidPromotionError: await this.declareNoPaidPromotion(id) };
+  }
+
 }
