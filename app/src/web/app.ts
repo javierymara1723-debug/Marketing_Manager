@@ -337,12 +337,13 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   app.get("/cron/tick", async (req, reply) => {
     const key = String((req.query as { key?: string }).key ?? "");
     if (createHash("sha256").update(key).digest("hex") !== CRON_KEY_SHA256) return reply.code(403).send({ error: "bad key" });
-    const [youtube, results] = await Promise.all([
+    // Autopilot runs beside the library work, not after it: that work can outlast the app's idle timeout.
+    const [youtube, results, , autopilot] = await Promise.all([
       deps.youtube?.finisher.run().catch((err: Error) => ({ error: err.message })) ?? null,
       deps.performance?.collect().catch((err: Error) => ({ error: err.message })) ?? null,
       deps.pipeline.tick().catch(() => {}),
+      deps.autopilot?.run().catch((err: Error) => ({ error: err.message })) ?? null,
     ]);
-    const autopilot = (await deps.autopilot?.run().catch((err: Error) => ({ error: err.message }))) ?? null;
     return { ok: true, at: new Date().toISOString(), youtube, results, autopilot };
   });
 

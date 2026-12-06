@@ -9,7 +9,7 @@ import { PLATFORM_RULES } from "./domain/platformRules.ts";
 import { addDays, dayOf, LEAD_MINUTES, slotTimes, TOPIC_LABEL, type PlanEntry, type Topic } from "./domain/planner.ts";
 import {
   angleFor, assignTimes, AUTOPILOT_DAYS_KEY, AUTOPILOT_KEY, AUTOPILOT_SLOTS, AUTO_TOPICS, BUILD_FROM_HOUR, chooseTopics, LANGS, LEARN_AFTER_DAYS,
-  MAKING_HOURS, PHOTO_PLATFORMS, platformsWithin, readSettings, REEL_MAX_CLIPS, REEL_PLATFORMS, scoresFromGroups, stockBySystem,
+  MAKING_HOURS, PHOTO_PLATFORMS, TOP_UP_EVERY_MINUTES, TOP_UP_UNTIL_HOUR, platformsWithin, readSettings, REEL_MAX_CLIPS, REEL_PLATFORMS, scoresFromGroups, stockBySystem,
   type AutoDay, type AutoPiece, type AutopilotSettings, type Choice,
 } from "./domain/autopilot.ts";
 
@@ -81,9 +81,13 @@ export class Autopilot {
       const s = await this.settings();
       const sentHeld = await this.finish(s.on);
       let built: string | null = null;
-      if (s.on && (force || hourCT(this.now()) >= BUILD_FROM_HOUR)) {
+      const hour = hourCT(this.now());
+      if (s.on && (force || hour >= BUILD_FROM_HOUR)) {
         const day = addDays(dayOf(this.now()), 1);
-        if (!(await this.days())[day]) built = (await this.build(day, s)) ? day : null;
+        const have = (await this.days())[day];
+        if (!have) built = (await this.build(day, s)) ? day : null;
+        else if (this.short(have, s) && hour < TOP_UP_UNTIL_HOUR && this.now() - Date.parse(have.toppedAt ?? have.builtAt) >= TOP_UP_EVERY_MINUTES * 60e3)
+          built = (await this.build(day, s, have)) ? day : null;
       }
       return { built, ...sentHeld };
     } catch (err) {
@@ -103,8 +107,16 @@ export class Autopilot {
     });
   }
 
-  /** Makes one day's pieces: picks the systems, the files and the times, and starts the writing. */
-  async build(day: string, s: AutopilotSettings): Promise<AutoDay | null> {
+  /** Fewer systems made than wanted (files for the others may arrive or get sorted later in the day). */
+  private short(d: AutoDay, s: AutopilotSettings) {
+    return d.pieces.filter((p) => p.state !== "held").length < s.topicsPerDay;
+  }
+
+  /**
+   * Makes one day's pieces: picks the systems, the files and the times, and starts the writing.
+   * With `have`, tops up a day already made: only systems not tried yet, around the times already taken.
+   */
+  async build(day: string, s: AutopilotSettings, have?: AutoDay): Promise<AutoDay | null> {
     const days = await this.days();
     const now = this.now();
     const lastUsed: Partial<Record<Topic, string>> = {};
@@ -121,10 +133,21 @@ export class Autopilot {
       scores = scoresFromGroups(await this.d.results().catch(() => []));
     const pickable = await this.d.pipeline.pickable();
     const stock = stockBySystem(pickable);
-    const { picked, skipped } = chooseTopics({ stock, lastUsed, lastReel, topicsPerDay: s.topicsPerDay, reelsPerDay: s.reelsPerDay, scores });
+    const kept = have?.pieces.filter((p) => p.state !== "held") ?? [];
+    const { picked, skipped } = chooseTopics({
+      stock, lastUsed, lastReel, scores,
+      topicsPerDay: s.topicsPerDay - kept.length,
+      reelsPerDay: Math.max(0, s.reelsPerDay - kept.filter((p) => p.kind === "reel").length),
+      exclude: have?.pieces.map((p) => p.topic),
+    });
 
     // Times: the free autopilot slots, around what's already on the day.
     const lineup = await this.d.planner.dayLineup(day);
+    // Pieces still being made hold their times too (they aren't in the plan until they're approved).
+    for (const p of have?.pieces ?? [])
+      if (p.state === "making")
+        for (const lang of LANGS)
+          if (p.at[lang]) lineup.push({ id: `auto-${p.topic}:${lang}`, piece: `auto-${p.topic}`, lang, topic: p.topic, media: p.mediaIds, platforms: p.kind === "reel" ? REEL_PLATFORMS : PHOTO_PLATFORMS, at: Date.parse(p.at[lang]!), fixed: false });
     const earliest = now + LEAD_MINUTES * 60e3;
     const free = slotTimes(day, AUTOPILOT_SLOTS).filter((t) => t >= earliest && !lineup.some((e) => Math.abs(e.at! - t) < 30 * 60e3));
     const used = new Map<Platform, number>();
@@ -132,7 +155,7 @@ export class Autopilot {
     const caps = Object.fromEntries(Object.entries(PLATFORM_RULES).map(([k, r]) => [k, r.maxPerDay])) as Record<Platform, number>;
 
     const plan: (Choice & { id: string; media: string[]; platforms: Platform[] })[] = [];
-    const taken = new Set<string>();
+    const taken = new Set<string>(have?.pieces.flatMap((p) => p.mediaIds) ?? []);
     for (const c of picked) {
       const st = stock.get(c.topic)!;
       const media = c.kind === "reel"
@@ -153,7 +176,9 @@ export class Autopilot {
       const dropped = plan.pop()!;
       skipped.push({ topic: dropped.topic, why: "No room left on the day that keeps the posting rules." });
     }
-    const record: AutoDay = { day, builtAt: new Date(now).toISOString(), pieces: [], skipped, how: scores ? "results" : "rotation" };
+    const record: AutoDay = have
+      ? { ...have, toppedAt: new Date(now).toISOString(), skipped }
+      : { day, builtAt: new Date(now).toISOString(), pieces: [], skipped, how: scores ? "results" : "rotation" };
     for (const p of plan) {
       const t = times!.get(p.id)!;
       try {
@@ -168,7 +193,7 @@ export class Autopilot {
     }
     days[day] = record;
     await this.saveDays(days);
-    this.log(`built ${day}: ${record.pieces.map((p) => `${p.topic} ${p.kind}`).join(", ") || "nothing"}; skipped ${skipped.map((x) => x.topic).join(", ") || "none"}`);
+    this.log(`${have ? "topped up" : "built"} ${day}: ${record.pieces.map((p) => `${p.topic} ${p.kind}`).join(", ") || "nothing"}; skipped ${skipped.map((x) => x.topic).join(", ") || "none"}`);
     return record;
   }
 
