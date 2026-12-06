@@ -306,9 +306,32 @@ function postRow(p, action) {
     action);
 }
 
+// YouTube: Shorts upload Private; the Studio fixes their settings, then makes them Public.
+function youtubeCard(yt) {
+  if (!yt || !yt.configured) return null;
+  const runNow = async (e) => {
+    e.target.disabled = true;
+    try { const r = await api("POST", "/api/youtube/run"); toast(r.error || `Checked YouTube: ${r.results.filter((x) => x.outcome === "published").length} made Public.`); show(); }
+    catch (x) { toast(x.message); e.target.disabled = false; }
+  };
+  if (!yt.connected) return $("div", { class: "section" }, $("h2", {}, "YouTube"),
+    $("div", { class: "card item" }, $("div", { class: "body" }, $("strong", {}, "Connect YouTube once"),
+      $("p", { class: "muted small" }, "Then new Shorts are checked and made Public automatically. Sign in with the Google account that owns the Marva Roofing channel.")),
+      $("a", { class: "btn primary", href: "/youtube/connect" }, "Connect YouTube")));
+  const last = yt.lastRun;
+  const label = { published: ["Made Public", "ok"], held: ["Kept Private", "warn"], failed: ["Didn't update", "bad"] };
+  return $("div", { class: "section" }, $("h2", {}, "YouTube"),
+    $("div", { class: "card item" }, $("div", { class: "body" }, $("strong", {}, "Shorts are finished automatically"),
+      $("p", { class: "muted small" }, last ? `Last check ${fmtWhen(last.at)}${last.channel ? ` on ${last.channel}` : ""}.${last.error ? " Problem: " + last.error : ""}` : "Checks every 30 minutes.")),
+      $("button", { class: "btn", onclick: runNow }, "Check now")),
+    last && last.results.length > 0 && $("div", { class: "list" }, last.results.map((r) => $("div", { class: "card item" },
+      $("div", { class: "body" }, $("a", { href: r.url, target: "_blank", rel: "noopener" }, $("strong", {}, r.title)), " ", $("span", { class: "tag " + label[r.outcome][1] }, label[r.outcome][0]),
+        r.note && $("p", { class: "muted small" }, r.note))))));
+}
+
 // ---------------------------------------------------------------- home
 async function homeView() {
-  const posts = await api("GET", "/api/posts");
+  const [posts, yt] = await Promise.all([api("GET", "/api/posts"), api("GET", "/api/youtube").catch(() => null)]);
   const waiting = posts.filter((p) => ["drafting", "needs_fix", "ready_for_review"].includes(p.status));
   const trouble = posts.filter((p) => p.status === "failed");
   const sent = posts.filter((p) => ["scheduled", "published", "sending"].includes(p.status)).slice(0, 12);
@@ -340,6 +363,7 @@ async function homeView() {
       $("div", { class: "card item" }, $("div", { class: "body" }, $("strong", {}, `${planned.length} post${planned.length === 1 ? "" : "s"} have a time slot and wait to be sent`),
         $("p", { class: "muted small" }, "Look over the plan, then send it to Metricool.")),
         $("button", { class: "btn primary", onclick: () => go("plan") }, "Open the posting plan"))),
+    youtubeCard(yt),
     $("div", { class: "section" }, $("h2", {}, "Sent to Metricool"),
       sent.length === 0 ? $("div", { class: "card empty" }, "Nothing sent yet.") : $("div", { class: "list" }, sent.map((p) => postRow(p)))),
   ];
