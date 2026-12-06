@@ -33,7 +33,7 @@ export interface AppDeps {
   /** Connection checks shown on /health (no secrets, read-only). */
   healthChecks?: () => Promise<Record<string, { ok: boolean; detail: string }>>;
   /** YouTube finishing step (Private Shorts -> fixed settings -> Public). Optional. */
-  youtube?: { oauth: OAuthApp | null; finisher: Pick<ShortsFinisher, "status" | "run" | "saveToken" | "disconnect"> };
+  youtube?: { oauth: OAuthApp | null; finisher: Pick<ShortsFinisher, "status" | "run" | "saveToken" | "disconnect"> & Partial<Pick<ShortsFinisher, "replaceText">> };
 }
 
 /** Instagram isn't connected in Metricool yet; ENABLED_PLATFORMS=... turns platforms on or off. */
@@ -325,6 +325,15 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       deps.pipeline.tick().catch(() => {}),
     ]);
     return { ok: true, at: new Date().toISOString(), youtube };
+  });
+
+  // Same key: fix one phrase in a published video's description (wording corrections George approves).
+  app.post("/cron/youtube-text", async (req, reply) => {
+    const key = String((req.query as { key?: string }).key ?? "");
+    if (createHash("sha256").update(key).digest("hex") !== CRON_KEY_SHA256) return reply.code(403).send({ error: "bad key" });
+    const b = z.object({ id: z.string().regex(/^[\w-]{11}$/), from: z.string().min(2).max(200), to: z.string().max(200) }).parse(req.body ?? {});
+    if (!deps.youtube?.finisher.replaceText) return reply.code(409).send({ error: "YouTube is not set up." });
+    return deps.youtube.finisher.replaceText(b.id, b.from, b.to);
   });
 
   // ---- YouTube: connect Marva's channel once, then Shorts are finished and published on a schedule.

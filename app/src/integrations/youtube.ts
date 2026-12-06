@@ -130,6 +130,22 @@ export class YoutubeClient {
     }));
   }
 
+  /** Swaps one phrase in a video's description; title, tags, category and privacy stay as they are. */
+  async replaceInDescription(id: string, from: string, to: string): Promise<{ changed: boolean; description: string }> {
+    const d = await this.call("GET", `/videos?part=snippet&id=${encodeURIComponent(id)}`);
+    const s = d.items?.[0]?.snippet;
+    if (!s) throw new Error(`Video ${id} not found on this channel.`);
+    const description = String(s.description ?? "");
+    if (!description.includes(from)) return { changed: false, description };
+    const next = description.split(from).join(to);
+    const snippet: Record<string, unknown> = { title: s.title, description: next, categoryId: s.categoryId };
+    if (s.tags) snippet.tags = s.tags;
+    if (s.defaultLanguage) snippet.defaultLanguage = s.defaultLanguage;
+    if (s.defaultAudioLanguage) snippet.defaultAudioLanguage = s.defaultAudioLanguage;
+    await this.call("PUT", "/videos?part=snippet", { id, snippet });
+    return { changed: true, description: next };
+  }
+
   /** Writes the finished settings. Snippet and status are replaced as a whole, so every field is sent. */
   async update(id: string, f: { title: string; description: string; tags: string[]; categoryId: string; language: string; privacyStatus: "private" | "public" }) {
     return this.call("PUT", "/videos?part=snippet,status", {
