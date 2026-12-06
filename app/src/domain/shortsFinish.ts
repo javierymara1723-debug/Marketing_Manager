@@ -1,6 +1,7 @@
 // Finishing step for YouTube Shorts. Shorts upload Private on purpose (George, Dec 4 2026);
 // this decides the final title, description, tags and settings, and whether it is safe to make
 // the Short Public. Pure: no network, so it is easy to test.
+import { applySpanishGlossary } from "./glossary.ts";
 import { checkBody, isBlocking, PHONE, youtubeTitle, type Language } from "./rules.ts";
 
 export interface YoutubeVideo {
@@ -70,8 +71,10 @@ function fixCaps(hook: string, language: Language): string {
   return lower.replace(/(^|[\s¿¡"(])(\p{L})/gu, (_m, p: string, c: string) => p + c.toUpperCase());
 }
 
-export function finishShort(v: YoutubeVideo): FinishedShort {
-  const language = detectLanguage(v);
+export function finishShort(raw: YoutubeVideo): FinishedShort {
+  const language = detectLanguage(raw);
+  // Spanish Shorts get Marva's word list ("papel sintético") before anything else.
+  const v = language === "es" ? { ...raw, title: applySpanishGlossary(raw.title), description: applySpanishGlossary(raw.description) } : raw;
   // Metricool already sends the Studio's title; it is only rebuilt when the brand suffix is missing.
   const title = /\|\s*marva roofing\s*$/i.test(v.title) && v.title.length <= 100
     ? v.title

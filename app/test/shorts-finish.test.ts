@@ -87,3 +87,10 @@ test("finisher fixes settings then makes the Short Public", async () => {
   assert.match(puts[0].snippet.description, /956-217-9989/);
   assert.ok(await repo.getSetting(YT_LAST_RUN_KEY));
 });
+
+test("Spanish Short descriptions say papel sintético", () => {
+  const f = finishShort(short({ title: "¿QUÉ VA DEBAJO DE TUS TEJAS? | Marva Roofing", description: "Así se instala el bajo techo sintético en McAllen. #Techos", tags: [] }));
+  assert.equal(f.language, "es");
+  assert.match(f.description, /papel sintético/);
+  assert.doesNotMatch(f.description, /bajo techo/i);
+});
