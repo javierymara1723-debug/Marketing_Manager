@@ -14,6 +14,8 @@ import { checkPassword, makeSession, readSession, sessionCookie, COOKIE } from "
 import { authUrl, exchangeCode, type OAuthApp } from "../integrations/youtube.ts";
 import type { ShortsFinisher } from "../shortsFinisher.ts";
 
+/** Key for the VPS cron that keeps the Studio awake and runs its jobs (only the hash is stored here). */
+const CRON_KEY_SHA256 = "c50ec41852a65342622a70284281ab6079428227be5f6c467acd762b334b87f4";
 const INSTALL_KEY_SHA256 = "c8d2e9ba10756d6a301f8514b0f4b4ffb23f1f04f08a08ec97e9df1850a5d74c";
 const INSTALL_UNTIL = Date.parse("2026-12-14T00:00:00Z");
 
@@ -312,6 +314,18 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     return plan().send(day, userOf(req)!);
   });
   app.post("/api/tick", async () => (await deps.pipeline.tick(), { ok: true }));
+
+  // Hostinger stops the app after a few idle minutes, so timers alone don't run overnight.
+  // A cron on the VPS calls this every 10 minutes: it wakes the app and runs the jobs.
+  app.get("/cron/tick", async (req, reply) => {
+    const key = String((req.query as { key?: string }).key ?? "");
+    if (createHash("sha256").update(key).digest("hex") !== CRON_KEY_SHA256) return reply.code(403).send({ error: "bad key" });
+    const [youtube] = await Promise.all([
+      deps.youtube?.finisher.run().catch((err: Error) => ({ error: err.message })) ?? null,
+      deps.pipeline.tick().catch(() => {}),
+    ]);
+    return { ok: true, at: new Date().toISOString(), youtube };
+  });
 
   // ---- YouTube: connect Marva's channel once, then Shorts are finished and published on a schedule.
   const yt = deps.youtube;
