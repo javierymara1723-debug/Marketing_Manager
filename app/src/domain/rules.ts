@@ -2,6 +2,7 @@
 // checkPost() runs on every draft. A blocking violation means the post cannot
 // be approved. Rules come from Marva Post Studio's posting rules; each platform's own
 // rules (lengths, links, hashtags, media) come from platformRules.ts.
+import { glossaryMisses } from "./glossary.ts";
 import { captionFingerprint, checkPlatformText, PLATFORM_RULES, SHARED_PLATFORM_RULES } from "./platformRules.ts";
 export { captionFingerprint };
 
@@ -111,6 +112,11 @@ export function checkBody(body: string, language: Language): Violation[] {
   }
   if (MONEY_OR_PERCENT.test(text))
     v.push({ rule: "verify-numbers", severity: "warn", message: "Contains a price or percentage. Make sure it is real." });
+  if (language === "es") {
+    const miss = glossaryMisses(text);
+    if (miss.length)
+      v.push({ rule: "spanish-glossary", severity: "warn", message: `Say "papel sintético" for synthetic underlayment (found "${miss.join('", "')}").` });
+  }
   if (language === "es" && USTED.test(text))
     v.push({ rule: "spanish-tu", severity: "warn", message: 'Spanish should use "tú", not "usted".' });
   const sentences = text.split(/[.!?]+(\s|$)/).filter((s) => s.trim().length > 2).length;
