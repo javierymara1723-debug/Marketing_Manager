@@ -317,3 +317,30 @@ test("a post dropped on a day takes a planned slot, else a free half hour an hou
   const everyHour = Array.from({ length: 14 }, (_, i) => zonedTime(day, `${String(7 + i).padStart(2, "0")}:15`));
   assert.equal(freeTimeOn(day, everyHour, 0), null);
 });
+
+test("plan service: a post already sent to Metricool (Autopilot) can be dragged; Metricool is moved and its new id kept", async () => {
+  const s = await service();
+  const moves: [string, string][] = [];
+  (s.planner as any).d.metricool.moveScheduled = async (id: string, iso: string) => (moves.push([id, iso]), "new-" + id);
+  const a = await s.batch("gutters");
+  await s.planner.add(a, "autopilot");
+  await s.planner.send(null, "autopilot");
+  const entry = `${await batchOf(s.repo, a[0])}:es`;
+  let item = (await s.planner.view("2026-12-04", 7)).days.flatMap((d) => d.items).find((i) => i.entry === entry)!;
+  assert.equal(item.state, "sent");
+  assert.equal(item.canMove, true, "a post in Metricool can be dragged");
+  const target = new Date(zonedTime("2026-12-08", "13:00")).toISOString();
+  await s.planner.moveTo(entry, target, "george");
+  const es = (await Promise.all(a.map((id) => s.repo.getPost(id)))).filter((p) => p!.language === "es");
+  assert.equal(moves.length, es.length, "each platform's Metricool post moved");
+  for (const p of es) { assert.equal(p!.scheduledFor, target); assert.match(p!.metricoolPostId!, /^new-/); assert.equal(p!.status, "scheduled"); }
+  // A second drag right after works too (the new Metricool ids are used).
+  await s.planner.moveToDay(entry, "2026-12-09", "george");
+  assert.ok(moves.slice(es.length).every(([id]) => id.startsWith("new-")));
+  item = (await s.planner.view("2026-12-04", 7)).days.flatMap((d) => d.items).find((i) => i.entry === entry)!;
+  assert.equal(new Date(item.at).toLocaleDateString("en-CA", { timeZone: "America/Chicago" }), "2026-12-09");
+  // Posted ones can't move.
+  for (const p of es) { const q = (await s.repo.getPost(p!.id))!; q.status = "published"; await s.repo.updatePost(q, "scheduled"); }
+  item = (await s.planner.view("2026-12-04", 7)).days.flatMap((d) => d.items).find((i) => i.entry === entry)!;
+  assert.equal(item.canMove, false);
+});

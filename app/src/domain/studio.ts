@@ -416,6 +416,17 @@ export class Studio {
     return post;
   }
 
+  /** A post already in Metricool was moved there by the posting plan: new time, and Metricool's new id (it changes on edit). */
+  async movedInMetricool(id: string, actor: string, metricoolPostId: string, scheduledFor: string): Promise<Post> {
+    const post = await this.updateInPlace(id, (p) => {
+      if (p.status !== "scheduled") throw new RuleError(`A post that is "${p.status}" can't be moved in Metricool.`);
+      p.scheduledFor = scheduledFor;
+      p.metricoolPostId = metricoolPostId;
+    });
+    await this.log("post", id, post.status, post.status, actor, `moved in Metricool to ${scheduledFor}`);
+    return post;
+  }
+
   /** Taken out of the posting plan before it was sent: back to waiting for an OK. */
   unapprove(id: string, actor: string) {
     return this.movePost(id, "ready_for_review", actor, (p) => {

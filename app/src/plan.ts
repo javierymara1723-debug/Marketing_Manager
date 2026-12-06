@@ -294,7 +294,7 @@ export class Planner {
       const to = slotTimes(addDays(first, days))[0];
       const { entries, others, postsOf, warning } = await this.load(Math.min(from, this.now() - 24 * 3600e3), Math.max(to, this.window().to));
       const soon = this.now() + LEAD_MINUTES * 60e3;
-      const canMove = (e: PlanEntry) => e.at! > soon && (e.piece.startsWith("mc:") ? !!this.d.metricool?.moveScheduled : !e.fixed);
+      const canMove = (e: PlanEntry) => e.at! > soon && this.movable(e, postsOf.get(e.id) ?? []);
       const flags = new Map<string, string>();
       const item = (e: PlanEntry & { text?: string; draft?: boolean }): CalendarItem => {
         const ps = postsOf.get(e.id) ?? [];
@@ -357,25 +357,46 @@ export class Planner {
   private async moveUnlocked(entryId: string, actor: string): Promise<{ at: string }> {
     const { from, to } = this.window();
     const all = await this.load(from, to);
+    const me = all.others.find((o) => o.id === entryId) ?? all.entries.find((e) => e.id === entryId);
+    if (!me) throw new RuleError("That post isn't on the plan any more. Open the plan again.");
+    const rest = [...all.entries, ...all.others].filter((e) => e.id !== entryId);
+    const at = moveOne(me, rest, { now: this.now(), caps: this.caps() });
+    if (at === null) throw new RuleError(`There's no open slot in the next ${PLAN_DAYS} days that keeps the posting rules.`);
+    return this.shift(all, entryId, new Date(at).toISOString(), actor);
+  }
+
+  /** Can this entry be moved from the plan? Planned posts, other tools' Metricool posts, and our posts already in Metricool. */
+  private movable(e: PlanEntry, ps: Post[]): boolean {
+    const mc = !!this.d.metricool?.moveScheduled;
+    if (e.piece.startsWith("mc:")) return mc;
+    if (!e.fixed) return true;
+    return mc && ps.length > 0 && ps.every((p) => p.status === "scheduled" && !!p.metricoolPostId);
+  }
+
+  /** Puts one entry at a new time: in the Studio, and in Metricool when it is already there. */
+  private async shift(all: Awaited<ReturnType<Planner["load"]>>, entryId: string, iso: string, actor: string): Promise<{ at: string }> {
+    const at = Date.parse(iso);
+    if (!(at > this.now() + LEAD_MINUTES * 60e3)) throw new RuleError("That time is too soon. Pick a later slot.");
     const ext = all.others.find((o) => o.id === entryId);
     if (ext) {
       if (!this.d.metricool?.moveScheduled) throw new RuleError("Posts made outside the Studio can't be moved from here.");
       if (ext.at! < this.now() + LEAD_MINUTES * 60e3) throw new RuleError("That post goes out too soon to move.");
-      const rest = [...all.entries, ...all.others.filter((o) => o.id !== entryId)];
-      const at = moveOne(ext, rest, { now: this.now(), caps: this.caps() });
-      if (at === null) throw new RuleError(`There's no open slot in the next ${PLAN_DAYS} days that keeps the posting rules.`);
-      const iso = new Date(at).toISOString();
       for (const id of ext.mcIds) await this.d.metricool.moveScheduled(id, iso);
       return { at: iso };
     }
     const entry = all.entries.find((e) => e.id === entryId);
     if (!entry) throw new RuleError("That post isn't on the plan any more. Open the plan again.");
-    if (entry.fixed) throw new RuleError("That post is already in Metricool. Move it there.");
-    const ps = all.posts.filter((p) => p.status === "approved" && `${all.pid(p)}:${p.language}` === entryId);
-    const at = moveOne(entry, [...all.entries, ...all.others], { now: this.now(), caps: this.caps() });
-    if (at === null) throw new RuleError(`There's no open slot in the next ${PLAN_DAYS} days that keeps the posting rules.`);
-    const iso = new Date(at).toISOString();
-    for (const p of ps) await this.d.studio.reschedule(p.id, actor, iso);
+    const ps = all.postsOf.get(entryId) ?? [];
+    if (entry.fixed) {
+      if (!this.movable(entry, ps)) throw new RuleError("That post is already posting or posted, so it can't be moved.");
+      if (entry.at! < this.now() + LEAD_MINUTES * 60e3) throw new RuleError("That post goes out too soon to move.");
+      for (const p of ps) {
+        const newId = await this.d.metricool!.moveScheduled!(p.metricoolPostId!, iso);
+        await this.d.studio.movedInMetricool(p.id, actor, newId, iso);
+      }
+      return { at: iso };
+    }
+    for (const p of ps.filter((p) => p.status === "approved")) await this.d.studio.reschedule(p.id, actor, iso);
     return { at: iso };
   }
 
@@ -396,26 +417,10 @@ export class Planner {
     });
   }
 
-  private moveToUnlocked(entryId: string, iso: string, actor: string) {
-    return (async () => {
-      const at = Date.parse(iso);
-      if (!(at > this.now() + LEAD_MINUTES * 60e3)) throw new RuleError("That time is too soon. Pick a later slot.");
-      const { from, to } = this.window();
-      const all = await this.load(from, to);
-      const ext = all.others.find((o) => o.id === entryId);
-      if (ext) {
-        if (!this.d.metricool?.moveScheduled) throw new RuleError("Posts made outside the Studio can't be moved from here.");
-        if (ext.at! < this.now() + LEAD_MINUTES * 60e3) throw new RuleError("That post goes out too soon to move.");
-        for (const id of ext.mcIds) await this.d.metricool.moveScheduled(id, new Date(at).toISOString());
-        return { at: new Date(at).toISOString() };
-      }
-      const entry = all.entries.find((e) => e.id === entryId);
-      if (!entry) throw new RuleError("That post isn't on the plan any more. Open the plan again.");
-      if (entry.fixed) throw new RuleError("That post is already in Metricool. Move it there.");
-      for (const p of all.posts.filter((p) => p.status === "approved" && `${all.pid(p)}:${p.language}` === entryId))
-        await this.d.studio.reschedule(p.id, actor, new Date(at).toISOString());
-      return { at: new Date(at).toISOString() };
-    })();
+  private async moveToUnlocked(entryId: string, iso: string, actor: string) {
+    if (!(Date.parse(iso) > this.now() + LEAD_MINUTES * 60e3)) throw new RuleError("That time is too soon. Pick a later slot.");
+    const { from, to } = this.window();
+    return this.shift(await this.load(from, to), entryId, new Date(iso).toISOString(), actor);
   }
 
   /** Moves every post on a day that breaks a spacing rule, one at a time, until the day is clean. */
@@ -428,7 +433,7 @@ export class Planner {
         const all = await this.load(from, to);
         const soon = this.now() + LEAD_MINUTES * 60e3;
         const lineup = [...all.entries, ...all.others].filter((e) => dayOf(e.at!) === day);
-        const canMove = (e: PlanEntry) => e.at! > soon && !failed.includes(e.id) && (e.piece.startsWith("mc:") ? !!this.d.metricool?.moveScheduled : !e.fixed);
+        const canMove = (e: PlanEntry) => e.at! > soon && !failed.includes(e.id) && this.movable(e, all.postsOf.get(e.id) ?? []);
         const next = [...postsToMove(lineup, canMove).keys()][0];
         if (!next) break;
         try {

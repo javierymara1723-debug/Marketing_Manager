@@ -944,7 +944,7 @@ async function planView() {
     $("details", { class: "card legend" }, $("summary", {}, "What do the labels mean?"),
       $("ul", {},
         $("li", {}, $("b", {}, "Planned: "), "made in the Studio and approved. It has a time but isn't in Metricool until you press Send."),
-        $("li", {}, $("b", {}, "In Metricool: "), "sent. Metricool posts it at that time."),
+        $("li", {}, $("b", {}, "In Metricool: "), "sent (by you or by Autopilot). Metricool posts it at that time. You can still drag it: the Studio moves it in Metricool too."),
         $("li", {}, $("b", {}, "Made elsewhere: "), "already in Metricool from another tool or by hand. Claude plans around it. Set its topic so the spacing rules can see it."),
         $("li", {}, $("b", {}, "Open slot: "), "a free time. New posts you approve go into these."),
         $("li", {}, $("b", {}, "Moving a post yourself: "), "drag it onto an open time, onto another post to swap them, or onto any other day (Claude picks that day's best free time), or press ⇅ Move and then tap an open time. If the new time breaks a rule, you'll see ⚠."),
