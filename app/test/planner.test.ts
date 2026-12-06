@@ -102,7 +102,8 @@ test("topic and language guesses for posts made outside the Studio", () => {
 // ---------------------------------------------------------------- the service, end to end in memory
 import { MemoryRepository } from "../src/db/repository.ts";
 import { Studio } from "../src/domain/studio.ts";
-import { Planner, pieceOf } from "../src/plan.ts";
+import { Planner, PLAN_PIECES_KEY } from "../src/plan.ts";
+const batchOf = async (repo: any, postId: string) => ((await repo.getSetting(PLAN_PIECES_KEY)) as Record<string, string>)[postId];
 
 async function service(external: any[] = []) {
   const repo = new MemoryRepository();
@@ -159,7 +160,7 @@ test("plan service: removing a piece puts its posts back to waiting; topic chang
   const { repo, planner, batch } = await service();
   const a = await batch("shingles");
   await planner.add(a, "george");
-  const piece = pieceOf((await repo.getPost(a[0]))!);
+  const piece = await batchOf(repo, a[0]);
   const moved = await planner.setTopic(piece, "flat", "george");
   assert.equal(moved.length, 2);
   const cal = await planner.view(null, 3);
@@ -213,10 +214,45 @@ test("plan service: a person can drag a planned post or a Metricool post to anot
   const a = await s.batch("metal");
   await s.planner.add(a, "george");
   const target = new Date(zonedTime("2026-12-06", "13:00")).toISOString();
-  const entry = `${pieceOf((await s.repo.getPost(a[0]))!)}:en`;
+  const entry = `${await batchOf(s.repo, a[0])}:en`;
   await s.planner.moveTo(entry, target, "george");
   for (const id of a) { const p = (await s.repo.getPost(id))!; if (p.language === "en") assert.equal(p.scheduledFor, target); }
   await s.planner.moveTo("mc:u7", target, "george");
   assert.equal(rows[0].at, target);
   await assert.rejects(s.planner.moveTo(entry, new Date(NOW + 5 * 60e3).toISOString(), "george"), /too soon/);
+});
+
+test("plan service: two batches made from the same video stay two pieces (every reel shows on the plan)", async () => {
+  const { studio, planner, batch } = await service();
+  const first = await batch("shingles");
+  const mediaIds = (await studio["repo"].getPost(first[0]))!.mediaIds;
+  const second: string[] = [];
+  for (const language of ["en", "es"] as const)
+    for (const platform of ["facebook_reel", "tiktok_video", "youtube_short"] as const) {
+      const p = await studio.createPost({ mediaIds, platform, language });
+      await studio.applyDraft(p.id, { body: language === "en" ? "A second reel from the same shingle job. Ask your roofer." : "Otro video del mismo trabajo. Pregúntale a tu techero.", topicTag: "Roof" });
+      await studio.setMediaRef(p.id, "job:zzzzzzzzzzzzzzzz0001");
+      second.push(p.id);
+    }
+  await planner.add(first, "george");
+  await planner.add(second, "george");
+  const cal = await planner.view("2026-12-04", 7);
+  const items = cal.days.flatMap((d) => d.items).filter((i) => i.state === "planned");
+  assert.equal(items.length, 4, "two rows per batch, one per language");
+  assert.equal(items.reduce((n, i) => n + i.posts.length, 0), 10, "every post is on the plan");
+  // Same footage still never shares a day.
+  const days = new Map<string, number>();
+  for (const d of cal.days) for (const i of d.items) if (i.state === "planned" && i.lang === "en") days.set(d.day, (days.get(d.day) ?? 0) + 1);
+  for (const n of days.values()) assert.equal(n, 1);
+});
+
+test("posts planned before batches were recorded: same footage made far apart counts as two pieces", async () => {
+  const { pieceResolver, pieceOf: base } = await import("../src/plan.ts");
+  const mk = (id: string, at: string) => ({ id, mediaIds: ["m1"], createdAt: at }) as any;
+  const posts = [mk("a", "2026-12-05T10:00:00Z"), mk("b", "2026-12-05T10:00:05Z"), mk("c", "2026-12-05T11:00:00Z"), mk("d", "2026-12-05T11:00:03Z")];
+  const pid = pieceResolver(posts, { d: "b123" });
+  assert.equal(pid(posts[0]), base(posts[0]));
+  assert.equal(pid(posts[1]), base(posts[0]));
+  assert.equal(pid(posts[2]), base(posts[0]) + "-1");
+  assert.equal(pid(posts[3]), "b123");
 });

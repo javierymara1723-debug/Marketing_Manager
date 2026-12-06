@@ -5,7 +5,7 @@
 // and/or Spanish, for one or more platforms. Each language version takes one slot,
 // and all its platforms go out at that slot's time.
 // Planned = status "approved" with a time and not sent yet. Sending = pipeline.send.
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { Repository } from "./db/repository.ts";
 import type { Studio } from "./domain/studio.ts";
 import { RuleError } from "./domain/studio.ts";
@@ -19,6 +19,8 @@ import {
 } from "./domain/planner.ts";
 
 export const PLAN_TOPICS_KEY = "plan_topics";
+/** Post id -> the batch (piece) it was planned with. */
+export const PLAN_PIECES_KEY = "plan_pieces";
 const SENT = new Set(["sending", "scheduled", "published"]);
 
 export interface PlannerDeps {
@@ -36,9 +38,36 @@ export interface PlannerDeps {
   now?: () => number;
 }
 
-/** Same photos/video = same piece. */
+/** Same photos/video = same piece (the old rule, still used for posts planned before batches were recorded). */
 export const pieceOf = (p: Pick<Post, "mediaIds">) =>
   "p" + createHash("sha1").update([...p.mediaIds].sort().join(",")).digest("hex").slice(0, 12);
+
+/**
+ * Which piece each post belongs to. A piece is one batch from the guided flow, recorded when it's
+ * added to the plan, so two batches made from the same video stay two pieces (two rows, two slots).
+ * Posts planned before that was recorded fall back to "same footage, made within 15 minutes".
+ */
+export function pieceResolver(posts: Post[], recorded: Record<string, string>): (p: Pick<Post, "id" | "mediaIds">) => string {
+  const legacy = new Map<string, string>();
+  const byMedia = new Map<string, Post[]>();
+  for (const p of posts) {
+    if (recorded[p.id]) continue;
+    const k = pieceOf(p);
+    if (!byMedia.has(k)) byMedia.set(k, []);
+    byMedia.get(k)!.push(p);
+  }
+  for (const [k, ps] of byMedia) {
+    ps.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    let n = 0, last = -Infinity;
+    for (const p of ps) {
+      const t = Date.parse(p.createdAt);
+      if (t - last > 15 * 60e3 && last !== -Infinity) n++;
+      last = t;
+      legacy.set(p.id, n ? `${k}-${n}` : k);
+    }
+  }
+  return (p) => recorded[p.id] ?? legacy.get(p.id) ?? pieceOf(p);
+}
 
 function platformOf(r: MetricoolScheduled, network: string): Platform | null {
   if (network === "facebook") return r.facebookType === "REEL" ? "facebook_reel" : r.facebookType === "STORY" ? "facebook_story" : "facebook_post";
@@ -82,19 +111,28 @@ export class Planner {
     return run;
   }
 
+  private async recorded(): Promise<Record<string, string>> {
+    return ((await this.d.repo.getSetting(PLAN_PIECES_KEY).catch(() => null)) ?? {}) as Record<string, string>;
+  }
+  private async resolver() {
+    const [posts, rec] = await Promise.all([this.d.repo.listPosts(), this.recorded()]);
+    return pieceResolver(posts, rec);
+  }
+
   private async topics(): Promise<Record<string, Topic>> {
     return ((await this.d.repo.getSetting(PLAN_TOPICS_KEY).catch(() => null)) ?? {}) as Record<string, Topic>;
   }
 
   /** Studio posts grouped into entries, plus Metricool's other posts. */
   private async load(from: number, to: number) {
-    const [posts, media, topics] = await Promise.all([this.d.repo.listPosts(), this.d.repo.listMedia(), this.topics()]);
+    const [posts, media, topics, rec] = await Promise.all([this.d.repo.listPosts(), this.d.repo.listMedia(), this.topics(), this.recorded()]);
+    const pid = pieceResolver(posts, rec);
     const system = new Map(media.map((m) => [m.id, m.roofSystem]));
     const groups = new Map<string, Post[]>();
     for (const p of posts) {
       const timed = p.status === "approved" ? !!p.scheduledFor : SENT.has(p.status) && !!p.scheduledFor;
       if (!timed) continue;
-      const k = `${pieceOf(p)}:${p.language}`;
+      const k = `${pid(p)}:${p.language}`;
       if (!groups.has(k)) groups.set(k, []);
       groups.get(k)!.push(p);
     }
@@ -132,7 +170,7 @@ export class Planner {
         warning = `Couldn't read Metricool's calendar (${(err as Error).message.slice(0, 120)}). Posts made outside the Studio aren't shown.`;
       }
     }
-    return { entries, others, postsOf, posts, warning };
+    return { entries, others, postsOf, posts, warning, pid };
   }
 
   private caps() {
@@ -147,11 +185,15 @@ export class Planner {
   add(postIds: string[], actor: string) {
     return this.serial(async () => {
       const { from, to } = this.window();
-      const all = await this.load(from, to);
       const mine = (await Promise.all(postIds.map((id) => this.d.repo.getPost(id)))).filter((p): p is Post => !!p);
       const ready = mine.filter((p) => p.status === "ready_for_review" || (p.status === "approved" && !SENT.has(p.status)));
       if (!ready.length) throw new RuleError("None of these posts is ready to plan.");
-      return this.placeAndSave(ready, all, actor);
+      // Record the batch, so it never merges with another batch made from the same video.
+      const rec = await this.recorded();
+      const batch = ready.map((p) => rec[p.id]).find(Boolean) ?? "b" + randomBytes(6).toString("hex");
+      for (const p of ready) rec[p.id] = batch;
+      await this.d.repo.setSetting(PLAN_PIECES_KEY, rec, actor);
+      return this.placeAndSave(ready, await this.load(from, to), actor);
     });
   }
 
@@ -160,7 +202,7 @@ export class Planner {
     const media = new Map((await this.d.repo.listMedia()).map((m) => [m.id, m.roofSystem]));
     const byLang = new Map<string, Post[]>();
     for (const p of ready) {
-      const k = `${pieceOf(p)}:${p.language}`;
+      const k = `${all.pid(p)}:${p.language}`;
       if (!byLang.has(k)) byLang.set(k, []);
       byLang.get(k)!.push(p);
     }
@@ -194,7 +236,7 @@ export class Planner {
     const late = new Set(all.entries.filter((e) => !e.fixed && e.at! < soon).map((e) => e.piece));
     const moved: string[] = [];
     for (const piece of late) {
-      const ps = all.posts.filter((p) => p.status === "approved" && pieceOf(p) === piece);
+      const ps = all.posts.filter((p) => p.status === "approved" && all.pid(p) === piece);
       try {
         await this.placeAndSave(ps, await this.load(from, to), actor);
         moved.push(piece);
@@ -246,7 +288,8 @@ export class Planner {
   /** Takes a piece out of the plan: its posts go back to "waiting for your OK". */
   remove(piece: string, actor: string) {
     return this.serial(async () => {
-      const ps = (await this.d.repo.listPosts("approved")).filter((p) => pieceOf(p) === piece);
+      const pid = await this.resolver();
+      const ps = (await this.d.repo.listPosts("approved")).filter((p) => pid(p) === piece);
       if (!ps.length) throw new RuleError("That piece isn't in the plan (it may have been sent already).");
       for (const p of ps) await this.d.studio.unapprove(p.id, actor);
       return { removed: ps.length };
@@ -260,7 +303,8 @@ export class Planner {
       topics[piece] = topic;
       await this.d.repo.setSetting(PLAN_TOPICS_KEY, topics, actor);
       if (piece.startsWith("mc:")) return [];
-      const ps = (await this.d.repo.listPosts("approved")).filter((p) => pieceOf(p) === piece);
+      const pid = await this.resolver();
+      const ps = (await this.d.repo.listPosts("approved")).filter((p) => pid(p) === piece);
       if (!ps.length) return [];
       const { from, to } = this.window();
       return this.placeAndSave(ps, await this.load(from, to), actor);
@@ -289,7 +333,7 @@ export class Planner {
     const entry = all.entries.find((e) => e.id === entryId);
     if (!entry) throw new RuleError("That post isn't on the plan any more. Open the plan again.");
     if (entry.fixed) throw new RuleError("That post is already in Metricool. Move it there.");
-    const ps = all.posts.filter((p) => p.status === "approved" && `${pieceOf(p)}:${p.language}` === entryId);
+    const ps = all.posts.filter((p) => p.status === "approved" && `${all.pid(p)}:${p.language}` === entryId);
     const at = moveOne(entry, [...all.entries, ...all.others], { now: this.now(), caps: this.caps() });
     if (at === null) throw new RuleError(`There's no open slot in the next ${PLAN_DAYS} days that keeps the posting rules.`);
     const iso = new Date(at).toISOString();
@@ -314,7 +358,7 @@ export class Planner {
       const entry = all.entries.find((e) => e.id === entryId);
       if (!entry) throw new RuleError("That post isn't on the plan any more. Open the plan again.");
       if (entry.fixed) throw new RuleError("That post is already in Metricool. Move it there.");
-      for (const p of all.posts.filter((p) => p.status === "approved" && `${pieceOf(p)}:${p.language}` === entryId))
+      for (const p of all.posts.filter((p) => p.status === "approved" && `${all.pid(p)}:${p.language}` === entryId))
         await this.d.studio.reschedule(p.id, actor, new Date(at).toISOString());
       return { at: new Date(at).toISOString() };
     });
