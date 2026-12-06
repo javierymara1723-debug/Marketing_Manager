@@ -101,6 +101,17 @@ export function addDays(day: string, n: number): string {
   return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
 }
 
+/**
+ * A time on `day` for a post a person dropped on that day: a planned slot first, then any half hour
+ * from 8:00 AM to 8:00 PM, at least an hour from every other post. Null when the day is full.
+ */
+export function freeTimeOn(day: string, taken: number[], earliest: number): number | null {
+  const half: string[] = [];
+  for (let m = 8 * 60; m <= 20 * 60; m += 30) half.push(`${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`);
+  const candidates = [...slotTimes(day), ...slotTimes(day, half)];
+  return candidates.find((t) => t >= earliest && taken.every((x) => Math.abs(x - t) >= 60 * 60e3)) ?? null;
+}
+
 export function slotTimes(day: string, slots = DEFAULT_SLOTS): number[] {
   return slots.map((s) => zonedTime(day, s)).sort((a, b) => a - b);
 }

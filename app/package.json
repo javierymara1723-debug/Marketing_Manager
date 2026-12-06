@@ -10,7 +10,8 @@
     "start": "node server.mjs",
     "test": "node --test \"test/**/*.test.ts\"",
     "typecheck": "tsc -p .",
-    "check": "npm run typecheck && npm test"
+    "check": "npm run typecheck && npm test",
+    "e2e": "node --test --test-concurrency=1 \"e2e/**/*.e2e.ts\""
   },
   "license": "UNLICENSED",
   "dependencies": {
