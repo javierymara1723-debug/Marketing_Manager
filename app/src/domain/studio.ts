@@ -418,7 +418,11 @@ export class Studio {
     const post = await this.repo.getPost(id);
     if (!post) throw new NotFoundError("Post");
     if (!post.approvedBy) throw new RuleError("Only a post that was approved can be resent.");
-    return this.movePost(id, "approved", actor, (p) => (p.error = null), "retry", "failed");
+    // The text is built again with today's rules, so a fixed rule (e.g. a missing hashtag) is fixed here too.
+    return this.movePost(id, "approved", actor, (p) => {
+      p.error = null;
+      this.applyContent(p, { body: p.body, topicTag: p.topicTag });
+    }, "retry", "failed");
   }
 
   markPublished(id: string) {
