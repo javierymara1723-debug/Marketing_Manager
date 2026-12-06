@@ -1,7 +1,7 @@
 // Runs on its own schedule inside the Studio: finds Marva's new Private Shorts, fixes every
 // setting, then makes them Public. Replaces the Claude chat task, so it works with no one watching.
 import type { Repository } from "./db/repository.ts";
-import { detectLanguage, finishProblems, finishShort, SHORTS_CATEGORY, skipReason } from "./domain/shortsFinish.ts";
+import { detectLanguage, finishProblems, needsSettingsUpdate, finishShort, SHORTS_CATEGORY, skipReason } from "./domain/shortsFinish.ts";
 import { openToken, sealToken, YoutubeClient, type OAuthApp } from "./integrations/youtube.ts";
 
 export const YT_TOKEN_KEY = "youtube_refresh_token";
@@ -11,7 +11,7 @@ export interface FinishResult {
   id: string;
   title: string;
   url: string;
-  outcome: "published" | "held" | "failed";
+  outcome: "published" | "held" | "updated" | "failed";
   note?: string;
 }
 export interface FinishRun {
@@ -98,6 +98,17 @@ export class ShortsFinisher {
       const ch = await yt.channel();
       run.channel = ch.title;
       for (const v of await yt.recentUploads(ch.uploads)) {
+        // Shorts that went Public before Dec 6's settings (Entertainment, languages, AI/paid = No) get them once.
+        if (needsSettingsUpdate(v, this.d.now?.())) {
+          const url = `https://youtube.com/shorts/${v.id}`;
+          try {
+            const r = await yt.applyStandardSettings(v.id, SHORTS_CATEGORY, detectLanguage(v));
+            run.results.push({ id: v.id, title: v.title, url, outcome: "updated", note: r.paidPromotionError ? `Paid promotion not set: ${r.paidPromotionError}` : undefined });
+          } catch (err) {
+            run.results.push({ id: v.id, title: v.title, url, outcome: "failed", note: (err as Error).message });
+          }
+          continue;
+        }
         if (skipReason(v, this.d.now?.()) !== null) continue;
         const f = finishShort(v);
         const url = `https://youtube.com/shorts/${v.id}`;
