@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { estimateWords, parseWordLine, splitSentences, type Word } from "../src/integrations/vidiq.ts";
-import { cleanHook, KIT_FILES, pickShots, planCuts, ReelMaker, type ClipUse, type ReelDeps } from "../src/reels/marvaReel.ts";
+import { cleanHook, KIT_FILES, FootageError, pickShots, planCuts, ReelMaker, type ClipUse, type ReelDeps } from "../src/reels/marvaReel.ts";
 import type { MediaItem } from "../src/domain/types.ts";
 import type { MarvaReelPlan } from "../src/integrations/renderer.ts";
 
@@ -168,4 +168,17 @@ test("a reel remade after its words changed frees the footage the old one held (
   const h2 = deps();
   const m2 = new ReelMaker(h2.d);
   await assert.rejects((async () => { for (const caption of ["uno", "dos", "tres", "cuatro", "cinco", "seis"]) await m2.make({ media, language: "es", caption, hook: "", guide: "" }); })(), /Not enough fresh footage/);
+});
+
+test("running out of footage says how much is left and how much is needed", () => {
+  const v = mk("video", 10, 1);
+  const used = [{ driveId: v.driveFileId, language: "es" as const, start: 0, end: 6, at: NOW.toISOString() }];
+  const needs = Array.from({ length: 4 }, () => ({ seconds: 2, motion: "pushin" as const, speed: 1 as const, flash: false }));
+  try {
+    pickShots([v], needs, "es", used, NOW);
+    assert.fail("should throw");
+  } catch (err) {
+    assert.match((err as Error).message, /Spanish reel.*about 4 s.*needs about 10 s.*add 1 or 2 more videos/);
+    assert.match((err as FootageError).detail, /4s left \(1 approved sections, 0 drafts\)/);
+  }
 });

@@ -25,7 +25,15 @@ export async function migrate(pool: Pool): Promise<void> {
     await pool.query(stmt);
 }
 
-const json = <T>(v: unknown): T => (typeof v === "string" ? JSON.parse(v) : v) as T;
+// JSON columns come back already parsed, so a stored string (the sealed YouTube token) is a plain string here.
+const json = <T>(v: unknown): T => {
+  if (typeof v !== "string") return v as T;
+  try {
+    return JSON.parse(v) as T;
+  } catch {
+    return v as T;
+  }
+};
 
 function toMedia(r: RowDataPacket): MediaItem {
   return {

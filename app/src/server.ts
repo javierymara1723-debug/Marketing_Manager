@@ -158,6 +158,7 @@ export async function start() {
   const minutes = Number(process.env.TICK_MINUTES ?? 5);
   if (minutes > 0) setInterval(() => void pipeline.tick(), minutes * 60e3).unref();
   void pipeline.tick();
+  void pipeline.footageReport().catch((err) => console.log(`[pipeline] footage report: ${(err as Error).message}`));
   const ytMinutes = Number(process.env.YOUTUBE_FINISH_MINUTES ?? 30);
   if (ytMinutes > 0) setInterval(() => void finisher.run(), ytMinutes * 60e3).unref();
 }
