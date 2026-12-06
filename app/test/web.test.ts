@@ -113,3 +113,9 @@ test("reel rules: read defaults, save valid changes, refuse bad ones", async () 
   assert.equal((await app.inject({ method: "GET", url: "/api/settings/reel-rules", headers: h })).json().rules.maxSeconds, 30);
   assert.equal((await app.inject({ method: "PUT", url: "/api/settings/reel-rules", headers: h, payload: { ...changed, maxSeconds: 999 } })).statusCode, 422);
 });
+
+test("cron tick needs the key", async () => {
+  const { app } = await setup();
+  const bad = await app.inject({ method: "GET", url: "/cron/tick?key=nope" });
+  assert.equal(bad.statusCode, 403);
+});
