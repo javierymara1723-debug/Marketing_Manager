@@ -182,16 +182,25 @@ export function pickShots(
   for (const need of needs) {
     const len = need.seconds * need.speed + 0.4;
     let pick: MarvaReelPlan["shots"][number] | null = null;
-    for (let k = 0; k < videos.length && !pick; k++) {
-      const v = videos[(turn + k) % videos.length]!;
-      const busy = [...taken, ...used].filter((u) => u.driveId === v.driveFileId);
-      for (let start = 0.2; start + len <= v.duration! - 0.1; start += 0.25)
-        if (!busy.some((u) => overlaps(start, start + len, u.start, u.end))) {
+    // Fresh sections first. Spanish (George, Dec 6: "reuse footage but not exact frame sequence") may then
+    // take a section that overlaps an earlier reel's by at most half, so no shot repeats the same run of frames.
+    // Within one reel sections never overlap.
+    for (const share of language === "es" ? [0, 0.5] : [0]) {
+      for (let k = 0; k < videos.length && !pick; k++) {
+        const v = videos[(turn + k) % videos.length]!;
+        const before = taken.filter((u) => u.driveId === v.driveFileId);
+        const mine = used.filter((u) => u.driveId === v.driveFileId);
+        for (let i = 0, step = share ? 0.05 : 0.25, start = 0.2; start + len <= v.duration! - 0.1; i++, start = Math.round((0.2 + i * step) * 1000) / 1000) {
+          const end = start + len;
+          if (mine.some((u) => overlaps(start, end, u.start, u.end))) continue;
+          if (before.some((u) => Math.min(end, u.end) - Math.max(start, u.start) > share * len + 0.01)) continue;
           pick = { sourceId: v.sourceId!, start: Math.round(start * 1000) / 1000, speed: need.speed, motion: need.motion, flash: need.flash };
-          used.push({ driveId: v.driveFileId, language, start: pick.start, end: Math.round((start + len) * 1000) / 1000, at: now.toISOString() });
+          used.push({ driveId: v.driveFileId, language, start: pick.start, end: Math.round(end * 1000) / 1000, at: now.toISOString() });
           turn = (turn + k + 1) % videos.length;
           break;
         }
+      }
+      if (pick) break;
     }
     if (!pick) {
       const p = photos.find((ph) => !used.some((u) => u.driveId === ph.driveFileId));
