@@ -214,7 +214,7 @@ export class ReelMaker {
   }
 
   /** Script, voice, music and shots -> a render job on the video server. Returns the job id. */
-  async make(input: { media: MediaItem[]; language: Language; caption: string; hook: string; guide: string }): Promise<string> {
+  async make(input: { media: MediaItem[]; language: Language; caption: string; hook: string; guide: string; liveJobs?: Set<string> }): Promise<string> {
     const { media, language } = input;
     const facts = media.map((m) => m.description).filter((x): x is string => !!x);
     if (!media.some((m) => m.sourceId)) throw new Error("No usable clips for this reel.");
@@ -222,7 +222,9 @@ export class ReelMaker {
     // The voiceover is the paid step: keep it, so a later failure retries without paying again.
     // Keyed by the words, not the clips: swapping in more footage after a failure reuses the paid voice.
     const cacheKey = `${language}|${input.caption}|${input.hook}`;
-    const usage = await this.liveUsage();
+    const all = await this.liveUsage();
+    // A reel no post uses any more (its text was changed, so it was made again) doesn't hold footage.
+    const usage = input.liveJobs ? all.filter((u) => !u.pending || !u.job || input.liveJobs!.has(u.job)) : all;
     const voices = ((await this.d.settings.get(VOICE_KEY)) ?? {}) as Record<string, { script: Script; sourceId: string; seconds: number; words: Word[] }>;
     let saved = voices[cacheKey];
     if (!saved) {
