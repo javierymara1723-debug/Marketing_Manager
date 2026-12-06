@@ -31,7 +31,8 @@ export const EditCheckSchema = z.object({
 });
 
 export interface MediaJudge {
-  judge(input: { item: MediaItem; images: ImageInput[] }): Promise<Verdict>;
+  /** notes: what the video server measured that Claude should look at closely. */
+  judge(input: { item: MediaItem; images: ImageInput[]; notes?: string[] }): Promise<Verdict>;
   /** A cheaper second look at files picked before the edit rule existed. */
   edited?(images: ImageInput[]): Promise<boolean>;
 }
@@ -41,11 +42,12 @@ export class ClaudeMediaJudge implements MediaJudge {
   constructor(claude: ClaudeMediaJudge["claude"]) {
     this.claude = claude;
   }
-  judge({ item, images }: { item: MediaItem; images: ImageInput[] }) {
-    const what = item.kind === "video" ? `${images.length} frames from a video` : "a photo";
+  judge({ item, images, notes = [] }: { item: MediaItem; images: ImageInput[]; notes?: string[] }) {
+    const what = item.kind === "video" ? "frames from a video, spread from start to end" : "a photo";
+    const checks = notes.length ? `\nThe video server measured this file:\n${notes.map((n) => `- ${n}`).join("\n")}` : "";
     return this.claude.structured({
       system: SELECTION_SYSTEM,
-      prompt: `This is ${what} named "${item.name}". Judge it.`,
+      prompt: `These are ${what} named "${item.name}". Check every image for captions, watermarks, usernames and app logos, including small or faint ones in the corners. Judge it.${checks}`,
       schema: VerdictSchema,
       images,
       effort: "low",
@@ -70,18 +72,39 @@ const FINISHED_NAME = /(^|[_ -])(EN|ES)([_ .-]|$)|\d{3,4}x\d{3,4}/;
 export const isEditedName = (name: string) => EDITED_NAME.test(name) || FINISHED_NAME.test(name);
 export const EDITED_REASON = "Already edited (music, captions or a watermark). Only raw footage is used.";
 
-/** Analyzes one media item. Privacy problems are rejected for a person to look at. */
+/** What the checks before Claude found: a reason to skip, notes for Claude, extra images (a zoom of a fixed logo). */
+export interface Precheck {
+  skip?: string | null;
+  notes?: string[];
+  extraImages?: ImageInput[];
+}
+
+/**
+ * Analyzes one media item. Privacy problems are rejected for a person to look at.
+ * precheck runs first (quality, already-edited, duplicates) so a bad file never costs a Claude call.
+ * force: a person said "Use it anyway": checks are skipped and the file is kept whatever Claude says.
+ */
 export async function analyzeMedia(
-  deps: { studio: Studio; judge: MediaJudge; loadImages: (item: MediaItem) => Promise<ImageInput[]> },
+  deps: {
+    studio: Studio; judge: MediaJudge; loadImages: (item: MediaItem) => Promise<ImageInput[]>;
+    precheck?: (item: MediaItem, images: ImageInput[]) => Promise<Precheck>;
+  },
   item: MediaItem,
+  opts: { force?: boolean } = {},
 ): Promise<MediaItem> {
   await deps.studio.startAnalysis(item.id);
-  if (isEditedName(item.name))
+  if (!opts.force && isEditedName(item.name))
     return deps.studio.finishAnalysis(item.id, { keep: false, score: 0, description: "", roofSystem: null, reason: EDITED_REASON });
   try {
     const images = await deps.loadImages(item);
     if (images.length === 0) throw new Error("No image or frames could be read from this file.");
-    const v = await deps.judge.judge({ item, images });
+    const pre: Precheck = opts.force || !deps.precheck ? {} : await deps.precheck(item, images);
+    if (pre.skip) return await deps.studio.finishAnalysis(item.id, { keep: false, score: 0, description: "", roofSystem: null, reason: pre.skip });
+    const v = await deps.judge.judge({ item, images: [...images, ...(pre.extraImages ?? [])], notes: pre.notes ?? [] });
+    if (opts.force)
+      return await deps.studio.finishAnalysis(item.id, {
+        keep: true, score: v.score, description: v.description, roofSystem: v.roofSystem === "unknown" ? null : v.roofSystem, reason: null,
+      });
     const keep = v.keep && !v.privacyConcern && !v.bakedInEdits;
     return await deps.studio.finishAnalysis(item.id, {
       keep,

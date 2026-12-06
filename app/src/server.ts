@@ -135,8 +135,10 @@ export async function start() {
     healthChecks: async () => {
       const out = await checks();
       const r = await fetch(`${need("RENDERER_URL").replace(/\/$/, "")}/health`, { signal: AbortSignal.timeout(10_000) })
-        .then((x) => x.json() as Promise<{ version?: number }>)
-        .then((j) => (j.version === 2 ? { ok: true, detail: "renderer v2" } : { ok: false, detail: "old renderer answering; v2 not installed yet" }))
+        .then((x) => x.json() as Promise<{ version?: number; features?: string[] }>)
+        .then((j) => (j.version !== 2 ? { ok: false, detail: "old renderer answering; v2 not installed yet" }
+          : j.features?.includes("inspect") ? { ok: true, detail: "renderer v2 with quality checks" }
+          : { ok: true, detail: "renderer v2; quality checks need the Dec 6 update (run the install command again)" }))
         .catch((err) => ({ ok: false, detail: String(err.message) }));
       const vidiq = await vidiqHealth(process.env.VIDIQ_API_KEY);
       // Can the studio's Google account read George's intro/outro, logo and music? (Shared separately from the inbox.)

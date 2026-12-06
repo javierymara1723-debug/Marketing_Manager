@@ -14,6 +14,8 @@ export interface DriveFile {
   mimeType: string;
   size: number | null;
   createdTime: string;
+  /** Drive's checksum of the bytes: two files with the same one are exact copies. */
+  md5?: string | null;
 }
 
 const SCOPE = "https://www.googleapis.com/auth/drive.readonly";
@@ -71,7 +73,7 @@ export class DriveClient {
               next.push(f.id);
             }
           } else if (f.mimeType.startsWith("image/") || f.mimeType.startsWith("video/"))
-            files.push({ id: f.id, name: f.name, mimeType: f.mimeType, size: f.size ? Number(f.size) : null, createdTime: f.createdTime });
+            files.push({ id: f.id, name: f.name, mimeType: f.mimeType, size: f.size ? Number(f.size) : null, createdTime: f.createdTime, md5: f.md5Checksum ?? null });
         }
       level = next;
     }
@@ -82,7 +84,7 @@ export class DriveClient {
   async listAudio(folderId: string): Promise<DriveFile[]> {
     if (!/^[A-Za-z0-9_-]+$/.test(folderId)) throw new Error("Bad folder id");
     return (await this.children(folderId, "mimeType contains 'audio/'"))
-      .map((f) => ({ id: f.id, name: f.name, mimeType: f.mimeType, size: f.size ? Number(f.size) : null, createdTime: f.createdTime }))
+      .map((f) => ({ id: f.id, name: f.name, mimeType: f.mimeType, size: f.size ? Number(f.size) : null, createdTime: f.createdTime, md5: f.md5Checksum ?? null }))
       .sort((a, b) => a.name.localeCompare(b.name));
   }
 
@@ -95,7 +97,7 @@ export class DriveClient {
         "q",
         `'${folderId}' in parents and trashed = false and (${kinds})`,
       );
-      u.searchParams.set("fields", "nextPageToken, files(id, name, mimeType, size, createdTime)");
+      u.searchParams.set("fields", "nextPageToken, files(id, name, mimeType, size, createdTime, md5Checksum)");
       u.searchParams.set("pageSize", "200");
       u.searchParams.set("supportsAllDrives", "true");
       u.searchParams.set("includeItemsFromAllDrives", "true");

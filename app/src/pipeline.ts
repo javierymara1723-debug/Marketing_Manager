@@ -5,7 +5,9 @@ import type { Repository } from "./db/repository.ts";
 import type { Studio } from "./domain/studio.ts";
 import type { MediaItem, Post } from "./domain/types.ts";
 import { PLATFORM_INFO, type Language, type Platform } from "./domain/rules.ts";
-import { analyzeMedia, isEditedName, EDITED_REASON, type MediaJudge } from "./ai/selection.ts";
+import { analyzeMedia, isEditedName, EDITED_REASON, type MediaJudge, type Precheck } from "./ai/selection.ts";
+import { judgeInspection, describeInspection, type Inspection } from "./domain/mediaQuality.ts";
+import { findDuplicate, duplicateReason, type PrintEntry } from "./domain/duplicates.ts";
 import { fingerprint, groupSimilar } from "./domain/fingerprint.ts";
 import { draftBatch, draftPost, type DraftWriter } from "./ai/drafts.ts";
 import { SITE_PAGES } from "./domain/sitePages.ts";
@@ -29,6 +31,14 @@ export const MAX_UPLOAD_BYTES = 300 * 1024 ** 2;
 
 /** How many new files Claude checks a day; set on the Photo library page. */
 export const ANALYZE_PER_DAY_KEY = "analyze_per_day";
+/** Media id -> picture fingerprints of the file (one per sampled frame), for duplicates across the library. */
+/** Frames Claude sees per video: spread from start to end so a caption or logo anywhere shows up. */
+export const VIDEO_FRAMES = 10;
+export const PRINTS_KEY = "media_prints";
+/** Files already picked that got the Dec 6 quality and duplicate check once. */
+export const QUALITY_CHECKED_KEY = "quality_checked";
+/** Files a person kept with "Use it anyway": no automatic check skips them again. */
+export const KEPT_BY_PERSON_KEY = "kept_by_person";
 export const ANALYZE_CHOICES = [30, 60, 100] as const;
 /** A post in one of these has gone out (or is about to): its files count as used. */
 const USED_POST = new Set(["approved", "sending", "scheduled", "published"]);
@@ -48,6 +58,8 @@ export interface PipelineDeps {
     publishRef(mediaRef: string): Promise<string>;
     /** True when renderer v2 answers; files wait as "new" until then instead of failing. */
     ready?(): Promise<boolean>;
+    /** Quality and already-edited measures (Dec 6 renderer); null when the video server is older. */
+    inspect?(sourceId: string): Promise<Inspection | null>;
   };
   judge: MediaJudge;
   writer: DraftWriter;
@@ -123,13 +135,38 @@ export class Pipeline {
   /** New files in the Drive folder become media items (once each). */
   async intake(): Promise<number> {
     let added = 0;
+    // Drive's checksum finds byte-for-byte copies ("IMG_2649 2.MOV"): the oldest file is the original.
+    const first = new Map<string, { id: string; name: string }>();
+    const used = await this.usedMedia();
     for (const f of await this.d.drive.listMedia(this.d.folderId)) {
       if (f.size !== null && f.size > MAX_SOURCE_BYTES) continue;
-      if (await this.d.repo.getMediaByDriveId(f.id)) continue;
-      await this.d.studio.registerMedia({ driveFileId: f.id, name: f.name, mimeType: f.mimeType });
+      const original = f.md5 ? first.get(f.md5) : undefined;
+      if (f.md5 && !original) first.set(f.md5, { id: f.id, name: f.name });
+      const existing = await this.d.repo.getMediaByDriveId(f.id);
+      if (existing && !original) continue;
+      const reason = original ? `Duplicate: exact copy of "${original.name}".` : null;
+      if (existing) {
+        // Registered before copies were checked: skip it now unless it is in a post or a person kept it.
+        if (existing.status === "new") await this.skipBeforeClaude(existing.id, reason!);
+        else if (existing.status === "selected" && !used.has(existing.id) && !(await this.keptByPerson(existing.id)))
+          await this.d.studio.overrideMedia(existing.id, false, "system", reason);
+        continue;
+      }
+      const item = await this.d.studio.registerMedia({ driveFileId: f.id, name: f.name, mimeType: f.mimeType });
+      if (reason) await this.skipBeforeClaude(item.id, reason);
       added++;
     }
     return added;
+  }
+
+  private async skipBeforeClaude(id: string, reason: string) {
+    await this.d.studio.startAnalysis(id);
+    await this.d.studio.finishAnalysis(id, { keep: false, score: 0, description: "", roofSystem: null, reason });
+  }
+
+  private async keptByPerson(id: string): Promise<boolean> {
+    const kept = ((await this.d.repo.getSetting(KEPT_BY_PERSON_KEY).catch(() => null)) ?? []) as string[];
+    return kept.includes(id);
   }
 
   /** Analysis that was cut off (restart, crash) is marked failed so a person can retry it. */
@@ -191,6 +228,7 @@ export class Pipeline {
       {
         studio: this.d.studio,
         judge: this.d.judge,
+        precheck: (m, images) => this.precheck(m, images),
         loadImages: async (m) => {
           if (!bytes && m.driveFileId.startsWith("upload:")) {
             // An uploaded file lives only on the renderer: look at the copy there again.
@@ -200,11 +238,136 @@ export class Pipeline {
           }
           const src = await this.d.renderer.upload(bytes ?? (await this.d.drive.download(m.driveFileId)));
           await this.d.studio.setMediaSource(m.id, src.sourceId, src.isImage ? 0 : src.duration);
-          return this.d.renderer.frames(src.sourceId, m.kind === "video" ? 8 : 1);
+          return this.d.renderer.frames(src.sourceId, m.kind === "video" ? VIDEO_FRAMES : 1);
         },
       },
       item,
     );
+  }
+
+  /**
+   * Before Claude: the video server's measures (quality, cuts, added soundtrack, fixed logos) and
+   * duplicates across the whole library. A file that fails costs no Claude call.
+   */
+  async precheck(item: MediaItem, images: ImageInput[]): Promise<Precheck> {
+    const fresh = (await this.d.repo.getMedia(item.id)) ?? item;
+    let report: Inspection | null = null;
+    if (fresh.sourceId && this.d.renderer.inspect)
+      report = await this.d.renderer.inspect(fresh.sourceId).catch((err) => (this.log(`inspect ${item.name}: ${(err as Error).message}`), null));
+    if (report) this.log(`[media] ${item.name}: ${describeInspection(report)}`);
+    const verdict = judgeInspection(report);
+    if (verdict.skip) return { skip: verdict.skip };
+    const dup = await this.recordPrints(fresh, images, report);
+    if (dup) return { skip: dup };
+    const extraImages = report?.overlay && report.overlayCrop ? [{ mediaType: "image/jpeg" as const, base64: report.overlayCrop }] : [];
+    return { notes: verdict.notes, extraImages };
+  }
+
+  /**
+   * Saves the file's picture fingerprints and checks them against every picked file.
+   * Returns a reason when this file is the copy to skip; when the other file is the weaker copy, that one is skipped.
+   */
+  private async recordPrints(item: MediaItem, images: ImageInput[], report: Inspection | null): Promise<string | null> {
+    const f: string[] = [];
+    for (const img of images) {
+      try {
+        f.push(fingerprint(Buffer.from(img.base64, "base64")));
+      } catch {
+        // unreadable frame: skip it
+      }
+    }
+    if (!f.length) return null;
+    const prints = await this.prints();
+    const entry: PrintEntry = {
+      k: item.kind, f, px: report ? report.width * report.height : 0, d: report?.duration ?? item.duration ?? 0,
+    };
+    prints[item.id] = entry;
+    await this.d.repo.setSetting(PRINTS_KEY, prints, "system");
+    return this.settleDuplicate(item, entry, prints);
+  }
+
+  private async prints(): Promise<Record<string, PrintEntry>> {
+    return ((await this.d.repo.getSetting(PRINTS_KEY).catch(() => null)) ?? {}) as Record<string, PrintEntry>;
+  }
+
+  /** Compares one file with the picked files; skips whichever copy is weaker. Returns a reason if it is this one. */
+  private async settleDuplicate(item: MediaItem, entry: PrintEntry, prints: Record<string, PrintEntry>): Promise<string | null> {
+    const picked = await this.d.repo.listMedia("selected");
+    const names = new Map(picked.map((m) => [m.id, m.name]));
+    const others = new Map(picked.filter((m) => m.id !== item.id && prints[m.id]).map((m) => [m.id, prints[m.id]!]));
+    const used = new Set((await this.usedMedia()).keys());
+    const kept = ((await this.d.repo.getSetting(KEPT_BY_PERSON_KEY).catch(() => null)) ?? []) as string[];
+    for (const id of kept) used.add(id); // a person's "Use it anyway" counts like a post
+    const dup = findDuplicate(item.id, entry, others, used);
+    if (!dup) return null;
+    if (dup.loser === item.id) return duplicateReason(dup.why, names.get(dup.winner) ?? "another file");
+    await this.d.studio.overrideMedia(dup.loser, false, "system", duplicateReason(dup.why, item.name));
+    this.log(`[media] ${names.get(dup.loser)} skipped: better copy ${item.name}`);
+    return null;
+  }
+
+  /**
+   * "Use it anyway" from the Photo library. A file skipped before Claude looked gets its description now,
+   * and no automatic check skips it again.
+   */
+  async useAnyway(mediaId: string, actor: string): Promise<MediaItem> {
+    const item = await this.d.studio.overrideMedia(mediaId, true, actor);
+    const kept = ((await this.d.repo.getSetting(KEPT_BY_PERSON_KEY).catch(() => null)) ?? []) as string[];
+    if (!kept.includes(mediaId)) await this.d.repo.setSetting(KEPT_BY_PERSON_KEY, [...kept, mediaId], actor);
+    if (item.description || !item.sourceId) return item;
+    try {
+      const images = await this.d.renderer.frames(item.sourceId, item.kind === "video" ? VIDEO_FRAMES : 1);
+      const v = await this.d.judge.judge({ item, images });
+      return await this.d.studio.describeMedia(mediaId, { score: v.score, description: v.description, roofSystem: v.roofSystem === "unknown" ? null : v.roofSystem });
+    } catch (err) {
+      this.log(`use anyway ${item.name}: ${(err as Error).message}`);
+      return item;
+    }
+  }
+
+  /**
+   * Files picked before the Dec 6 checks get them once, a few per run: quality and already-edited
+   * measures from the video server, then duplicates. Files in a post or kept by a person stay.
+   */
+  async recheckLibrary(limit = 10): Promise<number> {
+    if (!this.d.renderer.inspect) return 0;
+    const done = new Set(((await this.d.repo.getSetting(QUALITY_CHECKED_KEY).catch(() => null)) ?? []) as string[]);
+    const used = await this.usedMedia();
+    const kept = new Set(((await this.d.repo.getSetting(KEPT_BY_PERSON_KEY).catch(() => null)) ?? []) as string[]);
+    const todo = (await this.d.repo.listMedia("selected"))
+      .filter((m) => !done.has(m.id) && m.sourceId)
+      .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "video" ? -1 : 1))
+      .slice(0, limit);
+    let checked = 0;
+    for (const m of todo) {
+      try {
+        if (used.has(m.id) || kept.has(m.id)) {
+          done.add(m.id);
+          continue;
+        }
+        const report = await this.d.renderer.inspect(m.sourceId!);
+        if (report === null) break; // older video server: try again after it is updated
+        this.log(`[media] recheck ${m.name}: ${describeInspection(report)}`);
+        const verdict = judgeInspection(report);
+        if (verdict.skip) await this.d.studio.overrideMedia(m.id, false, "system", verdict.skip);
+        else {
+          const prints = await this.prints();
+          if (!prints[m.id]) {
+            const reason = await this.recordPrints(m, await this.d.renderer.frames(m.sourceId!, m.kind === "video" ? VIDEO_FRAMES : 1), report);
+            if (reason) await this.d.studio.overrideMedia(m.id, false, "system", reason);
+          } else {
+            const reason = await this.settleDuplicate(m, prints[m.id]!, prints);
+            if (reason) await this.d.studio.overrideMedia(m.id, false, "system", reason);
+          }
+        }
+        done.add(m.id);
+        checked++;
+      } catch (err) {
+        this.log(`recheck ${m.name}: ${(err as Error).message}`);
+      }
+    }
+    if (todo.length) await this.d.repo.setSetting(QUALITY_CHECKED_KEY, [...done], "system");
+    return checked;
   }
 
   /**
@@ -491,6 +654,7 @@ export class Pipeline {
         ["drafts", () => this.failStuckDrafts()],
         ["edits", () => this.recheckEdits()],
         ["similar", () => this.fingerprintSome()],
+        ["quality", () => this.recheckLibrary()],
         ["renders", async () => {
           for (const status of ["ready_for_review", "needs_fix"] as const)
             for (const p of await this.d.repo.listPosts(status)) if (!p.mediaRef && !p.error) await this.prepareMedia(p);

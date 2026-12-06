@@ -143,6 +143,19 @@ export class Studio {
     return this.moveMedia(id, "failed", "system", (m) => { m.rejectReason = error.slice(0, 300); }, error);
   }
 
+  /** Claude's description for a file a person kept without one (it was skipped before Claude looked). */
+  async describeMedia(id: string, d: { score: number; description: string; roofSystem: string | null }): Promise<MediaItem> {
+    const item = await this.repo.getMedia(id);
+    if (!item) throw new NotFoundError("Media");
+    if (item.status !== "selected") throw new ConflictError();
+    item.score = Math.max(0, Math.min(100, Math.round(d.score)));
+    item.description = d.description;
+    item.roofSystem = d.roofSystem;
+    item.updatedAt = this.stamp();
+    if (!(await this.repo.updateMedia(item, "selected"))) throw new ConflictError();
+    return item;
+  }
+
   /** A person (or a later check) decides. The reason stays with the file, so it is never picked again. */
   overrideMedia(id: string, keep: boolean, actor: string, reason: string | null = null) {
     const why = reason?.trim().slice(0, 200) || "Rejected by a person";
