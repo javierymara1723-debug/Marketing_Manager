@@ -112,7 +112,7 @@ await performance.collect(true);
 // Posting plan with a fake Metricool calendar (one post "made elsewhere" tomorrow morning).
 const tomorrowMorning = new Date(Date.now() + 86400e3);
 tomorrowMorning.setUTCHours(15, 31, 0, 0);
-const elsewhere = [{ id: "mc1", at: tomorrowMorning.toISOString(), text: "Does your metal roof pop in the heat?", networks: ["facebook"], facebookType: "POST", draft: false }];
+const elsewhere = [{ id: "mc1", uuid: "mcu1", at: tomorrowMorning.toISOString(), text: "Does your metal roof pop in the heat?", networks: ["facebook"], facebookType: "POST", draft: false }];
 const planner = new Planner({
   repo, studio, pipeline,
   metricool: {

@@ -101,7 +101,8 @@ async function drag(from: string, to: string) {
   await page.mouse.move(a.x + a.width / 2, a.y + 24);
   await page.mouse.down();
   await page.mouse.move(a.x + a.width / 2 + 12, a.y + 36, { steps: 4 });
-  await dst.scrollIntoViewIfNeeded();
+  // Middle of the screen, away from the edges where the page scrolls by itself.
+  await dst.evaluate((el) => el.scrollIntoView({ block: "center" }));
   const d = (await dst.boundingBox())!;
   await page.mouse.move(d.x + d.width / 2, d.y + d.height / 2, { steps: 12 });
   await page.mouse.up();
@@ -160,4 +161,63 @@ test("posting plan: drag a post onto another day's card; it moves to a free time
     const it = r.days.flatMap((x: any) => x.items).find((i: any) => i.entry === e);
     return it && new Date(it.at).toLocaleDateString("en-CA", { timeZone: "America/Chicago" }) === d;
   }, [entry, day], { timeout: 10_000 });
+});
+
+test("posting plan: several drags in a row without reloading (from the picture, from selected text)", async () => {
+  await openPlan();
+  const dayOf = (iso: string) => new Date(iso).toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
+  const days = await page.locator(".card.day[data-drop-day]").evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.dropDay!));
+  const grips = ["img, .ph", ".body p", ".time"];
+  for (let round = 0; round < 6; round++) {
+    const rows = page.locator(".slot.drag[data-entry]");
+    const entry = (await rows.nth(round % Math.min(2, await rows.count())).getAttribute("data-entry"))!;
+    const from = dayOf(await timeOf(entry));
+    const day = days.filter((d) => d !== from && d > days[0]).at(round % 2 ? 1 : -1)!;
+    const row = `.slot.drag[data-entry="${entry}"]`;
+    // People often select text by accident; dragging selected text must still move the post.
+    if (round === 2) await page.locator(`${row} .body p`).first().dblclick();
+    const grip = page.locator(`${row} ${grips[round % grips.length]}`).first();
+    await grip.scrollIntoViewIfNeeded();
+    const a = (await grip.boundingBox())!;
+    await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(a.x + a.width / 2 + 12, a.y + a.height / 2 + 12, { steps: 4 });
+    const dst = page.locator(`.card.day[data-drop-day="${day}"] h2`).first();
+    // Middle of the screen, away from the edges where the page scrolls by itself.
+    await dst.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    const d = (await dst.boundingBox())!;
+    await page.mouse.move(d.x + d.width / 2, d.y + d.height / 2, { steps: 12 });
+    await page.mouse.up();
+    await page.waitForFunction(async ([e, want]) => {
+      const r = await fetch("/api/plan?days=7").then((x) => x.json());
+      const it = r.days.flatMap((x: any) => x.items).find((i: any) => i.entry === e);
+      return it && new Date(it.at).toLocaleDateString("en-CA", { timeZone: "America/Chicago" }) === want;
+    }, [entry, day], { timeout: 10_000 }).catch(() => assert.fail(`drag ${round + 1} (from ${grips[round % grips.length]}) did not move the post to ${day}`));
+    // Wait for the page's quiet refresh to show it in its new day.
+    await page.locator(`.card.day[data-drop-day="${day}"] [data-entry="${entry}"]`).first().waitFor({ timeout: 10_000 })
+      .catch(async () => assert.fail(`after drag ${round + 1} the page doesn't show the post on ${day}; it shows it on ${await page.locator(`[data-entry="${entry}"]`).evaluateAll((els) => els.map((e) => (e.closest("[data-drop-day]") as HTMLElement)?.dataset.dropDay).join(","))}`));
+  }
+});
+
+test("posting plan: posts already in Metricool (like Autopilot's) can be dragged too, more than once", async () => {
+  const r = await api("POST", "/api/plan/send", {});
+  assert.ok(r.sent > 0, `sent to the fake Metricool: ${JSON.stringify(r)}`);
+  await nav("Home");
+  await openPlan();
+  const sent = page.locator(".slot.drag[data-entry]").filter({ hasText: "In Metricool" });
+  assert.ok((await sent.count()) >= 2, "posts in Metricool are draggable");
+  const done: string[] = [];
+  for (let round = 0; round < 2; round++) {
+    const ids = await sent.evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.entry!));
+    const entry = ids.find((id) => !done.includes(id))!;
+    done.push(entry);
+    const target = (await page.locator(".slot.open[data-drop]").last().getAttribute("data-drop"))!;
+    await drag(`.slot.drag[data-entry="${entry}"]`, `.slot.open[data-drop="${target}"]`);
+    await page.waitForFunction(async ([e, t]) => {
+      const r = await fetch("/api/plan?days=7").then((x) => x.json());
+      return r.days.flatMap((d: any) => d.items).some((i: any) => i.entry === e && Date.parse(i.at) === Date.parse(t) && i.state === "sent");
+    }, [entry, target], { timeout: 10_000 });
+    await page.waitForFunction(([e, t]) => [...document.querySelectorAll(`[data-entry="${e}"]`)].some((el) => Date.parse((el as HTMLElement).dataset.drop!) === Date.parse(t)), [entry, target], { timeout: 10_000 })
+      .catch(async () => assert.fail(`page shows ${entry} at ${await page.locator(`[data-entry="${entry}"]`).evaluateAll((els) => els.map((x) => (x as HTMLElement).dataset.drop))}, wanted ${target}; api: ${JSON.stringify((await api("GET", "/api/plan?days=7")).days.flatMap((d: any) => d.items).filter((i: any) => i.entry === entry).map((i: any) => [i.at, i.state, i.posts.map((p: any) => p.status)]))}`));
+  }
 });
