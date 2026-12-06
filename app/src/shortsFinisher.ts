@@ -61,6 +61,19 @@ export class ShortsFinisher {
     };
   }
 
+  /** One-off wording fix on a video's description (e.g. a glossary term), nothing else changes. */
+  async replaceText(id: string, from: string, to: string) {
+    const sealed = await this.d.repo.getSetting(YT_TOKEN_KEY);
+    if (!this.d.oauth || typeof sealed !== "string") throw new Error("YouTube is not connected.");
+    const yt = new YoutubeClient(this.d.oauth, openToken(sealed, this.d.secret), this.d.fetch);
+    const r = await yt.replaceInDescription(id, from, to);
+    if (r.changed) {
+      await this.d.repo.addEvent({ subject: "post", subjectId: `youtube:${id}`, from: "text", to: "text", actor: "system", note: `"${from}" -> "${to}"`, at: new Date(this.d.now?.() ?? Date.now()).toISOString() });
+      this.d.log?.(`text fix on https://youtube.com/shorts/${id}: "${from}" -> "${to}"`);
+    }
+    return r;
+  }
+
   /** One pass. Safe to call any time; overlapping calls are skipped. */
   async run(): Promise<FinishRun | null> {
     if (!this.d.oauth || this.running) return null;
