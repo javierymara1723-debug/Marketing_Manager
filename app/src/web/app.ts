@@ -14,13 +14,13 @@ import { checkPassword, makeSession, readSession, sessionCookie, COOKIE } from "
 import { authUrl, exchangeCode, type OAuthApp } from "../integrations/youtube.ts";
 import type { ShortsFinisher } from "../shortsFinisher.ts";
 
-const INSTALL_KEY_SHA256 = "6f2f0173db5a6a6d1f6d173fe87c980b46c3ee30e9d4ffe86b357cb13cb8eb68";
-const INSTALL_UNTIL = Date.parse("2026-12-07T00:00:00Z");
+const INSTALL_KEY_SHA256 = "c8d2e9ba10756d6a301f8514b0f4b4ffb23f1f04f08a08ec97e9df1850a5d74c";
+const INSTALL_UNTIL = Date.parse("2026-12-14T00:00:00Z");
 
 export interface AppDeps {
   studio: Studio;
   repo: Repository;
-  pipeline: Pick<Pipeline, "createPosts" | "startPosts" | "prepareMedia" | "reelRules" | "mediaState" | "thumb" | "approveAndSend" | "send" | "tick" | "reanalyze" | "pickable" | "addUpload" | "library" | "continuePosts">;
+  pipeline: Pick<Pipeline, "createPosts" | "startPosts" | "prepareMedia" | "reelRules" | "mediaState" | "thumb" | "approveAndSend" | "send" | "tick" | "reanalyze" | "pickable" | "addUpload" | "library" | "continuePosts" | "useAnyway">;
   /** The posting plan (calendar of slots). Optional so older tests keep working. */
   planner?: Pick<Planner, "add" | "view" | "remove" | "setTopic" | "send" | "move" | "moveTo" | "fixDay">;
   preview: (mediaRef: string) => { url: string; headers: Record<string, string> };
@@ -174,6 +174,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   app.post("/api/media/:id/override", async (req) => {
     const { id } = req.params as { id: string };
     const { keep, reason } = z.object({ keep: z.boolean(), reason: z.string().max(200).optional() }).parse(req.body);
+    if (keep) return deps.pipeline.useAnyway(id, userOf(req)!);
     return deps.studio.overrideMedia(id, keep, userOf(req)!, reason ?? null);
   });
   // Many files at once: "Don't use" (with a reason) or "Use it anyway". Files already in that state are skipped.
@@ -182,7 +183,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     let changed = 0;
     for (const id of ids) {
       try {
-        await deps.studio.overrideMedia(id, keep, userOf(req)!, reason ?? null);
+        if (keep) await deps.pipeline.useAnyway(id, userOf(req)!);
+        else await deps.studio.overrideMedia(id, keep, userOf(req)!, reason ?? null);
         changed++;
       } catch {
         // not found, or already in that state

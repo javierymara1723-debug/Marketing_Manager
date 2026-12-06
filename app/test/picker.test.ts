@@ -9,13 +9,13 @@ import { buildApp } from "../src/web/app.ts";
 import { hashPassword, makeSession } from "../src/web/auth.ts";
 
 // A test picture: a soft diagonal shade, plus a pattern that sets it apart from others.
-function picture(seed: number, noise = 0): Buffer {
+function picture(seed: number, noise = 0, shift = 0): Buffer {
   const width = 160, height = 120, data = Buffer.alloc(width * height * 4);
   let r = seed * 9973;
   for (let y = 0; y < height; y++)
     for (let x = 0; x < width; x++) {
       r = (r * 1103515245 + 12345) & 0x7fffffff;
-      const base = seed === 0 ? (x + y) : seed === 1 ? 255 - x * 1.5 : 128 + 100 * Math.sin((x * seed) / 12) * Math.cos(y / 9);
+      const base = seed === 0 ? (x + y) : seed === 1 ? 255 - x * 1.5 : 128 + 100 * Math.sin(((x + shift) * seed) / 12) * Math.cos(y / 9);
       const v = Math.max(0, Math.min(255, base + ((r % 1000) / 1000 - 0.5) * noise));
       const i = (y * width + x) * 4;
       data[i] = data[i + 1] = data[i + 2] = v;
@@ -42,8 +42,8 @@ function harness(names: string[], judgeEdited = (_: number) => false) {
     drive: { listMedia: async () => names.map((name, i) => ({ id: `d${i}`, name, mimeType: "image/jpeg", size: 10, createdTime: "" })), download: async (id) => Buffer.from(id) },
     renderer: {
       upload: async (b) => ({ sourceId: `s_${b.length > 50 ? "up" : b.toString()}`, width: 1, height: 1, duration: 0, hasAudio: false, isImage: true }),
-      // d0 and d1 are the same shot; d2 is different.
-      frames: async (sourceId) => [{ mediaType: "image/jpeg", base64: (pics.get(sourceId) ?? picture(sourceId === "s_d2" ? 3 : 0, sourceId === "s_d1" ? 15 : 0)).toString("base64") }],
+      // d0 and d1 are the same scene a moment apart (look-alikes, not copies); d2 is different.
+      frames: async (sourceId) => [{ mediaType: "image/jpeg", base64: (pics.get(sourceId) ?? (sourceId === "s_d2" ? picture(1) : picture(3, 0, sourceId === "s_d1" ? 2 : 0))).toString("base64") }],
       submit: async () => "job",
       job: async (id) => ({ jobId: id, status: "done", error: null, duration: 1, publicUrl: null }),
       publishRef: async () => "",

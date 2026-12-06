@@ -13,6 +13,7 @@ new service listens on `127.0.0.1:8090`; nginx proxies to it. The old service is
 |---|---|
 | `PUT /sources` | Upload a source file. Signature covers the `X-Marva-Body-Sha256` header; the body is checked against it. |
 | `POST /frames` `{sourceId, count}` | JPEG frames (base64) for Claude to judge. |
+| `POST /inspect` `{sourceId}` | Quality and already-edited measures (size, fps, bitrate, dark/blur/shake, hard cuts, soundtrack loudness, fixed logo box + zoomed crop). Kept with the source. |
 | `POST /jobs` `{clips:[{sourceId,start,end}], captions:[{text,start,end}]}` | Queue a render. 1–12 clips, 90 s max. Photos become still clips. |
 | `GET /jobs/<id>` | Status: queued, rendering, done, failed. |
 | `GET /jobs/<id>/preview` | The private MP4 for the approval screen. |

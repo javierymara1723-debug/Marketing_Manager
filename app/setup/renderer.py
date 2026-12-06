@@ -266,6 +266,186 @@ def extract_frames(path: Path, duration: float, count: int, tmp: Path) -> list[s
     return frames
 
 
+# ---------------------------------------------------------------- inspect (Dec 6, 2026)
+# Measures a source before Claude looks at it, so bad or already-edited files are dropped cheaply:
+# picture (size, frame rate, bitrate, darkness, blur, shake), hard cuts (raw camera footage has none),
+# the soundtrack (an edited post is mastered loud with a constant bed of music or voice) and logos or
+# text that stay fixed while the camera moves (watermarks). One ffmpeg decode, first INSPECT_SECONDS.
+
+INSPECT_SECONDS = 120
+CAMERA_TAG = re.compile(r"com\.apple\.quicktime\.(make|model)|com\.android\.|^make$|^model$|location", re.I)
+CAMERA_ENCODER = re.compile(r"DJI|GoPro|Insta360|Samsung|Pixel|iPhone|Apple|HEVC|AVC Coding|Ambarella", re.I)
+
+
+def _metadata(path: Path) -> dict:
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries",
+         "stream=codec_type,codec_name,width,height,avg_frame_rate,bit_rate:stream_tags:stream_side_data=rotation"
+         ":format=duration,bit_rate,format_name:format_tags", "-of", "json", str(path)],
+        capture_output=True, text=True, timeout=60,
+    )
+    return json.loads(out.stdout or "{}")
+
+
+def _rate(r) -> float:
+    try:
+        a, b = str(r).split("/")
+        return float(a) / float(b) if float(b) else 0.0
+    except (ValueError, ZeroDivisionError):
+        return 0.0
+
+
+def _overlay_box(f, w: int, h: int):
+    """Edges that stay put in most frames of a ~3 s window while the picture moves: a logo,
+    watermark or burned-in title. Returns [x0, y0, x1, y1] as fractions of the frame, or None."""
+    import numpy as np
+    n = len(f)
+    if n < 6:
+        return None
+    best, best_box = 0.0, None
+    win = min(n, 12)
+    for s0 in range(0, n - win + 1, max(1, win // 2)):
+        seg = f[s0:s0 + win]
+        edges = (np.abs(np.diff(seg, axis=2))[:, :-1, :] + np.abs(np.diff(seg, axis=1))[:, :, :-1]) > 40
+        moving = np.abs(np.diff(seg, axis=0)).mean(axis=0)  # per-pixel change between frames
+        typical = float(np.median(moving))
+        if typical < 4:  # camera still: everything looks "fixed", no evidence
+            continue
+        # Fixed edges where the picture changes far less than elsewhere (half-transparent logos still count).
+        static = (edges.mean(axis=0) >= 0.9) & (moving[:-1, :-1] < typical * 0.5)
+        static[:3, :] = static[-3:, :] = False
+        static[:, :3] = static[:, -3:] = False
+        c = 16
+        hh, ww = static.shape[0] // c, static.shape[1] // c
+        if not hh or not ww:
+            continue
+        cells = static[:hh * c, :ww * c].reshape(hh, c, ww, c).mean(axis=(1, 3)) >= 0.08
+        if cells.sum() >= 2 and cells.sum() > best:
+            ys, xs = np.nonzero(cells)
+            best = float(cells.sum())
+            best_box = [xs.min() * c / w, ys.min() * c / h, (xs.max() + 1) * c / w, (ys.max() + 1) * c / h]
+    return [round(float(v), 3) for v in best_box] if best_box else None
+
+
+def inspect_media(path: Path, info: dict, seconds: int = INSPECT_SECONDS) -> dict:
+    """Plain numbers about a photo or video; the app turns them into keep/skip decisions."""
+    meta = _metadata(path)
+    streams = meta.get("streams", [])
+    fmt = meta.get("format", {})
+    video = next((s for s in streams if s.get("codec_type") == "video"), {}) or {}
+    tags = {**(fmt.get("tags") or {}), **(video.get("tags") or {})}
+    w, h = int(video.get("width") or info.get("width") or 0), int(video.get("height") or info.get("height") or 0)
+    rot = 0
+    for sd in video.get("side_data_list") or []:
+        if "rotation" in sd:
+            rot = abs(int(float(sd["rotation"])))
+    if rot in (90, 270):
+        w, h = h, w
+    out = {
+        "version": 1, "width": w, "height": h, "isImage": bool(info.get("isImage")),
+        "duration": float(info.get("duration") or 0),
+        "fps": round(_rate(video.get("avg_frame_rate")), 2),
+        "bitrate": int(video.get("bit_rate") or fmt.get("bit_rate") or 0),
+        "codec": video.get("codec_name"),
+        "cameraTags": any(CAMERA_TAG.search(k) for k in tags) or bool(CAMERA_ENCODER.search(str(tags.get("encoder", "")))),
+        "encoder": str(tags.get("encoder") or tags.get("comment") or "")[:60],
+    }
+    try:
+        import numpy as np
+    except ImportError:
+        out["measured"] = False
+        return out
+    gw = 256
+    gh = max(2, int(round(h * gw / max(w, 1) / 2)) * 2) if w and h else 144
+    if out["isImage"]:
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-frames:v", "1", "-vf", f"scale={gw}:{gh},format=gray",
+                              "-f", "rawvideo", "-"], capture_output=True, timeout=60).stdout
+        f = np.frombuffer(raw[:gw * gh], np.uint8).reshape(-1, gh, gw).astype(np.float32) if len(raw) >= gw * gh else None
+        if f is not None:
+            lap = f[:, 1:-1, 1:-1] * 4 - f[:, :-2, 1:-1] - f[:, 2:, 1:-1] - f[:, 1:-1, :-2] - f[:, 1:-1, 2:]
+            out.update(measured=True, brightness=round(float(f.mean()), 1), sharpness=round(float(lap.var()), 1))
+        return out
+    with tempfile.TemporaryDirectory() as td:
+        wav = Path(td) / "a.f32"
+        has_audio = bool(info.get("hasAudio"))
+        # About 240 frames at most (4 a second, fewer for long clips) keeps memory near 100 MB.
+        rate = 4 if out["duration"] <= 60 else max(1.0, round(240 / min(out["duration"], seconds), 2))
+        cmd = ["ffmpeg", "-hide_banner", "-nostats", "-threads", "2", "-t", str(seconds), "-i", str(path), "-filter_complex",
+               f"[0:v]fps=8,scale={gw}:{gh},format=gray,split[a][b];[a]fps={rate}[g];[b]select='gt(scene,0.4)',metadata=print[s]"
+               + (";[0:a]asplit[x][y];[x]ebur128[e];[y]aresample=16000,aformat=channel_layouts=mono[m]" if has_audio else ""),
+               "-map", "[g]", "-f", "rawvideo", "pipe:1", "-map", "[s]", "-f", "null", "-"]
+        if has_audio:
+            cmd += ["-map", "[e]", "-f", "null", "-", "-map", "[m]", "-f", "f32le", str(wav)]
+        r = subprocess.run(cmd, capture_output=True, timeout=900)
+        err = r.stderr.decode("utf-8", "replace")
+        n = len(r.stdout) // (gw * gh)
+        if n == 0:
+            out["measured"] = False
+            return out
+        f = np.frombuffer(r.stdout[:n * gw * gh], np.uint8).reshape(n, gh, gw).astype(np.float32)
+        bright = f.mean(axis=(1, 2))
+        lap = f[:, 1:-1, 1:-1] * 4 - f[:, :-2, 1:-1] - f[:, 2:, 1:-1] - f[:, 1:-1, :-2] - f[:, 1:-1, 2:]
+        sharp = lap.var(axis=(1, 2))
+        # Shake: frame-to-frame shift (phase correlation) minus its smoothed path = jitter in pixels at 256 wide.
+        win = np.outer(np.hanning(gh), np.hanning(gw)).astype(np.float32)
+        shifts = []
+        prev = np.fft.fft2(f[0] * win)
+        for i in range(1, n):
+            cur = np.fft.fft2(f[i] * win)
+            cross, prev = cur * np.conj(prev), cur
+            corr = np.fft.ifft2(cross / (np.abs(cross) + 1e-9)).real
+            y, x = np.unravel_index(int(np.argmax(corr)), corr.shape)
+            shifts.append((x - gw if x > gw // 2 else x, y - gh if y > gh // 2 else y))
+        jitter = np.zeros(1)
+        if len(shifts) >= 5:
+            sh = np.array(shifts, float)
+            k = np.ones(5) / 5
+            smooth = np.stack([np.convolve(sh[:, j], k, "same") for j in range(2)], 1)
+            jitter = np.linalg.norm(sh - smooth, axis=1)
+        cuts = [float(t) for t in re.findall(r"pts_time:([0-9.]+)", err)]
+        out.update(
+            measured=True, seconds=round(n / rate, 1),
+            brightness=round(float(np.median(bright)), 1), darkShare=round(float((bright < 35).mean()), 3),
+            sharpness=round(float(np.median(sharp)), 1), blurryShare=round(float((sharp < 60).mean()), 3),
+            shakyShare=round(float((jitter * (rate / 4) > 6).mean()), 3),
+            cuts=len(cuts), cutTimes=[round(t, 2) for t in cuts[:20]],
+            overlay=_overlay_box(f, gw, gh),
+        )
+        if has_audio:
+            m_i = re.findall(r"^\s+I:\s+(-?[0-9.]+) LUFS", err, re.M)
+            m_lra = re.findall(r"^\s+LRA:\s+([0-9.]+) LU", err, re.M)
+            x = np.fromfile(wav, np.float32) if wav.exists() else np.zeros(0, np.float32)
+            a = {"loudness": float(m_i[-1]) if m_i else None, "loudnessRange": float(m_lra[-1]) if m_lra else None}
+            if len(x) >= 16000:
+                fr = np.lib.stride_tricks.sliding_window_view(x, 512)[::256]
+                db = 20 * np.log10(np.sqrt((fr ** 2).mean(1)) + 1e-9)
+                logs = np.log(np.abs(np.fft.rfft(fr * np.hanning(512), axis=1)) + 1e-9)
+                # A raw clip's quiet moments are near silence; an edit keeps a music/voice bed under everything.
+                a["floor"] = round(float(np.percentile(db, 10)), 1)
+                a["peak"] = round(float(np.percentile(db, 95)), 1)
+                # Steady noise (generator, wind) has the same spectrum all the time; music and speech change.
+                a["steadiness"] = round(float(np.corrcoef(logs[:-8:4].ravel(), logs[8::4].ravel())[0, 1]), 3) if len(logs) > 40 else None
+            out["audio"] = {k: (round(v, 1) if isinstance(v, float) else v) for k, v in a.items()}
+    return out
+
+
+def overlay_crop(path: Path, info: dict, box, tmp: Path) -> str | None:
+    """A zoomed JPEG of the fixed region, from the middle of the clip, for Claude to read."""
+    if not box:
+        return None
+    x0, y0, x1, y1 = (max(0.0, min(1.0, float(v))) for v in box)
+    pad = 0.03
+    x0, y0, x1, y1 = max(0, x0 - pad), max(0, y0 - pad), min(1, x1 + pad), min(1, y1 + pad)
+    if x1 - x0 < 0.02 or y1 - y0 < 0.02:
+        return None
+    at = (info.get("duration") or 0) / 2
+    dest = tmp / "overlay.jpg"
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{at:.3f}", "-i", str(path), "-frames:v", "1",
+                    "-vf", f"crop=iw*{x1 - x0:.4f}:ih*{y1 - y0:.4f}:iw*{x0:.4f}:ih*{y0:.4f},scale='min(1024,iw*3)':-2",
+                    "-q:v", "3", str(dest)], capture_output=True, timeout=60)
+    return base64.b64encode(dest.read_bytes()).decode() if dest.exists() else None
+
+
 # ---------------------------------------------------------------- jobs
 
 
@@ -535,6 +715,20 @@ class Renderer:
         self.store.q("INSERT INTO sources VALUES (?,?,?)", (sid, json.dumps(info), time.time()))
         return {"sourceId": sid, **info}
 
+    def inspect(self, sid: str, crop: bool = True) -> dict:
+        """Measures a source once (kept with the source), plus a zoom of any fixed logo or text."""
+        info = self.source_info(sid)
+        report = info.get("inspect")
+        if not report or report.get("version") != 1:
+            report = inspect_media(self.source_path(sid), info)
+            info["inspect"] = report
+            self.store.q("UPDATE sources SET info=? WHERE id=?", (json.dumps(info), sid))
+        out = dict(report)
+        if crop and report.get("overlay"):
+            with tempfile.TemporaryDirectory(dir=self.cfg.data / "tmp") as td:
+                out["overlayCrop"] = overlay_crop(self.source_path(sid), info, report["overlay"], Path(td))
+        return out
+
     def submit(self, plan: dict) -> str:
         if plan.get("kind") == "marva_reel":
             clean = validate_reel(plan, self.source_info)
@@ -699,7 +893,7 @@ def make_handler(r: Renderer, nonces: NonceCache):
         def do_GET(self):
             path = self.path.split("?")[0]
             if path == "/health":
-                return self.send_json(200, {"ok": True, "version": 2})
+                return self.send_json(200, {"ok": True, "version": 2, "features": ["inspect"]})
             m = re.fullmatch(r"/out/([0-9a-f]{32})\.(mp4|jpg)", path)
             if m:
                 return self.send_file(r.cfg.data / "out" / f"{m.group(1)}.{m.group(2)}")
@@ -763,6 +957,12 @@ def make_handler(r: Renderer, nonces: NonceCache):
                     with tempfile.TemporaryDirectory(dir=r.cfg.data / "tmp") as td:
                         frames = extract_frames(r.source_path(sid), info["duration"], int(data.get("count", 8)), Path(td))
                     return self.send_json(200, {"frames": frames})
+                if self.path == "/inspect":
+                    sid = str(data.get("sourceId", ""))
+                    info = r.source_info(sid) if ID_RE.match(sid) else None
+                    if not info:
+                        return self.send_json(404, {"error": "no such source"})
+                    return self.send_json(200, r.inspect(sid, bool(data.get("crop", True))))
                 if self.path == "/jobs":
                     return self.send_json(202, {"jobId": r.submit(data)})
                 m = re.fullmatch(r"/jobs/([A-Za-z0-9_-]{16,64})/publish", self.path)

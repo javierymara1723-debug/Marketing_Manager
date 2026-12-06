@@ -42,6 +42,22 @@ Post: `drafting → needs_fix | ready_for_review → approved → sending → sc
 with `failed` and `rejected` as exits. Editing an approved post sends it back to rule checks and
 review. A post is marked `scheduled` only after Metricool returns a post id.
 
+## Media filtering (Dec 6, 2026)
+
+Every Drive file passes these, cheapest first; a file that fails never costs a Claude call.
+The reason shows in the Photo library, where "Use it anyway" overrides it for good.
+
+1. Intake: export names from editing apps, files over 1 GB, and byte-for-byte copies (Drive md5).
+2. Video server `POST /inspect`: under 720p, under 23 fps, under 2.5 s, heavily compressed copies,
+   mostly dark/blurry/shaky, more than 2 hard cuts, or a mastered soundtrack (music or voiceover)
+   on a clip that has cuts or lacks camera tags. Rules: `app/src/domain/mediaQuality.ts`.
+3. Duplicates across the library (`app/src/domain/duplicates.ts`): same photo, a still grabbed from
+   a video, a Live Photo's motion clip, the same video again. The copy in a post or the bigger/longer one stays.
+4. Claude sees 10 frames per video plus a zoom of any logo or text that stays fixed while the camera
+   moves, with the measured hints, and rejects captions, watermarks and app logos.
+
+Files picked before these checks get them once (`recheckLibrary`), except files in a post or kept by a person.
+
 ## Rules
 
 `app/src/domain/rules.ts` is the single rulebook. Claude is given the rules when drafting, and the

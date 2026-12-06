@@ -98,6 +98,12 @@ class RendererTest(unittest.TestCase):
         self.assertTrue(self.r.source_info(ids[2])["isImage"])
         status, frames = self.c.req("POST", "/frames", json.dumps({"sourceId": ids[0], "count": 3}).encode())
         self.assertEqual((status, len(frames["frames"])), (200, 3))
+        status, rep = self.c.req("POST", "/inspect", json.dumps({"sourceId": ids[0]}).encode())
+        self.assertEqual((status, rep["width"], rep["height"]), (200, 1280, 720))
+        self.assertEqual(self.r.source_info(ids[0])["inspect"]["width"], 1280)  # kept with the source
+        status, rep = self.c.req("POST", "/inspect", json.dumps({"sourceId": ids[2]}).encode())
+        self.assertEqual((status, rep["isImage"], rep["width"]), (200, True, 800))
+        self.assertEqual(self.c.req("POST", "/inspect", json.dumps({"sourceId": "x" * 20}).encode())[0], 404)
         plan = {
             "clips": [
                 {"sourceId": ids[0], "start": 0.5, "end": 2.5},
@@ -190,3 +196,45 @@ class RendererTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InspectTest(unittest.TestCase):
+    """Measures that decide whether a file is raw camera footage of usable quality (Dec 6, 2026)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp())
+        run = lambda *a: subprocess.run(["ffmpeg", "-loglevel", "error", "-y", *a], check=True)  # noqa: E731
+        font = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+        # A panning shot with a fixed logo in the corner, two hard cuts and a loud steady soundtrack.
+        cls.edited = cls.tmp / "edited.mp4"
+        run("-f", "lavfi", "-i", "testsrc2=size=1080x1920:rate=30,crop=1080:1920", "-f", "lavfi", "-i",
+            "smptebars=size=1080x1920:rate=30", "-f", "lavfi", "-i", "aevalsrc=0.5*sin(2*PI*220*t)*(1+0.5*sin(2*PI*2*t)):s=48000",
+            "-filter_complex",
+            "[0:v]trim=0:2,setpts=PTS-STARTPTS[a];[1:v]trim=0:2,setpts=PTS-STARTPTS[b];[0:v]trim=2:4,setpts=PTS-STARTPTS[c];"
+            f"[a][b][c]concat=n=3:v=1:a=0,drawtext=fontfile={font}:text='@watermark':fontsize=90:fontcolor=white:borderw=6:x=40:y=h-200[v]",
+            "-map", "[v]", "-map", "2:a", "-t", "6", "-c:v", "libx264", "-c:a", "aac", str(cls.edited))
+        # Small, low frame rate, silent.
+        cls.small = cls.tmp / "small.mp4"
+        run("-f", "lavfi", "-i", "testsrc=size=640x360:rate=15", "-t", "4", "-c:v", "libx264", str(cls.small))
+
+    def test_edited_clip(self):
+        info = R.probe(self.edited)
+        rep = R.inspect_media(self.edited, info)
+        self.assertTrue(rep["measured"])
+        self.assertEqual((rep["width"], rep["height"]), (1080, 1920))
+        self.assertGreaterEqual(rep["cuts"], 2)
+        self.assertFalse(rep["cameraTags"])
+        self.assertGreater(rep["audio"]["loudness"], -16)
+        self.assertIsNotNone(rep["overlay"])
+        x0, y0, x1, y1 = rep["overlay"]
+        self.assertGreater(y1, 0.8)  # the logo sits at the bottom
+        with tempfile.TemporaryDirectory() as td:
+            self.assertTrue(R.overlay_crop(self.edited, info, rep["overlay"], Path(td)))
+
+    def test_small_silent_clip(self):
+        rep = R.inspect_media(self.small, R.probe(self.small))
+        self.assertEqual((rep["width"], rep["height"]), (640, 360))
+        self.assertLess(rep["fps"], 16)
+        self.assertEqual(rep["cuts"], 0)
+        self.assertNotIn("audio", rep)

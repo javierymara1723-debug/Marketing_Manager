@@ -1,6 +1,7 @@
 // Client for renderer v2 on the VPS. Same HMAC scheme as renderer/renderer.py.
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import type { ImageInput } from "../ai/claude.ts";
+import type { Inspection } from "../domain/mediaQuality.ts";
 
 export interface RendererConfig {
   baseUrl: string;
@@ -104,6 +105,16 @@ export class RendererClient {
   async frames(sourceId: string, count = 8): Promise<ImageInput[]> {
     const data = await this.call<{ frames: string[] }>("POST", "/frames", { sourceId, count }, 120_000);
     return data.frames.map((base64) => ({ mediaType: "image/jpeg", base64 }));
+  }
+
+  /** Quality and already-edited measures; null when the video server predates them (Dec 6, 2026). */
+  async inspect(sourceId: string): Promise<Inspection | null> {
+    try {
+      return await this.call<Inspection>("POST", "/inspect", { sourceId }, 10 * 60_000);
+    } catch (err) {
+      if (err instanceof RendererError && err.message === "not found") return null;
+      throw err;
+    }
   }
 
   submit(plan: ClipPlan | MarvaReelPlan) {
