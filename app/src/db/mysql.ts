@@ -4,6 +4,7 @@ import type { Pool, RowDataPacket, ResultSetHeader } from "mysql2/promise";
 import type { Repository } from "./repository.ts";
 import type { MediaItem, Post, StatusEvent } from "../domain/types.ts";
 import type { MediaStatus, PostStatus } from "../domain/status.ts";
+import type { StatRow } from "../integrations/metricoolStats.ts";
 
 /** Hostinger: connect to 127.0.0.1 (not localhost) from Node.js. */
 export function createPool(env: NodeJS.ProcessEnv = process.env): Pool {
@@ -185,5 +186,27 @@ export class MysqlRepository implements Repository {
         to: r.to_status, actor: r.actor, note: r.note, at: r.at,
       }),
     );
+  }
+
+  async upsertStats(rows: StatRow[]) {
+    for (const r of rows)
+      await this.exec(
+        `INSERT INTO ss2_post_stats (network, network_id, kind, post_id, published_at, text, url, views, reach, likes, comments, shares, clicks, avg_watch_seconds, fetched_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+         ON DUPLICATE KEY UPDATE kind=VALUES(kind), post_id=VALUES(post_id), published_at=VALUES(published_at), text=VALUES(text), url=VALUES(url),
+           views=VALUES(views), reach=VALUES(reach), likes=VALUES(likes), comments=VALUES(comments), shares=VALUES(shares), clicks=VALUES(clicks),
+           avg_watch_seconds=VALUES(avg_watch_seconds), fetched_at=VALUES(fetched_at)`,
+        [r.network, r.networkId, r.kind, r.postId, r.publishedAt, r.text.slice(0, 5000), r.url?.slice(0, 1000) ?? null, r.views, r.reach, r.likes,
+          r.comments, r.shares, r.clicks, r.avgWatchSeconds, r.fetchedAt],
+      );
+  }
+  async listStats(sinceIso: string) {
+    const rows = await this.rows("SELECT * FROM ss2_post_stats WHERE published_at >= ? ORDER BY published_at", [sinceIso]);
+    const n = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+    return rows.map((r): StatRow => ({
+      network: r.network, kind: r.kind, networkId: r.network_id, postId: r.post_id, publishedAt: r.published_at, text: r.text, url: r.url,
+      views: n(r.views), reach: n(r.reach), likes: n(r.likes), comments: n(r.comments), shares: n(r.shares), clicks: n(r.clicks),
+      avgWatchSeconds: n(r.avg_watch_seconds), fetchedAt: r.fetched_at,
+    }));
   }
 }

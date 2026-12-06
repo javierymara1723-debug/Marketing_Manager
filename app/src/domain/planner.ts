@@ -14,15 +14,21 @@
 import type { Language, Platform } from "./rules.ts";
 
 export const TIMEZONE = "America/Chicago";
-/** 4 English + 4 Spanish a day, every 1.5 hours from 7:00 AM Central. */
-export const DEFAULT_SLOTS = ["07:00", "08:30", "10:00", "11:30", "13:00", "14:30", "16:00", "17:30"];
+/**
+ * 2 English + 2 Spanish a day (George, Dec 6 2026: a 4-week test against the earlier 4 + 4).
+ * Times sit on Metricool's best hours for Marva's Facebook audience (peaks 10 AM-12 PM and 5-6 PM)
+ * and clear the other automation's 9:31 AM article posts by more than 30 minutes.
+ */
+export const DEFAULT_SLOTS = ["10:30", "13:00", "16:00", "18:30"];
+/** The earlier 8-a-day lineup, kept for comparison after the test. */
+export const EIGHT_A_DAY_SLOTS = ["07:00", "08:30", "10:00", "11:30", "13:00", "14:30", "16:00", "17:30"];
 /** How far ahead the plan looks for room. */
 export const PLAN_DAYS = 21;
 /** A slot this close to now is not offered (time to look at it and send it). */
 export const LEAD_MINUTES = 20;
 /** Another post this close to a slot takes the slot. */
 const NEAR_MINUTES = 30;
-/** Two posts in a row less than this apart are "back to back" (slots are 90 minutes apart). */
+/** Two posts in a row less than this apart are "back to back". */
 export const BACK_TO_BACK_MINUTES = 120;
 
 export const TOPICS = ["shingles", "metal", "flat", "tile", "tips", "other"] as const;

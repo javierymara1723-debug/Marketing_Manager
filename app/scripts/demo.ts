@@ -11,6 +11,8 @@ import { Pipeline } from "../src/pipeline.ts";
 import { buildApp } from "../src/web/app.ts";
 import { hashPassword } from "../src/web/auth.ts";
 import type { DraftRequest } from "../src/ai/drafts.ts";
+import { Performance } from "../src/performance.ts";
+import type { StatRow } from "../src/integrations/metricoolStats.ts";
 
 // Sample pictures and a short clip, made with ffmpeg so the demo looks like the real thing.
 const dir = mkdtempSync(join(tmpdir(), "ss2demo-"));
@@ -80,7 +82,34 @@ const pipeline = new Pipeline({
   metricool: { createPost: async (p) => (sent.push(p), "demo-1"), getStatus: async () => "PENDING" },
   log: console.log,
 });
+// Sample numbers for "What's working" (shaped like Marva's real November Facebook results).
+const SAMPLE_TEXT = [
+  ["New ridge cap going on at the peak today. Check yours for wear!", "Hoy pusimos cumbrera nueva en lo alto del techo."],
+  ["That pipe sticking out of your roof needs a good seal around it.", "Ese tubo que sale de tu techo necesita un buen sello."],
+  ["Metal roof panels going on in Edinburg.", "Láminas de techo de metal en Edinburg."],
+  ["A flat TPO roof seam check before the storm.", "Revisión de costuras de techo plano TPO."],
+  ["Ask your contractor for an inspection photo record.", "Pide fotos de la inspección a tu contratista."],
+];
+const sampleRows = (): StatRow[] => {
+  const rows: StatRow[] = [];
+  const now = Date.now();
+  for (let d = 1; d <= 40; d++)
+    for (const [i, net] of (["facebook:reel", "tiktok:video", "youtube:video", "facebook:post"] as const).entries()) {
+      const [network, kind] = net.split(":") as [StatRow["network"], StatRow["kind"]];
+      const [en, es] = SAMPLE_TEXT[(d + i) % SAMPLE_TEXT.length]!;
+      const spanish = d % 2 === 0;
+      const base = { "facebook:reel": 120, "tiktok:video": 300, "youtube:video": 20, "facebook:post": 60 }[net];
+      const lift = (spanish ? 1.6 : 1) * (/[Mm]etal/.test(en) ? 1.8 : /TPO/.test(en) ? 0.5 : 1) * (0.6 + ((d * 7 + i * 3) % 10) / 10);
+      rows.push({ network, kind, networkId: `${net}-${d}`, publishedAt: new Date(now - d * 86400e3 - (i * 3 + 2) * 3600e3).toISOString(), text: spanish ? es : en,
+        url: null, views: Math.round(base * lift), reach: null, likes: 3, comments: 0, shares: 0, clicks: network === "facebook" && kind === "post" ? d % 3 : null,
+        avgWatchSeconds: kind === "post" ? null : 3 + (d % 5), postId: null, fetchedAt: new Date().toISOString() });
+    }
+  return rows;
+};
+const performance = new Performance({ repo, metricool: { stats: async () => ({ rows: sampleRows(), errors: [] }) } });
+await performance.collect(true);
 const app = buildApp({
+  performance,
   studio, repo, pipeline, users: new Map([["demo", hashPassword("demo-password-123")]]),
   preview: (ref) => ({ url: `http://127.0.0.1:3999/${ref}`, headers: {} }), sessionSecret: "demo".repeat(8), secureCookies: false,
 });

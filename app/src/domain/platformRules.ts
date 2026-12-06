@@ -244,7 +244,7 @@ export function checkPlatformText(platform: Platform, text: string, body: string
   if (r.links === "cta-last-line") {
     const lines = text.trimEnd().split("\n");
     const last = lines[lines.length - 1]!.trim();
-    const lastIsSitePage = /^https:\/\/marvaroofing\.com\/[\w\-/]*$/.test(last);
+    const lastIsSitePage = /^https:\/\/marvaroofing\.com\/[\w\-/]*(\?[\w\-=&]*)?$/.test(last);
     if (urls.length !== 1 || !lastIsSitePage)
       block(
         "gbp-learn-more",

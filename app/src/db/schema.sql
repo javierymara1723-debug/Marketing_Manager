@@ -70,3 +70,25 @@ CREATE TABLE IF NOT EXISTS ss2_settings (
 ALTER TABLE ss2_posts ADD COLUMN IF NOT EXISTS hook VARCHAR(200) NOT NULL DEFAULT '' AFTER site_path;
 -- Dec 2026: search-ranked video title (YouTube Shorts, Facebook Reels).
 ALTER TABLE ss2_posts ADD COLUMN IF NOT EXISTS title VARCHAR(160) NOT NULL DEFAULT '' AFTER hook;
+
+-- Dec 2026: per-post performance read from Metricool (views, watch time, engagement), one row per published item.
+CREATE TABLE IF NOT EXISTS ss2_post_stats (
+  network VARCHAR(16) NOT NULL,
+  network_id VARCHAR(128) NOT NULL,
+  kind VARCHAR(16) NOT NULL,
+  post_id CHAR(36) NULL,
+  published_at VARCHAR(32) NULL,
+  text TEXT NOT NULL,
+  url VARCHAR(1024) NULL,
+  views INT NULL,
+  reach INT NULL,
+  likes INT NULL,
+  comments INT NULL,
+  shares INT NULL,
+  clicks INT NULL,
+  avg_watch_seconds DOUBLE NULL,
+  fetched_at VARCHAR(32) NOT NULL,
+  PRIMARY KEY (network, network_id),
+  INDEX idx_stats_published (published_at),
+  INDEX idx_stats_post (post_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
