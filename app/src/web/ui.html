@@ -238,7 +238,7 @@ function show(quiet = false) {
   const main = document.getElementById("main");
   // A background refresh swaps in the new content only once it is ready: no "Loading..." flash.
   if (quiet && main && S.user) {
-    const views = { home: homeView, wizard: wizardView, library: libraryView, rules: rulesView, plan: planView, results: resultsView };
+    const views = { home: homeView, wizard: wizardView, library: libraryView, rules: rulesView, plan: planView, results: resultsView, autopilot: autopilotView };
     const y = window.scrollY;
     return Promise.resolve(views[S.view]()).then((v) => { main.replaceChildren(...[v].flat(3).filter(Boolean)); window.scrollTo(0, y); }).catch((e) => toast(e.message));
   }
@@ -249,13 +249,14 @@ function show(quiet = false) {
       $("div", { class: "logo" }, $("i"), "Marva Social Studio"),
       $("span", { class: "sp" }),
       S.view !== "home" && $("button", { class: "link", onclick: () => go("home") }, "Home"),
+      S.view !== "autopilot" && $("button", { class: "link", onclick: () => go("autopilot") }, "Autopilot"),
       S.view !== "plan" && $("button", { class: "link", onclick: () => go("plan") }, "Posting plan"),
       S.view !== "results" && $("button", { class: "link", onclick: () => go("results") }, "What's working"),
       S.view !== "library" && $("button", { class: "link", onclick: () => go("library") }, "Photo library"),
       S.view !== "rules" && $("button", { class: "link", onclick: () => go("rules") }, "Reel rules"),
       $("button", { class: "link", onclick: async () => { await api("POST", "/logout"); S.user = null; show(); } }, `Sign out (${S.user})`)),
     $("main", { id: "main" }, $("p", { class: "muted" }, "Loading...")));
-  const views = { home: homeView, wizard: wizardView, library: libraryView, rules: rulesView, plan: planView, results: resultsView };
+  const views = { home: homeView, wizard: wizardView, library: libraryView, rules: rulesView, plan: planView, results: resultsView, autopilot: autopilotView };
   Promise.resolve(views[S.view]()).then((v) => document.getElementById("main").replaceChildren(...[v].flat(3).filter(Boolean))).catch((e) => toast(e.message));
 }
 const go = (view) => { S.view = view; S.pickup = null; window.scrollTo(0, 0); show(); };
@@ -269,6 +270,54 @@ function loginView() {
   return $("form", { class: "card login", onsubmit: submit }, $("h2", {}, "Marva Social Studio"), $("p", { class: "muted small" }, "Sign in to make posts."), user, pw, $("button", { class: "btn primary big", type: "submit" }, "Sign in"), err);
 }
 
+
+// ---------------------------------------------------------------- autopilot
+// Every day the Studio makes posts by itself, one piece per roof system, English and Spanish,
+// and sends what passes every check to Metricool. What a check stops is held back and listed here.
+async function autopilotView() {
+  const a = await api("GET", "/api/autopilot");
+  const s = a.settings;
+  const toggle = async (e) => {
+    const on = !s.on;
+    if (!on && !confirm("Stop autopilot? Nothing more goes to Metricool. Posts already in Metricool stay there; delete them in Metricool if you don't want them.")) return;
+    e.target.disabled = true;
+    try { await api("PUT", "/api/autopilot", { on }); toast(on ? "Autopilot is on. It's making tomorrow's posts now." : "Autopilot is stopped."); } catch (err) { toast(err.message); }
+    show(true);
+  };
+  const setNum = (key) => async (e) => { try { await api("PUT", "/api/autopilot", { [key]: Number(e.target.value) }); toast("Saved. It counts from the next day autopilot makes."); } catch (err) { toast(err.message); } show(true); };
+  const STATE = { making: ["Being made", ""], sent: ["Sent to Metricool", "ok"], partly_sent: ["Partly sent", "warn"], held: ["Held back", "warn"] };
+  const t12 = (iso) => new Date(iso).toLocaleTimeString("en-US", { timeZone: "America/Chicago", hour: "numeric", minute: "2-digit" });
+  const dayName = (d) => new Date(d + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric", timeZone: "UTC" });
+  return $("div", { class: "res" },
+    $("div", { class: "row", style: "display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px" },
+      $("h2", { style: "margin:0" }, "Autopilot"),
+      $("span", { class: "tag " + (s.on ? "ok" : "warn") }, s.on ? "On" : "Off"),
+      $("span", { class: "sp", style: "flex:1" }),
+      $("button", { class: "btn big " + (s.on ? "" : "primary"), onclick: toggle }, s.on ? "Stop autopilot" : "Start autopilot")),
+    $("p", { class: "muted small" }, `Every day at ${a.buildsAt} it makes tomorrow's posts: ${s.topicsPerDay} roof systems, each in English and Spanish. ${s.reelsPerDay} of them become reels (Facebook Reels, TikTok, YouTube Shorts) and the rest photo posts (Facebook, Google). Everything that passes the checks goes to Metricool by itself. ${a.learningInDays > 0 ? `In ${a.learningInDays} more days, once there are numbers, "What's working" starts choosing which roof systems go first.` : `"What's working" numbers now choose which roof systems go first.`}`),
+    s.changedBy && $("p", { class: "muted small" }, `Last changed by ${s.changedBy}, ${fmtWhen(s.changedAt)}.`),
+    $("div", { class: "card" }, $("h3", {}, "How much a day"),
+      $("div", { style: "display:flex;gap:16px;flex-wrap:wrap" },
+        $("label", {}, "Roof systems a day ", $("select", { onchange: setNum("topicsPerDay") }, [1, 2, 3, 4, 5].map((n) => $("option", { value: n, selected: n === s.topicsPerDay }, n)))),
+        $("label", {}, "Of those, as reels ", $("select", { onchange: setNum("reelsPerDay") }, [0, 1, 2, 3, 4, 5].filter((n) => n <= s.topicsPerDay).map((n) => $("option", { value: n, selected: n === s.reelsPerDay }, n))))),
+      $("p", { class: "muted small" }, `Each reel costs about 30 vidIQ credits per language, so ${s.reelsPerDay} a day is about ${s.reelsPerDay * 60} credits a day.`)),
+    $("div", { class: "card" }, $("h3", {}, "Fresh footage left"),
+      $("p", { class: "muted small" }, "Photos and videos not used yet. A reel needs about 30 seconds of video. Systems with nothing left are skipped until new files are added to the Drive folder."),
+      $("table", {}, $("tr", {}, $("th", {}, "Roof system"), $("th", { class: "n" }, "Videos"), $("th", { class: "n" }, "Seconds"), $("th", { class: "n" }, "Photos")),
+        a.stock.map((x) => $("tr", {}, $("td", {}, x.label), $("td", { class: "n" }, x.videos), $("td", { class: "n" + (x.videoSeconds < 30 ? " low" : "") }, x.videoSeconds), $("td", { class: "n" }, x.photos))))),
+    a.days.length ? a.days.map((d) => $("div", { class: "card" },
+      $("h3", {}, dayName(d.day), $("span", { class: "muted small" }, d.how === "results" ? " · picked by results" : " · picked by rotation")),
+      d.pieces.length ? d.pieces.map((p) => $("div", { class: "finding" },
+        $("span", { class: "tag " + STATE[p.state][1] }, STATE[p.state][0]),
+        $("div", {},
+          $("b", {}, `${p.label} ${p.kind === "reel" ? "reel" : "photo post"}`),
+          $("span", { class: "muted small" }, ` · English ${p.at.en ? t12(p.at.en) : "–"}, Spanish ${p.at.es ? t12(p.at.es) : "–"}`),
+          p.posts[0]?.hook && $("div", { class: "small" }, p.posts[0].hook),
+          p.notes.map((n) => $("div", { class: "error small" }, n))))) : $("p", { class: "muted" }, "Nothing was made this day."),
+      d.skipped.length ? $("p", { class: "muted small" }, "Left out: " + d.skipped.map((x) => `${x.label} (${x.why})`).join(" · ")) : null))
+      : $("div", { class: "card empty" }, s.on ? "Tomorrow's posts are being made. Check back in a few minutes." : "Nothing yet. Click Start autopilot."),
+    $("p", { class: "muted small" }, "To take back one post that's already in Metricool, delete it in Metricool's calendar."));
+}
 
 // ---------------------------------------------------------------- what's working
 // Each post's numbers (from Metricool), compared with a typical post on the same platform, so the
@@ -744,7 +793,7 @@ async function stepDone() {
 }
 
 // ---------------------------------------------------------------- posting plan: the calendar of time slots
-const TOPIC_COLOR = { shingles: "#b45309", metal: "#475569", flat: "#0e7490", tile: "#be123c", tips: "#7c3aed", other: "#6b7280" };
+const TOPIC_COLOR = { shingles: "#b45309", metal: "#475569", stone_coated: "#9a3412", flat: "#0e7490", tpo: "#0284c7", tile: "#be123c", gutters: "#15803d", tips: "#7c3aed", other: "#6b7280" };
 const dayName = (day) => new Date(day + "T12:00:00Z").toLocaleDateString([], { weekday: "long", month: "short", day: "numeric", timeZone: "UTC" });
 const timeOf = (iso) => new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZone: "America/Chicago" });
 const todayCT = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Chicago" });

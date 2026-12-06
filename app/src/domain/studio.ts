@@ -156,6 +156,18 @@ export class Studio {
     return item;
   }
 
+  /** A later look changed only the roof system (Dec 6: stone coated, TPO and gutters became their own). */
+  async setRoofSystem(id: string, roofSystem: string | null): Promise<MediaItem> {
+    const item = await this.repo.getMedia(id);
+    if (!item) throw new NotFoundError("Media");
+    if (item.roofSystem === roofSystem) return item;
+    const status = item.status;
+    item.roofSystem = roofSystem;
+    item.updatedAt = this.stamp();
+    if (!(await this.repo.updateMedia(item, status))) throw new ConflictError();
+    return item;
+  }
+
   /** A person (or a later check) decides. The reason stays with the file, so it is never picked again. */
   overrideMedia(id: string, keep: boolean, actor: string, reason: string | null = null) {
     const why = reason?.trim().slice(0, 200) || "Rejected by a person";

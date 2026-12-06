@@ -1,0 +1,252 @@
+// Autopilot (George, Dec 6 2026): every day the Studio makes posts by itself, one piece per roof
+// system, in English and Spanish, and sends what passes every check to Metricool without a click.
+// Anything a check stops is held back and listed. Pure functions only; app/src/autopilot.ts runs it.
+import type { Language, Platform } from "./rules.ts";
+import { dayIssues, TOPIC_LABEL, type PlanEntry, type Topic } from "./planner.ts";
+
+export const AUTOPILOT_KEY = "autopilot";
+export const AUTOPILOT_DAYS_KEY = "autopilot_days";
+
+/** The roof systems autopilot rotates through, in George's order of importance. "tips" fills gaps. */
+export const AUTO_TOPICS: Topic[] = ["shingles", "metal", "stone_coated", "flat", "tpo", "tile", "gutters", "tips"];
+
+/**
+ * Ten times a day, 75 minutes apart, so 5 pieces fit in English and Spanish. They clear the other
+ * automation's 9:31 AM article posts by more than 30 minutes.
+ */
+export const AUTOPILOT_SLOTS = ["07:30", "08:45", "10:30", "11:45", "13:00", "14:15", "15:30", "16:45", "18:00", "19:15"];
+
+export const REEL_PLATFORMS: Platform[] = ["facebook_reel", "tiktok_video", "youtube_short"];
+export const PHOTO_PLATFORMS: Platform[] = ["facebook_post", "gbp_post"];
+export const LANGS: Language[] = ["en", "es"];
+
+/** A reel needs about 28 seconds of fresh footage; a little more leaves room to pick good shots. */
+export const REEL_MIN_SECONDS = 30;
+/** Clips per reel. */
+export const REEL_MAX_CLIPS = 4;
+/** Tomorrow's batch is made from this hour (Central) on, so renders finish long before the first slot. */
+export const BUILD_FROM_HOUR = 12;
+/** A piece still not finished after this many hours is held back. */
+export const MAKING_HOURS = 6;
+/** After this many days of autopilot, the "What's working" numbers start choosing topics. */
+export const LEARN_AFTER_DAYS = 7;
+
+export interface AutopilotSettings {
+  on: boolean;
+  topicsPerDay: number;
+  reelsPerDay: number;
+  /** When it was last turned on (ISO), for the learning phase. */
+  since: string | null;
+  changedBy: string | null;
+  changedAt: string | null;
+}
+
+export const DEFAULT_SETTINGS: AutopilotSettings = { on: false, topicsPerDay: 5, reelsPerDay: 2, since: null, changedBy: null, changedAt: null };
+
+export function readSettings(v: unknown): AutopilotSettings {
+  const o = (v && typeof v === "object" ? v : {}) as Partial<AutopilotSettings>;
+  const n = (x: unknown, d: number, max: number) => (typeof x === "number" && Number.isFinite(x) ? Math.max(0, Math.min(max, Math.round(x))) : d);
+  const topicsPerDay = n(o.topicsPerDay, DEFAULT_SETTINGS.topicsPerDay, 5) || 1;
+  return {
+    on: o.on === true,
+    topicsPerDay,
+    reelsPerDay: Math.min(topicsPerDay, n(o.reelsPerDay, DEFAULT_SETTINGS.reelsPerDay, 5)),
+    since: typeof o.since === "string" ? o.since : null,
+    changedBy: typeof o.changedBy === "string" ? o.changedBy : null,
+    changedAt: typeof o.changedAt === "string" ? o.changedAt : null,
+  };
+}
+
+export type PieceState = "making" | "sent" | "partly_sent" | "held";
+
+export interface AutoPiece {
+  topic: Topic;
+  kind: "reel" | "photo";
+  mediaIds: string[];
+  postIds: string[];
+  /** Planned times (ISO) per language. */
+  at: Partial<Record<Language, string>>;
+  state: PieceState;
+  /** Why something was held back, in plain words. */
+  notes: string[];
+  startedAt: string;
+}
+
+export interface AutoDay {
+  day: string;
+  builtAt: string;
+  pieces: AutoPiece[];
+  /** Roof systems left out today, and why. */
+  skipped: { topic: Topic; why: string }[];
+  /** "picked by rotation" or "picked by results". */
+  how: "rotation" | "results";
+}
+
+// ---------------------------------------------------------------- what's on hand
+
+export interface Stock {
+  /** Fresh (never used) videos and photos, best first. */
+  videos: { id: string; seconds: number; score: number }[];
+  photos: { id: string; score: number }[];
+}
+
+export const videoSeconds = (s: Stock | undefined) => (s?.videos ?? []).slice(0, REEL_MAX_CLIPS).reduce((n, v) => n + v.seconds, 0);
+export const canReel = (s: Stock | undefined) => videoSeconds(s) >= REEL_MIN_SECONDS;
+export const canPhoto = (s: Stock | undefined) => (s?.photos.length ?? 0) > 0;
+
+/** Files grouped by roof system; "tips" gets photos with no system (or "other"). */
+export function stockBySystem(media: { id: string; kind: "photo" | "video"; roofSystem: string | null; duration: number | null; score: number | null }[]): Map<Topic, Stock> {
+  const out = new Map<Topic, Stock>();
+  for (const t of AUTO_TOPICS) out.set(t, { videos: [], photos: [] });
+  for (const m of media) {
+    const t = (AUTO_TOPICS as string[]).includes(m.roofSystem ?? "") ? (m.roofSystem as Topic) : "tips";
+    const s = out.get(t)!;
+    if (m.kind === "video") {
+      // A video with no system only makes sense in a reel about that system: leave it out of tips.
+      if (t === "tips") continue;
+      s.videos.push({ id: m.id, seconds: m.duration ?? 0, score: m.score ?? 0 });
+    } else s.photos.push({ id: m.id, score: m.score ?? 0 });
+  }
+  for (const s of out.values()) {
+    s.videos.sort((a, b) => b.score - a.score);
+    s.photos.sort((a, b) => b.score - a.score);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- choosing the day's topics
+
+export interface Choice {
+  topic: Topic;
+  kind: "reel" | "photo";
+}
+
+/**
+ * Picks the day's roof systems. Rotation first: the system posted longest ago goes first.
+ * With results (phase 2), the systems that do best go first, but one slot always goes to the
+ * system posted longest ago, so nothing is judged on too few posts.
+ * Reels go to the chosen systems that have enough fresh video (results or rotation decide which).
+ */
+export function chooseTopics(input: {
+  stock: Map<Topic, Stock>;
+  /** Last day (YYYY-MM-DD) autopilot posted each system, and last day as a reel. */
+  lastUsed: Partial<Record<Topic, string>>;
+  lastReel: Partial<Record<Topic, string>>;
+  topicsPerDay: number;
+  reelsPerDay: number;
+  /** Results score per system (1 = a typical post); null = not enough numbers yet. */
+  scores: Partial<Record<Topic, number>> | null;
+}): { picked: Choice[]; skipped: { topic: Topic; why: string }[] } {
+  const { stock, lastUsed, lastReel, scores } = input;
+  const skipped: { topic: Topic; why: string }[] = [];
+  const usable = AUTO_TOPICS.filter((t) => {
+    const s = stock.get(t);
+    if (canReel(s) || canPhoto(s)) return true;
+    skipped.push({ topic: t, why: `No fresh ${TOPIC_LABEL[t]} photos or video left. Add new ones to the Drive folder.` });
+    return false;
+  });
+  const age = (t: Topic) => lastUsed[t] ?? "";
+  const order = (a: Topic, b: Topic) => age(a).localeCompare(age(b)) || AUTO_TOPICS.indexOf(a) - AUTO_TOPICS.indexOf(b);
+  // "tips" only fills in when the roof systems run out.
+  const systems = usable.filter((t) => t !== "tips");
+  let ranked: Topic[];
+  if (scores && Object.keys(scores).length >= 2) {
+    const oldest = [...systems].sort(order)[0];
+    const best = [...systems].sort((a, b) => (scores[b] ?? 1) - (scores[a] ?? 1) || order(a, b));
+    ranked = oldest ? [oldest, ...best.filter((t) => t !== oldest)] : best;
+  } else ranked = [...systems].sort(order);
+  if (usable.includes("tips")) ranked.push("tips");
+  const chosen = ranked.slice(0, input.topicsPerDay);
+  for (const t of ranked.slice(input.topicsPerDay)) skipped.push({ topic: t, why: "Not its turn today." });
+
+  // Reels: systems with enough video, the one made into a reel longest ago (or scoring best) first.
+  const reelAge = (t: Topic) => lastReel[t] ?? "";
+  const reelOrder = [...chosen].filter((t) => canReel(stock.get(t))).sort((a, b) =>
+    scores ? (scores[b] ?? 1) - (scores[a] ?? 1) || reelAge(a).localeCompare(reelAge(b)) : reelAge(a).localeCompare(reelAge(b)) || videoSeconds(stock.get(b)) - videoSeconds(stock.get(a)));
+  const reels = new Set(reelOrder.slice(0, input.reelsPerDay));
+  const picked: Choice[] = [];
+  for (const t of chosen) {
+    if (reels.has(t)) picked.push({ topic: t, kind: "reel" });
+    else if (canPhoto(stock.get(t))) picked.push({ topic: t, kind: "photo" });
+    else skipped.push({ topic: t, why: `Only video is left for ${TOPIC_LABEL[t]}, and today's reels went to other systems.` });
+  }
+  return { picked, skipped };
+}
+
+/** Results score per roof system from the "What's working" topic groups (labels -> topics). */
+export function scoresFromGroups(groups: { label: string; posts: number; score: number }[], minPosts = 3): Partial<Record<Topic, number>> | null {
+  const byLabel = new Map(Object.entries(TOPIC_LABEL).map(([t, l]) => [l, t as Topic]));
+  const out: Partial<Record<Topic, number>> = {};
+  for (const g of groups) {
+    const t = byLabel.get(g.label);
+    if (t && g.posts >= minPosts) out[t] = g.score;
+  }
+  return Object.keys(out).length >= 2 ? out : null;
+}
+
+// ---------------------------------------------------------------- times
+
+/**
+ * Gives each piece an English and a Spanish time from the free slots so the day keeps every
+ * posting rule (Spanish in reverse order of English, never back to back, never the same topic twice
+ * in a row), counting what's already on the day. Returns null when it can't be done.
+ */
+export function assignTimes(pieces: { id: string; topic: Topic | null; media: string[]; platforms: Platform[] }[], free: number[], existing: PlanEntry[]): Map<string, Record<Language, number>> | null {
+  const n = pieces.length;
+  if (!n) return new Map();
+  const slots = [...free].sort((a, b) => a - b);
+  if (slots.length < 2 * n) return null;
+  const entry = (p: (typeof pieces)[number], lang: Language, at: number): PlanEntry => ({
+    id: `${p.id}:${lang}`, piece: p.id, lang, topic: p.topic, media: p.media, platforms: p.platforms, at, fixed: false,
+  });
+  const before = new Set(dayIssues(existing).map((i) => `${i.message}|${[...i.ids].sort().join()}`));
+  const ok = (placed: PlanEntry[]) => dayIssues([...existing, ...placed]).every((i) => before.has(`${i.message}|${[...i.ids].sort().join()}`));
+  // Walk the slots in time order: each slot is left empty, takes the next English, or the next Spanish
+  // (Spanish runs through the pieces backwards).
+  let tries = 0;
+  const walk = (k: number, e: number, s: number, acc: PlanEntry[]): PlanEntry[] | null => {
+    if (++tries > 200_000) return null;
+    if (e === n && s === n) return ok(acc) ? acc : null;
+    if (k === slots.length) return null;
+    const left = slots.length - k;
+    if (left < 2 * n - e - s) return null;
+    const t = slots[k];
+    if (e < n) {
+      const r = walk(k + 1, e + 1, s, [...acc, entry(pieces[e], "en", t)]);
+      if (r) return r;
+    }
+    const nextEs = pieces[n - 1 - s];
+    if (s < n) {
+      const r = walk(k + 1, e, s + 1, [...acc, entry(nextEs, "es", t)]);
+      if (r) return r;
+    }
+    return walk(k + 1, e, s, acc);
+  };
+  const found = walk(0, 0, 0, []);
+  if (!found) return null;
+  const out = new Map<string, Record<Language, number>>();
+  for (const x of found) out.set(x.piece, { ...(out.get(x.piece) ?? ({} as Record<Language, number>)), [x.lang]: x.at! });
+  return out;
+}
+
+/** Platforms a piece can still use that day without going over the safe daily number. */
+export function platformsWithin(wanted: Platform[], used: Map<Platform, number>, caps: Partial<Record<Platform, number>>, perPiece = 2): Platform[] {
+  return wanted.filter((p) => caps[p] === undefined || (used.get(p) ?? 0) + perPiece <= caps[p]!);
+}
+
+/** One sentence that steers Claude's writing for a roof system. */
+export function angleFor(topic: Topic, kind: "reel" | "photo"): string {
+  const what: Record<Topic, string> = {
+    shingles: "asphalt shingle roofs",
+    metal: "metal roofs",
+    stone_coated: "stone coated steel roofs",
+    flat: "flat and commercial roofs",
+    tpo: "TPO roofs (single-ply membrane on flat and low-slope roofs)",
+    tile: "tile roofs",
+    gutters: "gutters and downspouts",
+    tips: "roof care and inspections",
+    other: "roofing",
+  };
+  const lead = kind === "reel" ? "A short reel" : "A photo post";
+  return `${lead} about ${what[topic]}: teach homeowners in the Rio Grande Valley one useful thing, based only on what the photos or video show.`.slice(0, 300);
+}

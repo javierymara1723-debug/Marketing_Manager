@@ -69,7 +69,7 @@ test("findings name what to make more and less of, scored within each platform",
   for (let i = 0; i < 4; i++) {
     rows.push(row({ networkId: `m${i}`, text: "Metal roof panels going on", views: 300, publishedAt: day(1 + i) }));
     rows.push(row({ networkId: `s${i}`, text: "Shingle tear off today", views: 100, publishedAt: day(1 + i, 23) }));
-    rows.push(row({ networkId: `f${i}`, text: "Flat TPO roof membrane", views: 30, publishedAt: day(5 + i) }));
+    rows.push(row({ networkId: `f${i}`, text: "Flat roof membrane", views: 30, publishedAt: day(5 + i) }));
     rows.push(row({ network: "tiktok", kind: "video", networkId: `t${i}`, text: "Techos de metal en el Valle", views: 1000, publishedAt: day(1 + i) }));
   }
   rows.push(row({ networkId: "new", text: "Metal roof brand new", views: 1, publishedAt: day(20) })); // too new to count

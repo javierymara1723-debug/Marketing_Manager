@@ -37,6 +37,10 @@ export const VIDEO_FRAMES = 10;
 export const PRINTS_KEY = "media_prints";
 /** Files already picked that got the Dec 6 quality and duplicate check once. */
 export const QUALITY_CHECKED_KEY = "quality_checked";
+/** Files that got the second roof-system look (stone coated, TPO, gutters). */
+export const RETAGGED_KEY = "roof_system_v2";
+/** Only these could really be one of the newer systems. */
+const RETAG_FROM = new Set<string | null>(["flat", "metal", "other", "tile", "shingles", null]);
 /** Files a person kept with "Use it anyway": no automatic check skips them again. */
 export const KEPT_BY_PERSON_KEY = "kept_by_person";
 export const ANALYZE_CHOICES = [30, 60, 100] as const;
@@ -419,6 +423,29 @@ export class Pipeline {
   }
 
   /**
+   * Files sorted before Dec 6 only knew shingles, metal, tile, flat and other. Stone coated steel
+   * looked like metal or shingles, TPO like flat, gutters like other: each gets one more look.
+   */
+  async retagSome(limit = 12): Promise<number> {
+    if (!this.d.judge.system) return 0;
+    const done = new Set(((await this.d.repo.getSetting(RETAGGED_KEY).catch(() => null)) ?? []) as string[]);
+    const todo = (await this.d.repo.listMedia("selected"))
+      .filter((m) => !done.has(m.id) && m.sourceId && RETAG_FROM.has(m.roofSystem))
+      .slice(0, limit);
+    for (const m of todo) {
+      try {
+        const system = await this.d.judge.system(await this.d.renderer.frames(m.sourceId!, m.kind === "video" ? 3 : 1));
+        if (system !== m.roofSystem) await this.d.studio.setRoofSystem(m.id, system);
+        done.add(m.id);
+      } catch (err) {
+        this.log(`roof system: ${(err as Error).message}`);
+      }
+    }
+    if (todo.length) await this.d.repo.setSetting(RETAGGED_KEY, [...done], "system");
+    return todo.length;
+  }
+
+  /**
    * Files picked before the "no edited footage" rule get one more look: export names from
    * editing apps are skipped at once, the rest get a quick Claude check of a few frames.
    */
@@ -655,6 +682,7 @@ export class Pipeline {
         ["edits", () => this.recheckEdits()],
         ["similar", () => this.fingerprintSome()],
         ["quality", () => this.recheckLibrary()],
+        ["systems", () => this.retagSome()],
         ["renders", async () => {
           for (const status of ["ready_for_review", "needs_fix"] as const)
             for (const p of await this.d.repo.listPosts(status)) if (!p.mediaRef && !p.error) await this.prepareMedia(p);

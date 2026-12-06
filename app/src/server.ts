@@ -15,6 +15,7 @@ import { parseUsers } from "./web/auth.ts";
 import { buildApp } from "./web/app.ts";
 import { ShortsFinisher } from "./shortsFinisher.ts";
 import { Performance } from "./performance.ts";
+import { Autopilot } from "./autopilot.ts";
 
 function need(name: string): string {
   const v = process.env[name];
@@ -126,10 +127,15 @@ export async function start() {
     : null;
   const finisher = new ShortsFinisher({ repo, oauth, secret: need("SESSION_SECRET"), log: (m) => console.log(`[youtube] ${m}`) });
   const performance = new Performance({ repo, metricool, log: (m) => console.log(`[results] ${m}`) });
+  const autopilot = new Autopilot({
+    repo, pipeline, planner,
+    results: () => performance.view(28).then((r) => r.groups.topic),
+    log: (m) => console.log(`[autopilot] ${m}`),
+  });
   const users = parseUsers(need("APP_USERS"));
   if (users.size === 0) throw new Error("APP_USERS has no users");
   const app = buildApp({
-    studio, repo, pipeline, users, planner, performance,
+    studio, repo, pipeline, users, planner, performance, autopilot,
     youtube: { oauth, finisher },
     preview: (ref) => renderer.previewRequest(ref),
     sessionSecret: need("SESSION_SECRET"),
@@ -160,7 +166,7 @@ export async function start() {
   await app.listen({ port, host: "0.0.0.0" });
   console.log(`Marva Social Studio 2 on :${port}`);
   const minutes = Number(process.env.TICK_MINUTES ?? 5);
-  if (minutes > 0) setInterval(() => void pipeline.tick(), minutes * 60e3).unref();
+  if (minutes > 0) setInterval(() => void pipeline.tick().then(() => autopilot.run()), minutes * 60e3).unref();
   void pipeline.tick();
   void pipeline.footageReport().catch((err) => console.log(`[pipeline] footage report: ${(err as Error).message}`));
   const ytMinutes = Number(process.env.YOUTUBE_FINISH_MINUTES ?? 30);
