@@ -182,3 +182,33 @@ test("running out of footage says how much is left and how much is needed", () =
     assert.match((err as FootageError).detail, /4s left \(1 approved sections, 0 drafts\)/);
   }
 });
+
+test("Spanish can reuse a section after 14 days; English waits 90", () => {
+  const v = mk("video", 4, 1);
+  const needs = [{ seconds: 2, motion: "pushin" as const, speed: 1 as const, flash: false }];
+  const at = new Date(NOW.getTime() - 15 * 86_400_000).toISOString();
+  const used = (language: "en" | "es"): ClipUse[] => [{ driveId: v.driveFileId, language, start: 0, end: 4, at, job: "j", pending: false }];
+  assert.equal(pickShots([v], needs, "es", used("es"), NOW).shots.length, 1);
+  assert.throws(() => pickShots([v], needs, "en", used("en"), NOW), /last 90 days/);
+  const recent = [{ ...used("es")[0]!, at: new Date(NOW.getTime() - 5 * 86_400_000).toISOString() }];
+  assert.throws(() => pickShots([v], needs, "es", recent, NOW), /last 14 days/);
+});
+
+test("Spanish reuses a recent clip only with a shifted section, never the same frames", () => {
+  const v = mk("video", 8, 1);
+  const needs = Array.from({ length: 2 }, () => ({ seconds: 2, motion: "pushin" as const, speed: 1 as const, flash: false }));
+  const at = new Date(NOW.getTime() - 2 * 86_400_000).toISOString();
+  const prior: ClipUse[] = [
+    { driveId: v.driveFileId, language: "es", start: 0.2, end: 2.6, at, job: "a", pending: false },
+    { driveId: v.driveFileId, language: "es", start: 2.6, end: 5.0, at, job: "a", pending: false },
+    { driveId: v.driveFileId, language: "es", start: 5.0, end: 7.4, at, job: "a", pending: false },
+  ];
+  const { used } = pickShots([v], needs, "es", prior, NOW);
+  assert.equal(used.length, 2);
+  for (const u of used) {
+    for (const p of prior) assert.ok(Math.min(u.end, p.end) - Math.max(u.start, p.start) <= 0.5 * (u.end - u.start) + 1e-9);
+    assert.ok(!prior.some((p) => p.start === u.start && p.end === u.end));
+  }
+  assert.ok(used[0]!.end <= used[1]!.start || used[1]!.end <= used[0]!.start, "no overlap inside one reel");
+  assert.throws(() => pickShots([v], needs, "en", prior.map((p) => ({ ...p, language: "en" as const })), NOW), /Not enough fresh footage/);
+});
