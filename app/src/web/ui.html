@@ -671,7 +671,7 @@ async function planView() {
       const setTime = (el, iso) => { const t = el.querySelector(".time"); if (t && t.firstChild) t.firstChild.textContent = timeOf(iso); };
       const mark = document.createComment("");
       src.replaceWith(mark);
-      if (other && other.canMove && dst.classList.contains("slot")) { dst.replaceWith(src); mark.replaceWith(dst); setTime(dst, it.at); }
+      if (other && dst.classList.contains("slot")) { dst.replaceWith(src); mark.replaceWith(dst); setTime(dst, it.at); }
       else { dst.replaceWith(src); mark.remove(); }
       setTime(src, at);
       src.classList.add("landed");
@@ -687,28 +687,44 @@ async function planView() {
   // Phones use the ⇅ Move button and a tap instead, so the page still scrolls normally.
   const draggable = (el, it) => {
     el.addEventListener("pointerdown", (e) => {
-      if (e.pointerType !== "mouse" || e.button !== 0 || e.target.closest("button,select,input,a,label,option")) return;
+      if (e.pointerType === "touch" || e.button !== 0 || e.target.closest("button,select,input,a,label,option")) return;
       e.preventDefault();
-      const sx = e.clientX, sy = e.clientY; let ghost = null, over = null;
-      const move = (ev) => {
-        if (!ghost) {
-          if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 6) return;
-          ghost = $("div", { class: "ghost" }, $("span", { class: "topic", style: `background:${TOPIC_COLOR[it.topic] || "#9ca3af"}` }, it.topicLabel), " ", LANGS[it.lang], " · ", timeOf(it.at));
-          document.body.append(ghost); document.body.classList.add("dragging"); el.classList.add("picked");
-        }
-        ghost.style.left = ev.clientX + 14 + "px"; ghost.style.top = ev.clientY + 14 + "px";
-        const hit = document.elementFromPoint(ev.clientX, ev.clientY)?.closest("[data-drop]");
+      const sx = e.clientX, sy = e.clientY; let ghost = null, over = null, px = sx, py = sy, timer = 0;
+      // What's under the pointer now (also after the page scrolls under a still mouse).
+      const aim = () => {
+        const hit = document.elementFromPoint(px, py)?.closest("[data-drop]");
         const next = hit && hit !== el ? hit : null;
         if (next !== over) { over?.classList.remove("over"); over = next; over?.classList.add("over"); }
-        if (ev.clientY < 70) window.scrollBy(0, -24); else if (ev.clientY > window.innerHeight - 120) window.scrollBy(0, 24);
       };
+      // Holding the mouse near the top or bottom edge keeps scrolling, faster closer to the edge.
+      const edge = () => {
+        const top = 90, bottom = window.innerHeight - 140;
+        const v = py < top ? -Math.ceil((top - py) / 4) - 4 : py > bottom ? Math.ceil((py - bottom) / 4) + 4 : 0;
+        if (v) { window.scrollBy(0, v); aim(); }
+        timer = ghost ? requestAnimationFrame(edge) : 0;
+      };
+      const move = (ev) => {
+        px = ev.clientX; py = ev.clientY;
+        if (!ghost) {
+          if (Math.hypot(px - sx, py - sy) < 6) return;
+          ghost = $("div", { class: "ghost" }, $("span", { class: "topic", style: `background:${TOPIC_COLOR[it.topic] || "#9ca3af"}` }, it.topicLabel), " ", LANGS[it.lang], " · ", timeOf(it.at));
+          document.body.append(ghost); document.body.classList.add("dragging"); el.classList.add("picked");
+          timer = requestAnimationFrame(edge);
+        }
+        ghost.style.left = px + 14 + "px"; ghost.style.top = py + 14 + "px";
+        aim();
+      };
+      const wheel = () => ghost && requestAnimationFrame(aim);
       const up = () => {
         document.removeEventListener("pointermove", move); document.removeEventListener("pointerup", up); document.removeEventListener("pointercancel", up);
+        window.removeEventListener("scroll", wheel); cancelAnimationFrame(timer);
         if (!ghost) return;
-        ghost.remove(); document.body.classList.remove("dragging"); el.classList.remove("picked"); over?.classList.remove("over");
+        const g = ghost; ghost = null;
+        g.remove(); document.body.classList.remove("dragging"); el.classList.remove("picked"); over?.classList.remove("over");
         if (over) dropOn(it, over.dataset.drop, over.dataset.entry || null);
       };
       document.addEventListener("pointermove", move); document.addEventListener("pointerup", up); document.addEventListener("pointercancel", up);
+      window.addEventListener("scroll", wheel, { passive: true });
     });
     return el;
   };
@@ -721,7 +737,7 @@ async function planView() {
     const state = { planned: ["Planned", "warn"], sent: ["In Metricool", "ok"], posted: ["Posted", "ok"], other: [it.draft ? "Made elsewhere (Metricool draft)" : "Made elsewhere", ""] }[it.state];
     const picked = S.pickup?.entry === it.entry;
     const el = $("div", { class: "slot" + (it.state === "other" ? " ext" : "") + (it.canMove ? " drag" : "") + (picked ? " picked" : ""),
-      "data-drop": it.state === "planned" || it.state === "other" ? it.at : false, "data-entry": it.entry },
+      "data-drop": it.canMove ? it.at : false, "data-entry": it.entry },
       $("div", { class: "time" }, timeOf(it.at), it.canMove && $("button", { class: "btn small grab", title: "Move to another time", onclick: () => { S.pickup = picked ? null : { entry: it.entry, label: `${it.topicLabel} (${LANGS[it.lang]}) at ${timeOf(it.at)}` }; show(true); } }, picked ? "Cancel" : "⇅ Move")),
       it.mediaId ? thumbOf(it.mediaId) : $("div", { class: "ph" }),
       $("div", { class: "body" },
