@@ -55,7 +55,7 @@ export interface PipelineDeps {
   log?: (msg: string) => void;
   /** Approved-style reels (voice, music, intro/outro). Without it, reels fall back to the simple cut. */
   reels?: {
-    make(input: { media: MediaItem[]; language: Language; caption: string; hook: string; guide: string }): Promise<string>;
+    make(input: { media: MediaItem[]; language: Language; caption: string; hook: string; guide: string; liveJobs?: Set<string> }): Promise<string>;
     commit?(jobId: string): Promise<void>;
     release?(jobId: string): Promise<void>;
   };
@@ -104,6 +104,8 @@ export class Pipeline {
   private analyzed = { day: "", count: 0 };
   /** Same clips and captions = same video: posts that share them share one render. */
   private renders = new Map<string, Promise<string>>();
+  /** Reels made since start, so one just finished counts as in use before its posts point at it. */
+  private madeJobs = new Map<string, number>();
   /** Reels a person asked to redo: never handed out again. */
   private replaced = new Set<string>();
 
@@ -398,7 +400,7 @@ export class Pipeline {
         .update(JSON.stringify(plan ?? ["marva", post.mediaIds, post.language, post.hook, post.body]))
         .digest("hex");
       const make = () =>
-        reels ? reels.make({ media, language: post.language, caption: post.body, hook: post.hook, guide: rules.writingGuide }) : this.d.renderer.submit(plan!);
+        reels ? this.liveJobs().then((liveJobs) => reels.make({ media, language: post.language, caption: post.body, hook: post.hook, guide: rules.writingGuide, liveJobs })) : this.d.renderer.submit(plan!);
       // The promise is stored before awaiting, so posts prepared at the same moment share it.
       let pending = this.renders.get(key);
       const earlier = pending ? await pending.catch(() => null) : null;
@@ -407,6 +409,7 @@ export class Pipeline {
         if (pending === this.renders.get(key)) {
           if (this.renders.size > 500) this.renders.clear();
           pending = make();
+          pending.then((id) => this.madeJobs.set(id, Date.now()), () => {});
           this.renders.set(key, pending);
         } else pending = this.renders.get(key)!;
       }
@@ -418,6 +421,14 @@ export class Pipeline {
       if (this.d.reels && needsReelFor(post, media)) return this.d.studio.setMediaError(post.id, (err as Error).message).catch(() => post);
       return post;
     }
+  }
+
+  /** Reels some post still uses (or one being made right now). Footage held by any other reel is free. */
+  private async liveJobs(): Promise<Set<string>> {
+    const live = new Set<string>();
+    for (const p of await this.d.repo.listPosts()) if (p.status !== "rejected" && p.mediaRef?.startsWith("job:")) live.add(p.mediaRef.slice(4));
+    for (const [id, at] of this.madeJobs) if (Date.now() - at < 10 * 60e3) live.add(id); else this.madeJobs.delete(id);
+    return live;
   }
 
   /** Approval is the human gate. It checks the render really finished, then sends to Metricool. */

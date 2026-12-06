@@ -334,6 +334,7 @@ async function homeView() {
   const [posts, yt] = await Promise.all([api("GET", "/api/posts"), api("GET", "/api/youtube").catch(() => null)]);
   const waiting = posts.filter((p) => ["drafting", "needs_fix", "ready_for_review"].includes(p.status));
   const trouble = posts.filter((p) => p.status === "failed");
+  const canRetry = trouble.filter((p) => p.approvedBy || p.scheduledFor);
   const sent = posts.filter((p) => ["scheduled", "published", "sending"].includes(p.status)).slice(0, 12);
   const planned = posts.filter((p) => p.status === "approved");
   const start = () => { S.wiz = newWizard(); go("wizard"); };
@@ -364,8 +365,8 @@ async function homeView() {
         $("div", { class: "steps-mini" }, ["Pick photos", "Choose where", "Check it", "Approve"].map((t, i) => $("span", {}, $("b", {}, i + 1), t)))),
       $("button", { class: "btn primary big", onclick: start }, "Start a new post →")),
     trouble.length > 0 && $("div", { class: "section" }, $("div", { class: "row" }, $("h2", {}, "Needs attention"), $("span", { class: "sp" }),
-        trouble.filter((p) => p.approvedBy).length > 1 && $("button", { class: "btn primary", onclick: retry(trouble.filter((p) => p.approvedBy).map((p) => p.id)) }, `Fix and try all ${trouble.filter((p) => p.approvedBy).length} again`)),
-      $("div", { class: "list" }, trouble.map((p) => postRow(p, p.approvedBy && $("button", { class: "btn", onclick: retry([p.id]) }, "Fix and try again"))))),
+        canRetry.length > 1 && $("button", { class: "btn primary", onclick: retry(canRetry.map((p) => p.id)) }, `Fix and try all ${canRetry.length} again`)),
+      $("div", { class: "list" }, trouble.map((p) => postRow(p, (p.approvedBy || p.scheduledFor) && $("button", { class: "btn", onclick: retry([p.id]) }, "Fix and try again"))))),
     $("div", { class: "section" }, $("h2", {}, "Waiting for your OK"),
       batches.size === 0 ? $("div", { class: "card empty" }, "Nothing waiting. Start a new post above.")
         : $("div", { class: "list" }, [...batches.values()].map((group) => $("div", { class: "card item" }, thumbOf(group[0].mediaIds[0]),

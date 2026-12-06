@@ -417,11 +417,27 @@ export class Studio {
   async retry(id: string, actor: string) {
     const post = await this.repo.getPost(id);
     if (!post) throw new NotFoundError("Post");
-    if (!post.approvedBy) throw new RuleError("Only a post that was approved can be resent.");
-    // The text is built again with today's rules, so a fixed rule (e.g. a missing hashtag) is fixed here too.
+    // Approved before (it has a time, or someone's OK): pressing "try again" is the person's OK again.
+    if (!post.approvedBy && !post.scheduledFor) throw new RuleError("Only a post that was approved can be resent.");
+    // A reel whose render reference was lost gets it back from its twin: the same words and clips in the
+    // same language on another platform share one video.
+    let mediaRef = post.mediaRef;
+    if (!mediaRef && PLATFORM_INFO[post.platform].video) {
+      const twins = (await this.repo.listPosts()).filter((o) =>
+        o.id !== post.id && o.language === post.language && o.mediaIds.join(",") === post.mediaIds.join(",") &&
+        o.mediaRef?.startsWith("job:") && Math.abs(Date.parse(o.createdAt) - Date.parse(post.createdAt)) < 15 * 60e3);
+      mediaRef = (twins.find((o) => o.body === post.body && o.hook === post.hook) ?? twins[0])?.mediaRef ?? null;
+    }
+    if (!mediaRef) throw new RuleError("This post's video is gone. Make it again from Make a post.");
+    // Only the text is built again with today's rules (e.g. a missing hashtag); the video stays as it is.
     return this.movePost(id, "approved", actor, (p) => {
       p.error = null;
-      this.applyContent(p, { body: p.body, topicTag: p.topicTag });
+      p.mediaRef = mediaRef;
+      p.approvedBy ??= actor;
+      p.approvedAt ??= this.stamp();
+      const compose = { platform: p.platform, language: p.language, body: p.body, topicTag: p.topicTag, sitePath: p.sitePath ?? undefined };
+      p.text = composePost(compose);
+      p.violations = checkPost({ ...compose, text: p.text, hook: p.hook, title: p.title });
     }, "retry", "failed");
   }
 

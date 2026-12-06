@@ -279,3 +279,30 @@ test("a TikTok post that failed on 4 hashtags is rebuilt with 5 on retry and goe
   assert.equal(placed.length, 1);
   assert.ok(Date.parse((await repo.getPost(p.id))!.scheduledFor!) > NOW);
 });
+
+test("retry keeps the video: a TikTok post that lost its video gets it back from its Facebook twin", async () => {
+  const { repo, studio } = await service();
+  const m = await studio.registerMedia({ driveFileId: "dy", name: "shingles.mp4", mimeType: "video/mp4" });
+  await studio.startAnalysis(m.id);
+  await studio.finishAnalysis(m.id, { keep: true, score: 80, description: "x", roofSystem: "shingles", reason: null });
+  const ids: string[] = [];
+  for (const platform of ["facebook_reel", "tiktok_video"] as const) {
+    const p = await studio.createPost({ mediaIds: [m.id], platform, language: "es" });
+    await studio.applyDraft(p.id, { body: "Antes de poner una sola teja, el equipo clava el papel sintético. Pregúntale a tu techero.", topicTag: "" });
+    await studio.setMediaRef(p.id, "job:twinjobtwinjob0001");
+    await studio.approve(p.id, "george", new Date(NOW + 3 * 3600e3).toISOString());
+    ids.push(p.id);
+  }
+  // As the first "Fix and try again" left it: failed, no video, no approval.
+  const tk = (await repo.getPost(ids[1]))!;
+  await studio.markSending(tk.id);
+  await studio.markSendFailed(tk.id, "This post has no finished media.");
+  const broken = (await repo.getPost(tk.id))!;
+  broken.mediaRef = null; broken.approvedBy = null; broken.approvedAt = null;
+  await repo.updatePost(broken, broken.status);
+  const again = await studio.retry(tk.id, "george");
+  assert.equal(again.status, "approved");
+  assert.equal(again.mediaRef, "job:twinjobtwinjob0001");
+  assert.equal(again.approvedBy, "george");
+  assert.equal(again.text.match(/#[\p{L}\p{N}_]+/gu)!.length, 5);
+});

@@ -154,3 +154,18 @@ test("footage is held by a draft reel, freed if it fails, and used for 90 days o
   await maker.commit(job2);
   assert.ok((h.settings.get("clip_usage") as ClipUse[]).filter((u) => u.job === job2).every((u) => !u.pending));
 });
+
+test("a reel remade after its words changed frees the footage the old one held (Spanish isn't starved)", async () => {
+  const h = deps();
+  const maker = new ReelMaker(h.d);
+  const media = [mk("video", 30, 1), mk("video", 30, 2)];
+  // Each edit makes the reel again; without this the old versions would keep their footage for 2 days.
+  let job = await maker.make({ media, language: "es", caption: "uno", hook: "", guide: "", liveJobs: new Set() });
+  for (const caption of ["dos", "tres", "cuatro", "cinco", "seis"])
+    job = await maker.make({ media, language: "es", caption, hook: "", guide: "", liveJobs: new Set() });
+  assert.ok(job);
+  // The same edits without knowing which reels are live run out of footage.
+  const h2 = deps();
+  const m2 = new ReelMaker(h2.d);
+  await assert.rejects((async () => { for (const caption of ["uno", "dos", "tres", "cuatro", "cinco", "seis"]) await m2.make({ media, language: "es", caption, hook: "", guide: "" }); })(), /Not enough fresh footage/);
+});
