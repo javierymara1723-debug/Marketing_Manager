@@ -166,7 +166,7 @@ export async function start() {
   await app.listen({ port, host: "0.0.0.0" });
   console.log(`Marva Social Studio 2 on :${port}`);
   const minutes = Number(process.env.TICK_MINUTES ?? 5);
-  if (minutes > 0) setInterval(() => void pipeline.tick().then(() => autopilot.run()), minutes * 60e3).unref();
+  if (minutes > 0) setInterval(() => { void pipeline.tick(); void autopilot.run(); }, minutes * 60e3).unref();
   void pipeline.tick();
   void pipeline.footageReport().catch((err) => console.log(`[pipeline] footage report: ${(err as Error).message}`));
   const ytMinutes = Number(process.env.YOUTUBE_FINISH_MINUTES ?? 30);

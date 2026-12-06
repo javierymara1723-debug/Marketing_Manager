@@ -203,3 +203,31 @@ test("stopped before the posts are sent: nothing goes to Metricool", async () =>
   const v = await autopilot.view();
   assert.ok(v.days.find((d) => d.day === "2026-12-09")!.pieces.every((p) => p.state === "held"));
 });
+
+test("a short day is topped up later with newly sorted files, around the times already taken", async () => {
+  const { autopilot, started, studio, setNow, repo } = await setup();
+  await autopilot.set({ on: true }, "george");
+  await autopilot.run();
+  assert.equal(started.length, 5);
+  // The TPO photo post was held back (its posts never went out).
+  const days = (await repo.getSetting("autopilot_days")) as any;
+  const tpo = days["2026-12-08"].pieces.find((p: any) => p.topic === "tpo");
+  tpo.state = "held";
+  await repo.setSetting("autopilot_days", days);
+  for (const id of tpo.postIds) { const p = (await repo.getPost(id))!; const from = p.status; p.status = "rejected"; await repo.updatePost(p, from); }
+  // Within the hour nothing is looked at again.
+  setNow(NOW + 30 * 60e3);
+  await autopilot.run();
+  assert.equal(started.length, 5);
+  // An hour later the system that waited (gutters) takes the free spot.
+  setNow(NOW + 61 * 60e3);
+  await autopilot.run();
+  assert.equal(started.length, 6);
+  const gutters = (await repo.listMedia("selected")).find((m) => m.roofSystem === "gutters")!;
+  assert.deepEqual(started.at(-1)!.mediaIds, [gutters.id]);
+  void studio;
+  const v = await autopilot.view();
+  const d = v.days.find((x) => x.day === "2026-12-08")!;
+  const times = d.pieces.filter((p) => p.state !== "held").flatMap((p) => [p.at.en, p.at.es]);
+  assert.equal(new Set(times).size, times.length, "no two pieces share a time");
+});

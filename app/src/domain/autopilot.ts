@@ -28,6 +28,9 @@ export const REEL_MAX_CLIPS = 4;
 export const BUILD_FROM_HOUR = 12;
 /** A piece still not finished after this many hours is held back. */
 export const MAKING_HOURS = 6;
+/** A day with fewer systems than wanted is looked at again this often, until this hour (Central). */
+export const TOP_UP_EVERY_MINUTES = 60;
+export const TOP_UP_UNTIL_HOUR = 20;
 /** After this many days of autopilot, the "What's working" numbers start choosing topics. */
 export const LEARN_AFTER_DAYS = 7;
 
@@ -75,6 +78,8 @@ export interface AutoPiece {
 export interface AutoDay {
   day: string;
   builtAt: string;
+  /** Last time missing systems were looked for again (new files may have arrived or been sorted). */
+  toppedAt?: string;
   pieces: AutoPiece[];
   /** Roof systems left out today, and why. */
   skipped: { topic: Topic; why: string }[];
@@ -136,10 +141,12 @@ export function chooseTopics(input: {
   reelsPerDay: number;
   /** Results score per system (1 = a typical post); null = not enough numbers yet. */
   scores: Partial<Record<Topic, number>> | null;
+  /** Systems already made that day (a top-up adds only the others). */
+  exclude?: Topic[];
 }): { picked: Choice[]; skipped: { topic: Topic; why: string }[] } {
   const { stock, lastUsed, lastReel, scores } = input;
   const skipped: { topic: Topic; why: string }[] = [];
-  const usable = AUTO_TOPICS.filter((t) => {
+  const usable = AUTO_TOPICS.filter((t) => !input.exclude?.includes(t)).filter((t) => {
     const s = stock.get(t);
     if (canReel(s) || canPhoto(s)) return true;
     skipped.push({ topic: t, why: `No fresh ${TOPIC_LABEL[t]} photos or video left. Add new ones to the Drive folder.` });
