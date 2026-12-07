@@ -219,6 +219,7 @@ const LOOK = {
   youtube_short: { mark: "▶", color: "#ff0000", note: "Short video on YouTube" },
   gbp_post: { mark: "G", color: "#34a853", note: "Shows on Google Maps and Search" },
 };
+const PHOTO_ONLY = ["gbp_post"];
 const VIDEO_PLATFORMS = ["facebook_reel", "tiktok_video", "youtube_short", "instagram_reel", "facebook_story"];
 const LANGS = { en: "English", es: "Español" };
 const TOPICS = ["Hail damage", "New roof", "Roof repair", "Free inspection", "Before and after", "Our crew at work", "Metal roof", "Storm season"];
@@ -417,10 +418,11 @@ const statusTag = (p) => {
   const [t, c] = map[p.status] || [p.status, ""];
   return $("span", { class: "tag " + c }, t);
 };
-function postRow(p, action) {
+function postRow(p, action, meta = false) {
   return $("div", { class: "card item" }, thumbOf(p.mediaIds[0]),
     $("div", { class: "body" }, $("div", {}, $("strong", {}, platformName(p.platform)), " ", $("span", { class: "tag" }, LANGS[p.language]), statusTag(p)),
-      $("p", { class: "muted small" }, p.error || p.body || "Claude is writing...")),
+      $("p", { class: "muted small" }, p.error || p.body || "Claude is writing..."),
+      meta && $("p", { class: "muted small" }, `Made ${fmtWhen(p.createdAt)}${p.approvedBy ? ` · approved by ${p.approvedBy}` : ""}${p.scheduledFor ? ` · was set for ${fmtWhen(p.scheduledFor)}` : ""}`)),
     action);
 }
 
@@ -452,7 +454,7 @@ async function homeView() {
   const [posts, yt] = await Promise.all([api("GET", "/api/posts"), api("GET", "/api/youtube").catch(() => null)]);
   const waiting = posts.filter((p) => ["drafting", "needs_fix", "ready_for_review"].includes(p.status));
   const trouble = posts.filter((p) => p.status === "failed");
-  const canRetry = trouble.filter((p) => p.approvedBy || p.scheduledFor);
+  const canRetry = trouble.filter((p) => (p.approvedBy || p.scheduledFor) && !/can't be fixed/.test(p.error || ""));
   const sent = posts.filter((p) => ["scheduled", "published", "sending"].includes(p.status)).slice(0, 12);
   const planned = posts.filter((p) => p.status === "approved");
   const start = () => { S.wiz = newWizard(); go("wizard"); };
@@ -470,6 +472,14 @@ async function homeView() {
     show(true);
   };
 
+  // Off the list for good: the post is never sent (it can't pass, or its footage is stale).
+  const remove = (ids) => async (e) => {
+    if (!confirm(ids.length > 1 ? `Take these ${ids.length} posts off the list? They won't be sent.` : "Take this post off the list? It won't be sent.")) return;
+    e.target.disabled = true;
+    try { const r = await api("POST", "/api/posts/remove", { postIds: ids }); toast(`${r.removed} taken off the list.`); } catch (x) { toast(x.message); }
+    show(true);
+  };
+
   // Posts made together (same photos, same minute) are checked together.
   const batches = new Map();
   for (const p of waiting) { const k = p.mediaIds.join(",") + "|" + p.createdAt.slice(0, 16); if (!batches.has(k)) batches.set(k, []); batches.get(k).push(p); }
@@ -484,7 +494,10 @@ async function homeView() {
       $("button", { class: "btn primary big", onclick: start }, "Start a new post →")),
     trouble.length > 0 && $("div", { class: "section" }, $("div", { class: "row" }, $("h2", {}, "Needs attention"), $("span", { class: "sp" }),
         canRetry.length > 1 && $("button", { class: "btn primary", onclick: retry(canRetry.map((p) => p.id)) }, `Fix and try all ${canRetry.length} again`)),
-      $("div", { class: "list" }, trouble.map((p) => postRow(p, (p.approvedBy || p.scheduledFor) && $("button", { class: "btn", onclick: retry([p.id]) }, "Fix and try again"))))),
+      $("div", { class: "list" }, trouble.map((p) => postRow(p, $("div", { class: "actions", style: "display:flex;flex-direction:column;gap:6px" },
+        (p.approvedBy || p.scheduledFor) && !/can't be fixed/.test(p.error || "") && $("button", { class: "btn", onclick: retry([p.id]) }, "Fix and try again"),
+        $("button", { class: "btn link small", onclick: remove([p.id]) }, "Take it off the list")), true))),
+      trouble.length > 1 && $("p", {}, $("button", { class: "btn link small", onclick: remove(trouble.map((p) => p.id)) }, `Take all ${trouble.length} off the list`))),
     $("div", { class: "section" }, $("h2", {}, "Waiting for your OK"),
       batches.size === 0 ? $("div", { class: "card empty" }, "Nothing waiting. Start a new post above.")
         : $("div", { class: "list" }, [...batches.values()].map((group) => $("div", { class: "card item" }, thumbOf(group[0].mediaIds[0]),
@@ -573,6 +586,9 @@ async function step1() {
         const hasVideo = media.some((m) => w.mediaIds.includes(m.id) && m.kind === "video");
         w.platforms = (hasVideo ? ["facebook_reel", "tiktok_video", "youtube_short"] : ["facebook_post", "gbp_post"]).filter((p) => enabled.includes(p));
       }
+      w.hasVideo = media.some((m) => w.mediaIds.includes(m.id) && m.kind === "video");
+      // Google Business takes photos only: never offered for a video.
+      if (w.hasVideo) w.platforms = w.platforms.filter((p) => !PHOTO_ONLY.includes(p));
       w.step = 2; window.scrollTo(0, 0); rerender();
     } }),
   ];
@@ -584,14 +600,15 @@ async function step2() {
   const tile = (pressed, ic, title, sub, onclick) => $("button", { class: "tile", "aria-pressed": String(pressed), onclick }, ic, $("div", {}, $("div", { class: "t" }, title), $("div", { class: "s" }, sub)), $("span", { class: "box" }));
   const toggle = (list, id) => { const i = list.indexOf(id); i >= 0 ? list.splice(i, 1) : list.push(id); rerender(); };
   const plats = S.meta.platforms;
-  const video = plats.filter((p) => VIDEO_PLATFORMS.includes(p.id)), still = plats.filter((p) => !VIDEO_PLATFORMS.includes(p.id));
+  const video = plats.filter((p) => VIDEO_PLATFORMS.includes(p.id)), still = plats.filter((p) => !VIDEO_PLATFORMS.includes(p.id) && !(w.hasVideo && PHOTO_ONLY.includes(p.id)));
   const platTile = (p) => tile(w.platforms.includes(p.id), mark(p.id), p.label, LOOK[p.id]?.note || "", () => toggle(w.platforms, p.id));
   const angle = $("input", { class: "wide", type: "text", maxlength: "300", value: w.angle, placeholder: "Optional. For example: hail damage repair in McAllen", oninput: (e) => (w.angle = e.target.value) });
   const total = w.platforms.length * w.languages.length;
   return [
     $("div", { class: "step-head" }, $("h1", {}, "Where should it go?"), $("p", {}, "Pick the places to post. Each place gets its own version.")),
     $("div", { class: "group" }, $("h3", {}, "Short videos (made from your photos and clips)"), $("div", { class: "tiles" }, video.map(platTile))),
-    still.length > 0 && $("div", { class: "group" }, $("h3", {}, "Photo posts"), $("div", { class: "tiles" }, still.map(platTile))),
+    still.length > 0 && $("div", { class: "group" }, $("h3", {}, "Photo posts"), $("div", { class: "tiles" }, still.map(platTile)),
+      w.hasVideo && $("p", { class: "muted small" }, "Google Business isn't offered: it takes photos only, and you picked a video.")),
     $("div", { class: "group" }, $("h3", {}, "Language"), $("div", { class: "tiles" },
       Object.entries(LANGS).map(([id, l]) => tile(w.languages.includes(id), $("span", { class: "ic", style: "background:#5f6872" }, id.toUpperCase()), l, id === "en" ? "Post in English" : "Publicar en español", () => toggle(w.languages, id))))),
     $("div", { class: "group" }, $("h3", {}, "What's it about? (optional)"),
