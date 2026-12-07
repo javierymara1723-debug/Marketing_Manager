@@ -254,8 +254,26 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   });
   app.post("/api/posts/:id/retry", async (req) => {
     const { id } = req.params as { id: string };
-    await deps.studio.retry(id, userOf(req)!);
+    try {
+      await deps.studio.retry(id, userOf(req)!);
+    } catch (err) {
+      await deps.studio.noteError(id, (err as Error).message).catch(() => {});
+      throw err;
+    }
     return deps.pipeline.send(id);
+  });
+  // "Take it off the list": a failed post nobody wants sent (e.g. it can never pass, or its footage is stale).
+  app.post("/api/posts/remove", async (req) => {
+    const { postIds } = z.object({ postIds: z.array(z.string()).min(1).max(40) }).parse(req.body);
+    const actor = userOf(req)!;
+    let removed = 0;
+    for (const id of postIds) {
+      const p = await deps.repo.getPost(id);
+      if (!p || !["failed", "needs_fix"].includes(p.status)) continue;
+      await deps.studio.reject(id, actor, `Taken off the list by ${actor}`);
+      removed++;
+    }
+    return { removed };
   });
   // "Fix and try again" on Home: the text is rebuilt; posts whose time already passed go back into
   // the posting plan (one batch, so English and Spanish stay together), the rest go to Metricool at their time.
@@ -273,6 +291,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
         if (r.status === "scheduled") sent++; else errors.push(r.error ?? r.status);
       } catch (err) {
         errors.push((err as Error).message);
+        // The card shows this reason from now on, not the older one.
+        await deps.studio.noteError(id, (err as Error).message).catch(() => {});
       }
     }
     const placed = late.length && deps.planner ? await deps.planner.add(late, actor).catch((err) => (errors.push((err as Error).message), [])) : [];

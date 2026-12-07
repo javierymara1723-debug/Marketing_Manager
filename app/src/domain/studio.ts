@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { Repository } from "../db/repository.ts";
 import type { MediaItem, MediaKind, Post } from "./types.ts";
 import { assertMediaMove, assertPostMove, type MediaStatus, type PostStatus } from "./status.ts";
-import { captionFingerprint, PLATFORM_RULES } from "./platformRules.ts";
+import { captionFingerprint, checkPlatformMedia, PLATFORM_RULES } from "./platformRules.ts";
 import { checkPost, checkBody, composePost, isBlocking, PLATFORM_INFO, type Language, type Platform } from "./rules.ts";
 
 export class ConflictError extends Error {
@@ -184,6 +184,10 @@ export class Studio {
       const m = await this.repo.getMedia(id);
       if (!m) throw new NotFoundError("Media");
       if (m.status !== "selected") throw new RuleError(`"${m.name}" has not been selected for use.`);
+      // Checked when the post is made, not only when it's sent (George, Dec 7: Google Business posts
+      // made from a video could never be sent).
+      if (PLATFORM_RULES[input.platform].media === "photo" && m.kind === "video")
+        throw new RuleError(`${PLATFORM_RULES[input.platform].label} needs a photo; videos can't be attached to it. Leave it out for videos.`);
     }
     const at = this.stamp();
     const post: Post = {
@@ -408,6 +412,14 @@ export class Studio {
       throw new RuleError(`${rule.label} posts need at least ${gap} minutes between them. Pick another time.`);
   }
 
+  /** Why "Fix and try again" didn't work, kept on the post so the card shows the real reason. */
+  noteError(id: string, error: string) {
+    return this.updateInPlace(id, (p) => {
+      if (!["failed", "needs_fix"].includes(p.status)) return;
+      p.error = error.slice(0, 500);
+    });
+  }
+
   reject(id: string, actor: string, reason: string) {
     return this.movePost(id, "rejected", actor, () => {}, reason);
   }
@@ -473,6 +485,9 @@ export class Studio {
       mediaRef = (twins.find((o) => o.body === post.body && o.hook === post.hook) ?? twins[0])?.mediaRef ?? null;
     }
     if (!mediaRef) throw new RuleError("This post's video is gone. Make it again from Make a post.");
+    const kind = mediaRef.startsWith("job:") ? "video" : "photo";
+    const media = checkPlatformMedia(post.platform, { kind }).filter((v) => v.severity === "block");
+    if (media.length) throw new RuleError(`This one can't be fixed: ${media.map((v) => v.message).join(" ")} Take it off the list.`);
     // Only the text is built again with today's rules (e.g. a missing hashtag); the video stays as it is.
     return this.movePost(id, "approved", actor, (p) => {
       p.error = null;
