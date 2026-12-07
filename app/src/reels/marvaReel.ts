@@ -127,6 +127,25 @@ const BODY_STYLE: [MarvaReelPlan["shots"][number]["motion"], 0.5 | 1, boolean][]
 ];
 
 const overlaps = (a: number, b: number, c: number, d: number) => a < d && c < b;
+
+/** True when two reels show the same clips in the same order from (almost) the same spots: one would look like a copy of the other. */
+export function sameMix(a: ClipUse[], b: ClipUse[]): boolean {
+  const seq = (x: ClipUse[]) => x.filter((u) => u.end > u.start);
+  const [p, q] = [seq(a), seq(b)];
+  const n = Math.min(p.length, q.length);
+  if (!n) return false;
+  let same = 0;
+  for (let i = 0; i < n; i++) if (p[i]!.driveId === q[i]!.driveId && Math.abs(p[i]!.start - q[i]!.start) < 1) same++;
+  return same >= Math.ceil(n / 2);
+}
+
+/** The other language's most recent reel of these clips, in shot order. */
+export function twinOf(usage: ClipUse[], media: MediaItem[], language: Language, now: Date): ClipUse[] {
+  const ids = new Set(media.map((m) => m.driveFileId));
+  const theirs = usage.filter((u) => u.language !== language && ids.has(u.driveId) && Date.parse(u.at) >= now.getTime() - 3 * DAY);
+  const last = theirs.reduce<ClipUse | null>((x, u) => (!x || u.at > x.at ? u : x), null);
+  return last ? theirs.filter((u) => (u.job ?? "") === (last.job ?? "") && u.at === last.at) : [];
+}
 const LANG_NAME: Record<string, string> = { en: "English", es: "Spanish" };
 
 /** A reel that ran out of unused footage. `detail` is for the log: what each clip has left. */
@@ -170,11 +189,18 @@ export function footageLeft(media: MediaItem[], language: Language, usage: ClipU
  */
 export function pickShots(
   media: MediaItem[], needs: { seconds: number; motion: MarvaReelPlan["shots"][number]["motion"]; speed: 0.5 | 1; flash: boolean }[],
-  language: Language, usage: ClipUse[], now: Date,
+  language: Language, usage: ClipUse[], now: Date, twin: ClipUse[] = [],
 ): { shots: MarvaReelPlan["shots"]; used: ClipUse[] } {
   const cutoff = now.getTime() - reuseDays(language) * DAY;
   const taken = usage.filter((u) => u.language === language && Date.parse(u.at) >= cutoff);
-  const videos = media.filter((m) => m.sourceId && m.kind === "video" && (m.duration ?? 0) >= 1.5);
+  let videos = media.filter((m) => m.sourceId && m.kind === "video" && (m.duration ?? 0) >= 1.5);
+  // The other language's reel of the same clips (George, Dec 7: same files are fine, never the same mix):
+  // walk the clips in the opposite order and stay off its sections while fresh footage allows.
+  if (twin.length) {
+    const order = [...new Set(twin.map((u) => u.driveId))].reverse();
+    const rank = (v: MediaItem) => { const i = order.indexOf(v.driveFileId); return i < 0 ? order.length : i; };
+    videos = [...videos].sort((a, b) => rank(a) - rank(b));
+  }
   const photos = media.filter((m) => m.sourceId && m.kind === "photo");
   const used: ClipUse[] = [];
   const shots: MarvaReelPlan["shots"] = [];
@@ -185,10 +211,11 @@ export function pickShots(
     // Fresh sections first. Spanish (George, Dec 6: "reuse footage but not exact frame sequence") may then
     // take a section that overlaps an earlier reel's by at most half, so no shot repeats the same run of frames.
     // Within one reel sections never overlap.
-    for (const share of language === "es" ? [0, 0.5] : [0]) {
+    const tiers: [number, boolean][] = language === "es" ? [[0, true], [0, false], [0.5, true], [0.5, false]] : [[0, true], [0, false]];
+    for (const [share, apart] of twin.length ? tiers : tiers.filter(([, a]) => !a)) {
       for (let k = 0; k < videos.length && !pick; k++) {
         const v = videos[(turn + k) % videos.length]!;
-        const before = taken.filter((u) => u.driveId === v.driveFileId);
+        const before = [...taken, ...(apart ? twin : [])].filter((u) => u.driveId === v.driveFileId);
         const mine = used.filter((u) => u.driveId === v.driveFileId);
         for (let i = 0, step = share ? 0.05 : 0.25, start = 0.2; start + len <= v.duration! - 0.1; i++, start = Math.round((0.2 + i * step) * 1000) / 1000) {
           const end = start + len;
@@ -218,6 +245,8 @@ export function pickShots(
     }
     shots.push(pick);
   }
+  if (twin.length && sameMix(used, twin))
+    throw new Error("This reel would use the same clips in the same order as its other-language version. Press Back and add 1 or 2 more videos.");
   return { shots, used };
 }
 
@@ -288,7 +317,7 @@ export class ReelMaker {
       // Check there is enough fresh footage before paying for the voice (about 2.6 words a second, a shot every 2 s).
       const est = script.script.split(/\s+/).length / 2.6;
       const rough = Array.from({ length: Math.ceil(est / 2) + 2 }, () => ({ seconds: 2.3, motion: "pushin" as const, speed: 1 as const, flash: false }));
-      pickShots(media, rough, language, usage, this.now());
+      pickShots(media, rough, language, usage, this.now(), twinOf(usage, media, language, this.now()));
       const vo = await this.d.voice.speak(script.script, language);
       const up = await this.d.renderer.upload(await this.download(vo.audioUrl));
       saved = { script, sourceId: up.sourceId, seconds: up.duration, words: vo.words };
@@ -307,12 +336,19 @@ export class ReelMaker {
     const needs = [
       { seconds: kit.intro.seconds + 0.25, motion: "punch" as const, speed: 1 as const, flash: true },
       ...bounds.slice(1).map((b, i) => {
-        const [motion, speed, flash] = BODY_STYLE[i % BODY_STYLE.length]!;
+        const [motion, speed, flash] = BODY_STYLE[(i + (language === "es" ? 4 : 0)) % BODY_STYLE.length]!;
         return { seconds: b - bounds[i]! + 0.25, motion, speed, flash };
       }),
       { seconds: kit.outro.seconds + 0.1, motion: "pullout" as const, speed: 0.5 as const, flash: true },
     ];
-    const { shots, used } = pickShots(media, needs, language, usage, this.now());
+    // English and Spanish reels of one post are made side by side: pick and record footage one reel at a time,
+    // so each sees the other's shots and never repeats its mix.
+    const release = await this.lock();
+    try {
+    const fresh = await this.liveUsage();
+    const usage = input.liveJobs ? fresh.filter((u) => !u.pending || !u.job || input.liveJobs!.has(u.job)) : fresh;
+    const twin = twinOf(usage, media, language, this.now());
+    const { shots, used } = pickShots(media, needs, language, usage, this.now(), twin);
     const plan: MarvaReelPlan = {
       kind: "marva_reel",
       introSourceId: kit.intro.sourceId, outroSourceId: kit.outro.sourceId, logoSourceId: kit.logo.sourceId,
@@ -325,6 +361,17 @@ export class ReelMaker {
     const jobId = await this.d.renderer.submit(plan);
     await this.d.settings.set(USAGE_KEY, [...usage, ...used.map((u) => ({ ...u, job: jobId, pending: true }))]);
     return jobId;
+    } finally {
+      release();
+    }
+  }
+
+  private queue: Promise<void> = Promise.resolve();
+  private lock(): Promise<() => void> {
+    const before = this.queue;
+    let done!: () => void;
+    this.queue = new Promise<void>((r) => (done = r));
+    return before.then(() => done);
   }
 
   /** What each clip has left for this language, for the log. */

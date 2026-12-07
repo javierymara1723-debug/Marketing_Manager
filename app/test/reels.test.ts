@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { estimateWords, parseWordLine, splitSentences, type Word } from "../src/integrations/vidiq.ts";
-import { cleanHook, KIT_FILES, FootageError, pickShots, planCuts, ReelMaker, type ClipUse, type ReelDeps } from "../src/reels/marvaReel.ts";
+import { cleanHook, KIT_FILES, FootageError, pickShots, planCuts, ReelMaker, sameMix, twinOf, type ClipUse, type ReelDeps } from "../src/reels/marvaReel.ts";
 import type { MediaItem } from "../src/domain/types.ts";
 import type { MarvaReelPlan } from "../src/integrations/renderer.ts";
 
@@ -211,4 +211,40 @@ test("Spanish reuses a recent clip only with a shifted section, never the same f
   }
   assert.ok(used[0]!.end <= used[1]!.start || used[1]!.end <= used[0]!.start, "no overlap inside one reel");
   assert.throws(() => pickShots([v], needs, "en", prior.map((p) => ({ ...p, language: "en" as const })), NOW), /Not enough fresh footage/);
+});
+
+test("English and Spanish reels of the same clips never use the same mix", () => {
+  // George, Dec 7: same files are fine, but posted an hour apart the two must not look like one reel in two languages.
+  const media = [mk("video", 30, 1), mk("video", 30, 2), mk("video", 30, 3)];
+  const needs = Array.from({ length: 9 }, () => ({ seconds: 2, motion: "pushin" as const, speed: 1 as const, flash: false }));
+  const en = pickShots(media, needs, "en", [], NOW).used.map((u) => ({ ...u, job: "en1", pending: true }));
+  const twin = twinOf(en, media, "es", NOW);
+  assert.equal(twin.length, en.length);
+  const es = pickShots(media, needs, "es", en, NOW, twin).used;
+  assert.ok(!sameMix(es, en), "Spanish reel repeats the English mix");
+  const order = (x: ClipUse[]) => x.map((u) => u.driveId).join(",");
+  assert.notEqual(order(es), order(en), "clips come in a different order");
+  for (const u of es) for (const e of en.filter((x) => x.driveId === u.driveId))
+    assert.ok(Math.min(u.end, e.end) <= Math.max(u.start, e.start), "fresh footage allows different sections");
+  // Without the twin (the old behaviour) both languages picked the exact same mix.
+  assert.ok(sameMix(pickShots(media, needs, "es", en, NOW).used, en));
+  // One clip only: still different sections.
+  const one = [mk("video", 40, 4)];
+  const n4 = needs.slice(0, 4);
+  const en1 = pickShots(one, n4, "en", [], NOW).used.map((u) => ({ ...u, job: "en2", pending: true }));
+  assert.ok(!sameMix(pickShots(one, n4, "es", en1, NOW, twinOf(en1, one, "es", NOW)).used, en1));
+});
+
+test("reels made at the same moment see each other's shots", async () => {
+  const h = deps();
+  const maker = new ReelMaker(h.d);
+  const media = [mk("video", 30, 1), mk("video", 30, 2)];
+  await Promise.all([
+    maker.make({ media, language: "en", caption: "one", hook: "", guide: "" }),
+    maker.make({ media, language: "es", caption: "uno", hook: "", guide: "" }),
+  ]);
+  const usage = h.settings.get("clip_usage") as ClipUse[];
+  const en = usage.filter((u) => u.language === "en"), es = usage.filter((u) => u.language === "es");
+  assert.ok(en.length && es.length);
+  assert.ok(!sameMix(es, en) && !sameMix(en, es));
 });
