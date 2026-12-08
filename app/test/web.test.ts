@@ -29,6 +29,15 @@ async function setup() {
   return { app, repo, studio, calls };
 }
 
+test("public /health shows which build is live (proof a GitHub deploy went out)", async () => {
+  const { app } = await setup();
+  const res = await app.inject({ method: "GET", url: "/health" });
+  assert.equal(res.statusCode, 200);
+  const body = res.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.build, (await import("../src/version.ts")).DEPLOY_MARKER);
+});
+
 test("sessions: tampered or expired cookies are refused", () => {
   const s = makeSession("george", "k", 1000);
   assert.equal(readSession(`ss2_session=${s}`, "k", 2000), "george");
