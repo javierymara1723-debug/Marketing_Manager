@@ -26,6 +26,15 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+
+def deployed_commit() -> str:
+    """GitHub commit the VPS auto-deploy installed (deploy/vps/marva-autodeploy.sh), or "manual"."""
+    try:
+        return (Path(__file__).resolve().parent / "COMMIT").read_text().strip()[:40] or "manual"
+    except OSError:
+        return "manual"
+
+
 W, H, FPS = 1080, 1920, 30
 MAX_CLIPS = 12
 MAX_TOTAL_SECONDS = 90.0
@@ -893,7 +902,7 @@ def make_handler(r: Renderer, nonces: NonceCache):
         def do_GET(self):
             path = self.path.split("?")[0]
             if path == "/health":
-                return self.send_json(200, {"ok": True, "version": 2, "features": ["inspect"]})
+                return self.send_json(200, {"ok": True, "version": 2, "features": ["inspect"], "commit": deployed_commit()})
             m = re.fullmatch(r"/out/([0-9a-f]{32})\.(mp4|jpg)", path)
             if m:
                 return self.send_file(r.cfg.data / "out" / f"{m.group(1)}.{m.group(2)}")

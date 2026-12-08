@@ -64,6 +64,10 @@ class RendererTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.server.shutdown()
 
+    def test_health_reports_deployed_commit(self):
+        self.assertIsInstance(R.deployed_commit(), str)
+        self.assertTrue(R.deployed_commit())
+
     def test_signature_rules(self):
         n = R.NonceCache()
         h = lambda ts, nonce, sig: {"X-Marva-Time": ts, "X-Marva-Nonce": nonce, "X-Marva-Signature": sig}  # noqa: E731

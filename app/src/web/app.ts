@@ -1,4 +1,5 @@
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
+import { DEPLOY_MARKER } from "../version.ts";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -89,7 +90,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     if (req.method !== "GET" && req.headers["x-requested-with"] !== "ss2") return reply.code(403).send({ error: "Bad request origin." });
   });
 
-  app.get("/health", async () => ({ ok: true }));
+  app.get("/health", async () => ({ ok: true, build: DEPLOY_MARKER }));
 
   // One-time VPS install for renderer v2 (Dec 2026). The script carries RENDERER_SECRET from this
   // app's own settings, so it is only served for the right key and only until the cutoff date.

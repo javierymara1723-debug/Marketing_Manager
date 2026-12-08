@@ -1,5 +1,19 @@
 # Deploying Social Studio 2
 
+## How deploys work (Dec 8 2026): GitHub only
+
+Every change goes in through a pull request into `claude/project-thread-9akcdl` (the deploy branch).
+The **Tests** workflow runs on the pull request; merge only when it is green. Nobody copies files
+to Hostinger or the VPS by hand any more.
+
+| Part | How it deploys | How to see what is live |
+|---|---|---|
+| Studio app (studio-staging.marvaroofing.com) | Hostinger Git auto-deploy rebuilds the Node.js site on every push to the deploy branch (root `app`, entry `server.mjs`). | `GET /health` shows `build` (the `DEPLOY_MARKER` in `app/src/version.ts`); hPanel > Websites > studio-staging > Deployments shows the commit. |
+| Video server (renderer v2 on the VPS) | `deploy/vps/marva-autodeploy.sh` runs every 5 minutes on the VPS, installs the newest deploy-branch commit whose `renderer` tests passed, checks `/health`, and rolls back if it does not answer. It waits while a video is rendering. One-time setup: `deploy/vps/install-autodeploy.sh`. | https://video.marvaroofing.com/v2/health shows `commit`. Logs: `journalctl -u marva-autodeploy`. |
+
+The keyed `/setup/*.sh` install scripts served by the app are the old hand-deploy path; they stop
+working on Dec 14 2026 and should not be used.
+
 Nothing here touches the live site until the owner says so. Order:
 
 1. **Back up** the live social.marvaroofing.com files and the old database (`u557323427_socialstudio`).
