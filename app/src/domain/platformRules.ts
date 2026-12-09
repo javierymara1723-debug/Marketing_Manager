@@ -234,7 +234,7 @@ export const PLATFORM_RULES: Record<Platform, PlatformRule> = {
     maxPerDay: 1, // The plan is 4 a week, one a day, Tuesday to Friday.
     cta: LINKEDIN_CTA,
     writing:
-      "LinkedIn post (Marva's company page): written for property managers, facility managers, building owners and general contractors in the Rio Grande Valley, in a plain professional voice. First line is a short, specific statement a facility manager would stop for (it shows before \"see more\"). Then 3 to 6 short lines that teach one practical thing about commercial roofs (drains, ponding water, membranes, penetrations, maintenance, budgeting) or show the job in the photo, with short paragraphs and blank lines between them. At most 2 emoji. No links, no hype, no \"agree?\" or \"comment below\", no asking people to like or share. If the owner's idea is about hiring or customer service, write that instead, still only from what the photo shows.",
+      "LinkedIn post (Marva's company page): written for property managers, facility managers, building owners and general contractors in the Rio Grande Valley, in a plain professional voice. First line is a short, specific statement a facility manager would stop for (it shows before \"see more\"). Tie it to work here: name the Rio Grande Valley or a Valley city (McAllen, Edinburg, Mission, Pharr, Harlingen, Brownsville, Weslaco) in the first two lines. Then 3 to 6 short lines that teach one practical thing about commercial roofs (drains, ponding water, membranes, penetrations, maintenance, budgeting) or show the job in the photo, with short paragraphs and blank lines between them. At most 2 emoji. No links, no hype, no \"agree?\" or \"comment below\", no asking people to like or share. If the owner's idea is about hiring or customer service, write that instead, still only from what the photo shows.",
   },
 };
 
@@ -252,6 +252,8 @@ export const SHARED_PLATFORM_RULES = `Platform rules that apply everywhere (brea
 - No ALL-CAPS sentences, no strings of emoji, no repeated hashtags.
 - Every post must be new writing. Never reuse an earlier caption word for word.`;
 
+const VALLEY =
+  /\b(rio grande valley|r[ií]o grande|rgv|the valley|el valle|mcallen|edinburg|mission|pharr|san juan|alamo|weslaco|mercedes|harlingen|brownsville|san benito|donna|hidalgo|cameron county|starr county|edcouch|elsa|la joya|palmview|penitas|peñitas|alton|south padre|port isabel|raymondville|los fresnos|956)\b/i;
 const EMOJI = /\p{Extended_Pictographic}/u;
 const HASHTAG = /#[\p{L}\p{N}_]+/gu;
 const ANY_URL = /\bhttps?:\/\/\S+|\bwww\.\S+/gi;
@@ -315,6 +317,9 @@ export function checkPlatformText(platform: Platform, text: string, body: string
     block("no-phone", `${r.label} rejects phone numbers in the text. Customers use the profile's Call button.`);
   if (!r.emoji && EMOJI.test(text)) block("no-emoji", `${r.label} should have no emoji.`);
 
+  // George (Dec 9): LinkedIn is for more work in the Rio Grande Valley, so every post names it.
+  if (platform === "linkedin_post" && !VALLEY.test(body))
+    block("valley-place", "LinkedIn posts must name the Rio Grande Valley or a Valley city (McAllen, Edinburg, Pharr, Harlingen, Brownsville...).");
   if (BAIT.test(body)) block("engagement-bait", "Asks people to like, share, tag or comment to spread the post (engagement bait).");
   const capsWords = body.match(/\b[A-ZÁÉÍÓÚÑ]{4,}\b/g) ?? [];
   if (capsWords.length >= 3) warn("all-caps", "Several words in ALL CAPS read as spam.");

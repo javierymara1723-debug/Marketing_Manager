@@ -8,7 +8,7 @@ import { batchPrompt, kindOf } from "../src/ai/drafts.ts";
 import type { Post } from "../src/domain/types.ts";
 
 const body =
-  "Water still sitting on a flat roof two days after a rain isn't normal.\n\nIt adds weight, wears the membrane faster and finds every weak seam. Check that drains and scuppers are clear before hurricane season.";
+  "Water still sitting on a McAllen flat roof two days after a rain isn't normal.\n\nIt adds weight, wears the membrane faster and finds every weak seam. Check that drains and scuppers are clear before hurricane season.";
 const rules = (v: { rule: string }[]) => v.map((x) => x.rule);
 
 test("LinkedIn: no links, phone and commercial ask, exactly 3 hashtags", () => {
@@ -127,7 +127,7 @@ async function liSetup() {
         const out: Post[] = [];
         for (const language of input.languages) {
           const p = await studio.createPost({ mediaIds: input.mediaIds, platform: "linkedin_post", language });
-          const b = `Water that sits on a flat roof for two days is a warning sign number ${started.length}.\n\nCheck that drains and scuppers are clear before storm season.`;
+          const b = `Water that sits on a flat roof for two days in the Valley is a warning sign number ${started.length}.\n\nCheck that drains and scuppers are clear before storm season.`;
           out.push(await studio.applyDraft(p.id, { body: b, topicTag: "FlatRoof" }));
           await studio.setMediaRef(p.id, `source:${(await repo.getMedia(input.mediaIds[0]))!.sourceId}`);
         }
@@ -166,4 +166,13 @@ test("LinkedIn autopilot: stopped means nothing new is made and unsent posts are
   await li.set(false, "george");
   assert.deepEqual(await li.run(), { built: null, sent: 0, held: 0 });
   assert.equal(started.length, 0);
+});
+
+test("LinkedIn posts must tie to the Rio Grande Valley (George, Dec 9: the goal is more Valley work)", () => {
+  const plain = "Ponding water wears a membrane out faster. Check your drains before storm season.";
+  assert.ok(rules(checkPlatformText("linkedin_post", plain, plain)).includes("valley-place"));
+  for (const ok of ["Facility managers in Pharr: check your drains.", "En el Valle, revisa tus drenajes.", "Across the RGV, flat roofs hold water."])
+    assert.ok(!rules(checkPlatformText("linkedin_post", ok, ok)).includes("valley-place"), ok);
+  // Other platforms don't need it.
+  assert.ok(!rules(checkPlatformText("facebook_post", plain, plain)).includes("valley-place"));
 });
