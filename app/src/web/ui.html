@@ -124,6 +124,7 @@
   .done-screen .check { width:84px; height:84px; border-radius:50%; background:var(--ok); color:#fff; font-size:46px; display:grid; place-items:center; margin:0 auto 18px; }
 
   .login { max-width:380px; margin:10vh auto; padding:28px; display:flex; flex-direction:column; gap:12px; }
+  .login a.btn { text-align:center; text-decoration:none; }
   .login input { padding:12px 14px; border:1px solid var(--line); border-radius:10px; background:var(--soft); }
   .error { color:var(--bad); }
   .pw { position:relative; }
@@ -271,7 +272,9 @@ function loginView() {
   const pw = $("input", { type: "password", autocomplete: "current-password", placeholder: "Password" });
   const err = $("p", { class: "error" });
   const submit = async (e) => { e.preventDefault(); try { await api("POST", "/login", { user: user.value.trim(), password: pw.value }); await boot(); } catch (x) { err.textContent = x.message; } };
-  return $("form", { class: "card login", onsubmit: submit }, $("h2", {}, "Marva Social Studio"), $("p", { class: "muted small" }, "Sign in to make posts."), user, pw, $("button", { class: "btn primary big", type: "submit" }, "Sign in"), err);
+  if (new URLSearchParams(location.search).get("staffSignIn") === "failed") err.textContent = "Marva sign-in could not be completed. Ask the office to turn on Social Studio for you in the CRM.";
+  const staff = $("a", { class: "btn primary big", href: "/staff-sign-in/start" }, "Marva staff: sign in with Google or your CRM account");
+  return $("form", { class: "card login", onsubmit: submit }, $("h2", {}, "Marva Social Studio"), $("p", { class: "muted small" }, "Sign in to make posts."), staff, $("p", { class: "muted small" }, "Or sign in with your Studio name and password:"), user, pw, $("button", { class: "btn big", type: "submit" }, "Sign in"), err);
 }
 
 

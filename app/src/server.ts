@@ -13,6 +13,7 @@ import { Pipeline } from "./pipeline.ts";
 import { Planner } from "./plan.ts";
 import { parseUsers } from "./web/auth.ts";
 import { buildApp } from "./web/app.ts";
+import { createMarvaSsoClient, ssoClientFor } from "./web/marvaSso.ts";
 import { ShortsFinisher } from "./shortsFinisher.ts";
 import { Leads } from "./leads.ts";
 import { Performance } from "./performance.ts";
@@ -153,6 +154,7 @@ export async function start() {
     preview: (ref) => renderer.previewRequest(ref),
     sessionSecret: need("SESSION_SECRET"),
     secureCookies: process.env.INSECURE_COOKIES !== "1",
+    marvaSso: (() => { const client = ssoClientFor(process.env.PUBLIC_URL); return client ? createMarvaSsoClient({ client }) : null; })(),
     healthChecks: async () => {
       const out = await checks();
       const r = await fetch(`${need("RENDERER_URL").replace(/\/$/, "")}/health`, { signal: AbortSignal.timeout(10_000) })

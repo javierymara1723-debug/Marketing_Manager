@@ -13,6 +13,7 @@ import type { Planner } from "../plan.ts";
 import { TOPICS } from "../domain/planner.ts";
 import { checkPassword, makeSession, readSession, sessionCookie, COOKIE } from "./auth.ts";
 import { authUrl, exchangeCode, type OAuthApp } from "../integrations/youtube.ts";
+import { MARVA_SSO_START, MARVA_SSO_CALLBACK, studioName, type MarvaSsoClient } from "./marvaSso.ts";
 import type { ShortsFinisher } from "../shortsFinisher.ts";
 import type { Performance } from "../performance.ts";
 import type { Autopilot } from "../autopilot.ts";
@@ -35,6 +36,8 @@ export interface AppDeps {
   users: Map<string, string>;
   sessionSecret: string;
   secureCookies: boolean;
+  /** Marva staff sign-in through the CRM (Google or CRM password). Optional: off in tests and local runs. */
+  marvaSso?: MarvaSsoClient | null;
   fetch?: typeof fetch;
   /** Connection checks shown on /health (no secrets, read-only). */
   healthChecks?: () => Promise<Record<string, { ok: boolean; detail: string }>>;
@@ -154,6 +157,23 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     }
     attempts.delete(key);
     reply.header("Set-Cookie", sessionCookie(makeSession(user, deps.sessionSecret), deps.secureCookies)).send({ user });
+  });
+  // Marva staff: sign in through the CRM. The CRM lets in only people with Social Studio turned on.
+  app.get(MARVA_SSO_START, async (_req, reply) => {
+    if (!deps.marvaSso) return reply.code(404).send({ error: "not found" });
+    const { location, cookie } = deps.marvaSso.start();
+    reply.header("Set-Cookie", cookie).header("Cache-Control", "no-store").redirect(location, 303);
+  });
+  app.get(MARVA_SSO_CALLBACK, async (req, reply) => {
+    if (!deps.marvaSso) return reply.code(404).send({ error: "not found" });
+    const cookies = [deps.marvaSso.clearCookie];
+    let to = "/?staffSignIn=failed";
+    try {
+      const crm = await deps.marvaSso.finish(req.headers.cookie ?? "", new URL(req.url, "https://studio.invalid"));
+      cookies.push(sessionCookie(makeSession(studioName(crm), deps.sessionSecret), deps.secureCookies));
+      to = "/";
+    } catch { /* the page says sign-in could not be completed */ }
+    reply.header("Set-Cookie", cookies).header("Cache-Control", "no-store").header("Referrer-Policy", "no-referrer").redirect(to, 303);
   });
   app.post("/logout", async (_req, reply) => reply.header("Set-Cookie", sessionCookie("", deps.secureCookies)).send({ ok: true }));
 
