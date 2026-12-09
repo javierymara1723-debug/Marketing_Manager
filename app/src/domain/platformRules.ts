@@ -8,7 +8,7 @@ import type { Platform } from "./rules.ts";
 export interface PlatformRule {
   label: string;
   /** Metricool provider network. */
-  network: "facebook" | "instagram" | "tiktok" | "youtube" | "gmb";
+  network: "facebook" | "instagram" | "tiktok" | "youtube" | "gmb" | "linkedin";
   /** Hard limit on the text sent (caption / description / post text). 0 = no text is sent. */
   maxChars: number;
   /** Marva's target for the written body, well under the hard limit. */
@@ -44,6 +44,12 @@ export interface PlatformRule {
   /** Plain-language rules handed to Claude when it writes for this platform. */
   writing: string;
 }
+
+// LinkedIn readers are business owners and facility managers: the ask is a commercial roof assessment.
+const LINKEDIN_CTA = {
+  en: "Send us a message to set up a free commercial roof assessment with a photo report.",
+  es: "Mándanos un mensaje para una evaluación gratis de tu techo comercial con reporte de fotos.",
+};
 
 const COMMENT_CTA = { en: "Comment ROOF for a free inspection.", es: "Comenta TECHO para una inspección gratis." };
 // Meta demotes posts that ask people to comment a specific word ("comment baiting"), so Facebook
@@ -180,6 +186,27 @@ export const PLATFORM_RULES: Record<Platform, PlatformRule> = {
     cta: null,
     writing:
       "Google Business post: 2 to 3 plain sentences, search-friendly, may name Valley cities. No links, no phone numbers, no emoji, no hashtags, no ALL CAPS, no gimmicks. The app adds the matching marvaroofing.com page as the Learn more button.",
+  },
+  // Researched Dec 9 2026 (docs/PLATFORM-RULES.md): LinkedIn rewards time spent reading and real
+  // comments, cuts reach for outside links (also in the first comment) and bans automated comments,
+  // invites and engagement pods. The company page posts through Metricool's official connection.
+  linkedin_post: {
+    label: "LinkedIn post",
+    network: "linkedin",
+    maxChars: 3000, // LinkedIn's limit for a company page post.
+    bodyTarget: { minSentences: 3, maxSentences: 8, maxChars: 1000 },
+    titleMax: 0,
+    hashtags: { use: 3, max: 3 }, // Hashtags barely help reach on LinkedIn now; 3 relevant ones.
+    links: "none",
+    phoneInText: true,
+    emoji: true,
+    media: "photo", // Reels carry a "Comment ROOF" call on screen that doesn't fit LinkedIn.
+    videoSeconds: null,
+    aspect: null,
+    maxPerDay: 1, // The plan is 4 a week, one a day, Tuesday to Friday.
+    cta: LINKEDIN_CTA,
+    writing:
+      "LinkedIn post (Marva's company page): written for property managers, facility managers, building owners and general contractors in the Rio Grande Valley, in a plain professional voice. First line is a short, specific statement a facility manager would stop for (it shows before \"see more\"). Then 3 to 6 short lines that teach one practical thing about commercial roofs (drains, ponding water, membranes, penetrations, maintenance, budgeting) or show the job in the photo, with short paragraphs and blank lines between them. At most 2 emoji. No links, no hype, no \"agree?\" or \"comment below\", no asking people to like or share. If the owner's idea is about hiring or customer service, write that instead, still only from what the photo shows.",
   },
 };
 

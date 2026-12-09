@@ -53,6 +53,7 @@ export const BatchSchema = z.object({
     facebook: Pair.describe("Facebook post body. Empty strings if not requested."),
     google: Pair.describe("Google Business post body. Empty strings if not requested."),
     reel: Pair.describe("Reel caption body. Empty strings if not requested."),
+    linkedin: Pair.describe("LinkedIn company page post body. Empty strings if not requested.").optional(),
   }),
   titles: Pair.describe("Search title for the video in each language, at most 43 characters, following the video title rules. Empty strings if no reel was requested."),
   hooks: z
@@ -60,8 +61,9 @@ export const BatchSchema = z.object({
     .describe("3 video hooks: on-screen text (short, can be caps) and a spoken first line or first-image direction, in both languages. Best one first."),
 });
 export type Batch = z.infer<typeof BatchSchema>;
-export type BodyKind = "facebook" | "google" | "reel";
-export const kindOf = (p: Platform): BodyKind => (PLATFORM_INFO[p].video ? "reel" : p === "gbp_post" ? "google" : "facebook");
+export type BodyKind = "facebook" | "google" | "reel" | "linkedin";
+export const kindOf = (p: Platform): BodyKind =>
+  PLATFORM_INFO[p].video ? "reel" : p === "gbp_post" ? "google" : p === "linkedin_post" ? "linkedin" : "facebook";
 
 export interface BatchRequest {
   kinds: BodyKind[];
@@ -86,6 +88,7 @@ export function batchPrompt(r: BatchRequest): string {
     "Write ONLY the post BODY text. Do NOT write the brand line, phone, website, \"Comment ROOF/Comenta TECHO\" or any hashtags: the app adds those automatically.",
     want("facebook") ? `- facebook: ${PLATFORM_RULES.facebook_post.writing} End with what a homeowner should ask or check.` : "- facebook: leave both empty.",
     want("google") ? `- google: ${PLATFORM_RULES.gbp_post.writing}` : "- google: leave both empty.",
+    want("linkedin") ? `- linkedin: ${PLATFORM_RULES.linkedin_post.writing}` : "- linkedin: leave both empty.",
     want("reel")
       ? `- reel: one caption shared by Facebook Reels, TikTok and YouTube Shorts: 1 to 2 punchy sentences, under ${PLATFORM_RULES.tiktok_video.bodyTarget.maxChars} characters, no links, no "comment" requests.`
       : "- reel: leave both empty.",
@@ -258,7 +261,11 @@ export async function draftBatch(
       const kind = kindOf(p.platform);
       const hook = batch.hooks[0];
       const draft = {
-        body: (batch.body[kind][p.language] || batch.body.reel[p.language] || batch.body.facebook[p.language] || "").trim(),
+        // LinkedIn is written for business readers; it never borrows a homeowner caption.
+        body: (kind === "linkedin"
+          ? batch.body.linkedin?.[p.language] ?? ""
+          : batch.body[kind]?.[p.language] || batch.body.reel[p.language] || batch.body.facebook[p.language] || ""
+        ).trim(),
         topicTag: batch.tags[p.language].replace(/^#/, ""),
         sitePath: p.platform === "gbp_post" ? path(batch.link) : null,
         hook: PLATFORM_INFO[p.platform].video && hook ? (p.language === "es" ? hook.textEs : hook.text) : "",

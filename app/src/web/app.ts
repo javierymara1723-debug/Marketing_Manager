@@ -43,11 +43,14 @@ export interface AppDeps {
   youtube?: { oauth: OAuthApp | null; finisher: Pick<ShortsFinisher, "status" | "run" | "saveToken" | "disconnect"> & Partial<Pick<ShortsFinisher, "replaceText" | "applySettings">> };
 }
 
-/** Instagram isn't connected in Metricool yet; ENABLED_PLATFORMS=... turns platforms on or off. */
+/**
+ * Off unless ENABLED_PLATFORMS names them: Instagram (not connected in Metricool yet) and LinkedIn
+ * (waits for George's OK on the LinkedIn plan, Dec 9). ENABLED_PLATFORMS=... turns platforms on or off.
+ */
 export function enabledPlatforms(value = process.env.ENABLED_PLATFORMS): Platform[] {
   const wanted = (value ?? "").split(",").map((s) => s.trim()).filter(Boolean);
   if (wanted.length) return PLATFORMS.filter((p) => wanted.includes(p));
-  return PLATFORMS.filter((p) => p !== "instagram_reel");
+  return PLATFORMS.filter((p) => p !== "instagram_reel" && p !== "linkedin_post");
 }
 
 const PostInput = z.object({
