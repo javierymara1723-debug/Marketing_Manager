@@ -71,3 +71,15 @@ test("nothing runs until the Studio is linked to the CRM (receiver id and secret
     credentials: async () => null, classify: async () => { throw new Error("no"); } });
   assert.equal(await svc.run(true), null);
 });
+
+test("the CRM receiver id can be added later without pasting the secret again", async () => {
+  const { Leads } = await import("../src/leads.ts");
+  const repo = new MemoryRepository();
+  const leads = new Leads({ repo });
+  await assert.rejects(leads.connect("", "george", SUB), /receiver secret/);
+  await leads.connect(CRM_SECRET, "george");
+  assert.equal(await leads.crmCredentials(), null);
+  await leads.connect("", "george", SUB);
+  assert.deepEqual(await leads.crmCredentials(), { subscriberId: SUB, secret: CRM_SECRET });
+  await assert.rejects(leads.connect("", "george", "not-an-id"), /receiver/);
+});

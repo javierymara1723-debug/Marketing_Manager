@@ -391,7 +391,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   });
   app.post("/api/leads/connect", async (req) => {
     if (!deps.leads) throw new RuleError("Leads aren't set up.");
-    const { secret, subscriberId } = z.object({ secret: z.string().min(1).max(300), subscriberId: z.string().max(60).optional() }).parse(req.body);
+    const { secret, subscriberId } = z.object({ secret: z.string().max(300).default(""), subscriberId: z.string().max(60).optional() }).parse(req.body);
     try { await deps.leads.connect(secret, userOf(req) ?? "unknown", subscriberId); } catch (err) { throw new RuleError((err as Error).message); }
     return { ok: true };
   });
