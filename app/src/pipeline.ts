@@ -60,7 +60,7 @@ export interface PipelineDeps {
     frames(sourceId: string, count?: number): Promise<ImageInput[]>;
     submit(plan: ClipPlan): Promise<string>;
     job(jobId: string): Promise<RenderJob>;
-    publishRef(mediaRef: string): Promise<string>;
+    publishRef(mediaRef: string, fit?: "instagram"): Promise<string>;
     /** True when renderer v2 answers; files wait as "new" until then instead of failing. */
     ready?(): Promise<boolean>;
     /** Quality and already-edited measures (Dec 6 renderer); null when the video server is older. */
@@ -486,10 +486,11 @@ export class Pipeline {
    * The guided flow: posts are created at once and written in the background, so the page
    * never waits on Claude. The page polls each post until it leaves "drafting".
    */
-  async startPosts(input: { mediaIds: string[]; platforms: Platform[]; languages: Language[]; angle: string | null }) {
+  async startPosts(input: { mediaIds: string[]; platforms: Platform[]; languages: Language[]; angle: string | null; skip?: { platform: Platform; language: Language }[] }) {
     const posts: Post[] = [];
     for (const platform of input.platforms)
-      for (const language of input.languages) posts.push(await this.d.studio.createPost({ mediaIds: input.mediaIds, platform, language }));
+      for (const language of input.languages)
+        if (!input.skip?.some((x) => x.platform === platform && x.language === language)) posts.push(await this.d.studio.createPost({ mediaIds: input.mediaIds, platform, language }));
     // One Claude call for the whole set, like Marva Post Studio.
     const guide = (await this.reelRules()).writingGuide;
     const deps = { studio: this.d.studio, repo: this.d.repo, writer: this.d.writer };
@@ -665,7 +666,7 @@ export class Pipeline {
   send(postId: string) {
     return sendApproved(
       {
-        studio: this.d.studio, repo: this.d.repo, metricool: this.d.metricool, publishMedia: (ref) => this.d.renderer.publishRef(ref),
+        studio: this.d.studio, repo: this.d.repo, metricool: this.d.metricool, publishMedia: (ref, platform) => this.d.renderer.publishRef(ref, platform === "instagram_post" ? "instagram" : undefined),
         pickYoutubeTitle: this.d.titles ? (p) => this.pickYoutubeTitle(p) : undefined,
       },
       postId,

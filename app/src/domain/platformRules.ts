@@ -53,6 +53,13 @@ const MESSAGE_CTA = {
   es: "Mándanos un mensaje para una inspección gratis.",
 };
 
+// Instagram: the same Meta comment-bait rule, and nothing answers comments automatically, so the
+// caption asks for a direct message (Instagram's "Message" button and DMs reach the office).
+const DM_CTA = {
+  en: "Send us a DM for a free inspection.",
+  es: "Mándanos un DM para una inspección gratis.",
+};
+
 export const PLATFORM_RULES: Record<Platform, PlatformRule> = {
   facebook_post: {
     label: "Facebook post",
@@ -107,22 +114,43 @@ export const PLATFORM_RULES: Record<Platform, PlatformRule> = {
     cta: null,
     writing: "Facebook Story: no caption. Anything to say goes on the video itself.",
   },
+  instagram_post: {
+    label: "Instagram post",
+    network: "instagram",
+    maxChars: 2200, // Instagram caption limit.
+    bodyTarget: { minSentences: 2, maxSentences: 4, maxChars: 500 },
+    titleMax: 0,
+    hashtags: { use: 5, max: 5 }, // Instagram caps posts at 5 hashtags since Dec 2025.
+    links: "plain-site", // Links in Instagram captions aren't clickable.
+    phoneInText: true,
+    emoji: true,
+    media: "photo",
+    videoSeconds: null,
+    aspect: null,
+    // One account for English and Spanish: at most 2 photo posts a day so the grid doesn't fill with look-alikes.
+    maxPerDay: 2,
+    cta: DM_CTA,
+    writing:
+      "Instagram post caption: 2 to 4 short sentences. The first line carries the words a Valley homeowner would search (roof leak, hail damage, roof replacement, the city), because Instagram search reads captions and only the first line shows before \"more\". Never ask people to like, share, tag or comment a word. At most 5 hashtags in total (Instagram's limit).",
+  },
   instagram_reel: {
     label: "Instagram Reel",
     network: "instagram",
     maxChars: 2200,
     bodyTarget: { minSentences: 1, maxSentences: 2, maxChars: 220 },
     titleMax: 0,
-    hashtags: { use: 4, max: 5 }, // Instagram caps posts at 5 hashtags since Dec 2025.
+    hashtags: { use: 5, max: 5 }, // Instagram caps posts at 5 hashtags since Dec 2025.
     links: "plain-site", // Links in Instagram captions aren't clickable.
     phoneInText: true,
     emoji: true,
     media: "video",
     videoSeconds: { min: 3, max: 900 }, // Metricool: Instagram Reels 3 s to 15 min.
     aspect: "9:16",
-    maxPerDay: 25, // Instagram: 50 to 100 API posts per 24 h.
-    cta: COMMENT_CTA,
-    writing: "Instagram Reel caption: 1 to 2 punchy sentences. At most 5 hashtags in total (Instagram's limit).",
+    // Instagram allows 50 API posts a day; 4 = two reels, each in English and Spanish.
+    maxPerDay: 4,
+    cta: DM_CTA,
+    writing:
+      "Instagram Reel caption: 1 to 2 punchy sentences, starting with the words a homeowner would search (roof leak, hail damage, roof replacement, the Valley city). Never ask people to like, share, tag or comment a word. At most 5 hashtags in total (Instagram's limit).",
   },
   tiktok_video: {
     label: "TikTok video",

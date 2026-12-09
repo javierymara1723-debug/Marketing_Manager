@@ -10,6 +10,7 @@ import { Planner } from "../src/plan.ts";
 import { Autopilot } from "../src/autopilot.ts";
 import type { Language, Platform } from "../src/domain/rules.ts";
 import type { Post } from "../src/domain/types.ts";
+import { enabledPlatforms, setConnectedNetworks } from "../src/domain/enabled.ts";
 
 const DAY = "2026-12-08";
 const fmt = (t: number) => new Date(t).toLocaleTimeString("en-US", { timeZone: "America/Chicago", hour: "numeric", minute: "2-digit" });
@@ -95,7 +96,7 @@ async function setup(opts: { badSpanish?: boolean; failVideo?: boolean } = {}) {
   }
   for (const s of ["shingles", "metal"]) for (let i = 0; i < 3; i++) await file(s, "video");
   for (const s of ["shingles", "metal", "stone_coated", "tpo", "gutters", "flat"]) await file(s, "photo");
-  const started: { mediaIds: string[]; platforms: Platform[]; angle: string | null }[] = [];
+  const started: { mediaIds: string[]; platforms: Platform[]; angle: string | null; skip?: { platform: Platform; language: Language }[] }[] = [];
   const autopilot = new Autopilot({
     repo,
     now: () => now,
@@ -109,6 +110,7 @@ async function setup(opts: { badSpanish?: boolean; failVideo?: boolean } = {}) {
         const sys = ["seam", "ridge", "valley", "flashing", "vent", "edge"][k % 6];
         for (const platform of input.platforms)
           for (const language of input.languages as Language[]) {
+            if (input.skip?.some((x) => x.platform === platform && x.language === language)) continue;
             const p = await studio.createPost({ mediaIds: input.mediaIds, platform, language });
             const body = language === "en"
               ? `Our crew checks every ${sys} before we leave. Ask your roofer what they check.`
@@ -124,7 +126,7 @@ async function setup(opts: { badSpanish?: boolean; failVideo?: boolean } = {}) {
   });
   return { repo, studio, autopilot, sent, started, setNow: (t: number) => { now = t; } };
 }
-const PLATFORM_VIDEO = new Set<Platform>(["facebook_reel", "tiktok_video", "youtube_short"]);
+const PLATFORM_VIDEO = new Set<Platform>(["facebook_reel", "instagram_reel", "tiktok_video", "youtube_short"]);
 
 test("autopilot off: nothing is made", async () => {
   const { autopilot, started } = await setup();
@@ -155,6 +157,33 @@ test("autopilot on: tomorrow's 5 systems are made, and every post that passes go
   // Made once a day only.
   assert.equal((await autopilot.run())!.built, null);
   assert.equal(started.length, 5);
+});
+
+test("Instagram: left out until Metricool shows it connected, then reels in both languages and photos in one", async () => {
+  try {
+    setConnectedNetworks(["facebook", "tiktok", "youtube", "gmb", "instagram"]);
+    const { autopilot, started, repo } = await setup();
+    await autopilot.set({ on: true }, "george");
+    await autopilot.run();
+    const reels = started.filter((s) => s.platforms.includes("tiktok_video"));
+    assert.equal(reels.length, 2);
+    assert.ok(reels.every((s) => s.platforms.includes("instagram_reel") && !s.skip?.length));
+    const photos = started.filter((s) => !s.platforms.includes("tiktok_video"));
+    const igPhotos = photos.filter((s) => s.platforms.includes("instagram_post"));
+    // At most 2 Instagram photo posts a day, each in one language, alternating.
+    assert.equal(igPhotos.length, 2);
+    assert.deepEqual(igPhotos.map((s) => s.skip), [[{ platform: "instagram_post", language: "es" }], [{ platform: "instagram_post", language: "en" }]]);
+    await autopilot.run();
+    const ig = (await repo.listPosts()).filter((p) => p.platform.startsWith("instagram"));
+    assert.equal(ig.filter((p) => p.platform === "instagram_reel").length, 4);
+    assert.deepEqual(ig.filter((p) => p.platform === "instagram_post").map((p) => p.language).sort(), ["en", "es"]);
+    assert.ok(ig.every((p) => p.status === "scheduled"));
+    // Disconnected in Metricool: Instagram drops out of the next build.
+    setConnectedNetworks(["facebook"]);
+    assert.ok(!enabledPlatforms().includes("instagram_reel"));
+  } finally {
+    setConnectedNetworks(null);
+  }
 });
 
 test("a post that breaks the Texas insurance rule is held back, its twins still go", async () => {

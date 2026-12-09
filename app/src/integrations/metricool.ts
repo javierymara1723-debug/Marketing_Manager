@@ -24,7 +24,9 @@ const NETWORK: Record<Platform, (p: Post) => Record<string, unknown>> = {
   facebook_post: () => ({ facebookData: { type: "POST" } }),
   facebook_reel: (p) => ({ facebookData: { type: "REEL", title: videoTitle(p.body, p.hook, p.title) } }),
   facebook_story: () => ({ facebookData: { type: "STORY" } }),
-  instagram_reel: () => ({ instagramData: { type: "REEL", showReelOnFeed: true, isAiGenerated: false } }),
+  instagram_post: () => ({ instagramData: { type: "POST", isAiGenerated: false } }),
+  // Reels carry an AI voiceover: Meta asks for its "AI info" label on realistic AI audio (same as TikTok's isAigc).
+  instagram_reel: () => ({ instagramData: { type: "REEL", showReelOnFeed: true, isAiGenerated: true } }),
   tiktok_video: () => ({
     tiktokData: {
       privacyOption: "PUBLIC_TO_EVERYONE",
@@ -114,6 +116,7 @@ export interface MetricoolScheduled {
   text: string;
   networks: string[];
   facebookType: string | null;
+  instagramType?: string | null;
   draft: boolean;
 }
 
@@ -132,6 +135,17 @@ export function buildPayload(post: Post, now: Date): Record<string, unknown> {
     autoPublish: post.scheduledFor !== null,
     ...NETWORK[post.platform](post),
   };
+}
+
+const KNOWN_NETWORKS = ["facebook", "instagram", "tiktok", "youtube", "gmb", "linkedin", "pinterest", "twitter", "threads", "bluesky"];
+
+/** Connected networks from a Metricool brand object (flat fields or a networksData block). */
+export function networksOf(brand: Record<string, unknown>): string[] {
+  const flat = { ...brand, ...((brand.networksData as Record<string, unknown> | undefined) ?? {}) };
+  const has = (v: unknown) => v !== null && v !== undefined && v !== "" && v !== false && !(Array.isArray(v) && !v.length);
+  return KNOWN_NETWORKS.filter((n) =>
+    [n, `${n}Data`, n === "gmb" ? "gbpData" : "", n === "instagram" ? "instagramBusiness" : ""].some((k) => k && has(flat[k])),
+  );
 }
 
 export class MetricoolError extends Error {
@@ -195,6 +209,18 @@ export class MetricoolClient {
     }
   }
 
+  /**
+   * Networks connected to the brand (e.g. "instagram"), read-only. Metricool's brand list names each
+   * connected account in a field per network (instagram, facebook...); empty or missing = not connected.
+   */
+  async connectedNetworks(): Promise<string[]> {
+    const data = await this.call("GET", "/admin/simpleProfiles");
+    const brands: any[] = Array.isArray(data) ? data : (data?.data ?? []);
+    const brand = brands.find((b: any) => String(b?.id ?? b?.blogId) === this.cfg.blogId);
+    if (!brand) throw new MetricoolError("Metricool brand not found.", false);
+    return networksOf(brand);
+  }
+
   /** Everything on Metricool's calendar between two moments (drafts included), read-only. */
   async listScheduled(from: Date, to: Date): Promise<MetricoolScheduled[]> {
     const q = new URLSearchParams({ start: toLocalDateTime(from.toISOString()), end: toLocalDateTime(to.toISOString()), timezone: TIMEZONE });
@@ -207,6 +233,7 @@ export class MetricoolClient {
       text: String(r.text ?? ""),
       networks: (r.providers ?? []).map((p: any) => String(p.network)),
       facebookType: r.facebookData?.type ?? null,
+      instagramType: r.instagramData?.type ?? null,
       draft: Boolean(r.draft),
     })).filter((r) => r.at);
   }
@@ -253,7 +280,7 @@ export async function sendApproved(
     repo: Repository;
     metricool: Pick<MetricoolClient, "createPost">;
     /** Makes the approved media public and returns its URL (renderer publish). */
-    publishMedia: (mediaRef: string) => Promise<string>;
+    publishMedia: (mediaRef: string, platform?: Platform) => Promise<string>;
     /** YouTube Shorts only: the vidIQ-picked title (core words, no suffix), or null to keep the post's own. Never blocks a send. */
     pickYoutubeTitle?: (post: Post) => Promise<string | null>;
     now?: () => Date;
@@ -263,7 +290,7 @@ export async function sendApproved(
   const claimed = await deps.studio.markSending(postId);
   try {
     if (!claimed.mediaRef) throw new Error("This post has no finished media.");
-    let ready = await deps.studio.setMediaUrl(postId, await deps.publishMedia(claimed.mediaRef));
+    let ready = await deps.studio.setMediaUrl(postId, await deps.publishMedia(claimed.mediaRef, claimed.platform));
     if (ready.platform === "youtube_short" && deps.pickYoutubeTitle) {
       const picked = await deps.pickYoutubeTitle(ready).catch(() => null);
       if (picked && picked !== ready.title) ready = await deps.studio.setTitleWhileSending(postId, picked).catch(() => ready);
