@@ -4,7 +4,7 @@ import type { Repository } from "../db/repository.ts";
 import type { MediaItem, MediaKind, Post } from "./types.ts";
 import { assertMediaMove, assertPostMove, type MediaStatus, type PostStatus } from "./status.ts";
 import { captionFingerprint, checkPlatformMedia, PLATFORM_RULES } from "./platformRules.ts";
-import { checkPost, checkBody, composePost, isBlocking, PLATFORM_INFO, type Language, type Platform } from "./rules.ts";
+import { checkPost, checkBody, composePost, isBlocking, withoutRoofClimbing, PLATFORM_INFO, type Language, type Platform } from "./rules.ts";
 
 export class ConflictError extends Error {
   constructor(message = "Someone else changed this item. Reload and try again.") {
@@ -276,6 +276,14 @@ export class Studio {
   async applyDraft(id: string, content: DraftContent): Promise<Post> {
     const post = await this.repo.getPost(id);
     if (!post) throw new NotFoundError("Post");
+    // Safety (George, Dec 9): AI text that tells people to go up on a roof is never saved, not even held back.
+    content = {
+      ...content,
+      body: withoutRoofClimbing(content.body),
+      ...(content.hook !== undefined ? { hook: withoutRoofClimbing(content.hook) } : {}),
+      ...(content.title !== undefined ? { title: withoutRoofClimbing(content.title) } : {}),
+    };
+    if (!content.body.trim()) return this.failDraft(id, "The writer kept telling people to go up on the roof, so nothing was saved. Try again.");
     const draft = { ...post };
     this.applyContent(draft, content);
     const to: PostStatus = isBlocking(draft.violations) ? "needs_fix" : "ready_for_review";

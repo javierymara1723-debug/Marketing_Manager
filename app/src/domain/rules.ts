@@ -109,6 +109,25 @@ export function roofClimbing(text: string): string[] {
   return out;
 }
 
+/**
+ * The text with every sentence that tells people to go up on a roof taken out.
+ * George (Dec 9): such a post must never be created, so AI text is cleaned before it is saved.
+ */
+export function withoutRoofClimbing(text: string): string {
+  if (!roofClimbing(text).length) return text;
+  return text
+    .split("\n")
+    .map((line) => {
+      if (!roofClimbing(line).length) return line;
+      const kept = line.split(/(?<=[.!?])\s+/).filter((s) => !roofClimbing(s).length).join(" ").trim();
+      return kept || null;
+    })
+    .filter((l): l is string => l !== null)
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 const USTED = /\b(usted|llame|pida|comente|su techo|contáctenos)\b/i;
 
 /** Checks the model-written body (before the app adds sign-off and tags). */
