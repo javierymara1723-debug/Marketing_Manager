@@ -112,3 +112,19 @@ test("the writer is shown recent posts on the same roof system and told to say s
   assert.deepEqual(await recentOnSameSystem(repo, "metal", new Set()), ["Underlayment goes on first, then the metal panels. Ask your roofer."]);
   assert.deepEqual(await recentOnSameSystem(repo, null, new Set()), []);
 });
+
+test("roof-climbing advice is never saved: two retries, then the sentence is cut (George, Dec 9)", async () => {
+  const a = await setup();
+  const climb = { body: "Hail bruises shingles. Climb onto your roof after a storm and look. Ask us for a free inspection.", topicTag: "Hail", sitePath: null, title: "" };
+  const seen: DraftRequest[] = [];
+  const out = await draftPost({ ...a, writer: writerFrom([climb, climb, climb], seen) }, a.post.id);
+  assert.equal(seen.length, 3);
+  assert.ok(seen[2]!.fixThese!.some((v) => v.rule === "no-roof-climbing"));
+  assert.doesNotMatch(out.body, /climb/i);
+  assert.match(out.body, /Hail bruises shingles\. Ask us for a free inspection\./);
+  const b = await setup();
+  const only = { body: "Walk the roof on a dry day.", topicTag: "Hail", sitePath: null, title: "" };
+  const failed = await draftPost({ ...b, writer: writerFrom([only, only, only]) }, b.post.id);
+  assert.equal(failed.status, "failed");
+  assert.equal(failed.body, "");
+});

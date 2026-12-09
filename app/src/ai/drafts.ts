@@ -178,8 +178,11 @@ export async function draftPost(
     if (mediaFacts.length === 0) throw new Error("The selected media has no description to write from.");
     const base = { platform: post.platform, language: post.language, mediaFacts, angle, guide };
     let draft = await deps.writer.write({ ...base, fixThese: null, previousBody: null });
-    const problems = check(post, draft);
-    if (isBlocking(problems)) {
+    // One retry for any broken rule; a second one only for roof-climbing advice, which must never be saved.
+    for (let tries = 0; tries < 2; tries++) {
+      const problems = check(post, draft);
+      if (!isBlocking(problems)) break;
+      if (tries === 1 && !problems.some((v) => v.rule === "no-roof-climbing")) break;
       draft = await deps.writer.write({
         ...base,
         fixThese: problems.filter((v) => v.severity === "block"),

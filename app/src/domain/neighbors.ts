@@ -3,7 +3,7 @@
 // (Facebook's Groups API is gone since 2024, Reddit closed new API access in Oct 2026, Nextdoor allows
 // promotion only from a Business Page). So the Studio finds conversations and writes the reply, and a
 // person pastes it in. Everything here is pure: no network, no clock.
-import { checkBody, type Language, type Violation } from "./rules.ts";
+import { checkBody, withoutRoofClimbing, type Language, type Violation } from "./rules.ts";
 import { applySpanishGlossary } from "./glossary.ts";
 
 export const CHANNELS = ["facebook_group", "nextdoor", "reddit", "instagram", "other"] as const;
@@ -162,7 +162,8 @@ export interface ReplyDraft { worthReplying: boolean; why: string; language: Lan
 
 /** Glossary fix plus the same insurance, link and phone checks as every Marva post. */
 export function finishReply(d: ReplyDraft): { reply: string; problems: Violation[] } {
-  const reply = d.language === "es" ? applySpanishGlossary(d.reply.trim()) : d.reply.trim();
+  // Never suggest going up on a roof (George, Dec 9).
+  const reply = withoutRoofClimbing(d.language === "es" ? applySpanishGlossary(d.reply.trim()) : d.reply.trim());
   const problems = reply ? checkBody(reply, d.language).filter((v) => v.rule !== "verify-numbers") : [];
   if (/#\w/.test(reply)) problems.push({ rule: "no-hashtags", severity: "warn", message: "Has a hashtag; take it out before posting in a group." });
   if (reply.length > 600) problems.push({ rule: "too-long", severity: "warn", message: "Long for a comment; trim it if you can." });

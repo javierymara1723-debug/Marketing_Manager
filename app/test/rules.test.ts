@@ -100,3 +100,11 @@ test("no post tells people to go up on a roof (George, Dec 9)", () => {
   ])
     assert.deepEqual(roofClimbing(ok), [], ok);
 });
+
+import { withoutRoofClimbing } from "../src/domain/rules.ts";
+test("withoutRoofClimbing cuts only the climbing sentences", () => {
+  assert.equal(withoutRoofClimbing("Look for stains.\nGrab a ladder and check the gutters. Then call us."), "Look for stains.\nThen call us.");
+  assert.equal(withoutRoofClimbing("Súbete al techo y revisa. Llámanos."), "Llámanos.");
+  const safe = "No need to climb up. Call us.";
+  assert.equal(withoutRoofClimbing(safe), safe);
+});
