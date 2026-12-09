@@ -72,6 +72,8 @@ export interface BatchRequest {
   angle: string | null;
   guide: string | null;
   sitePages: readonly string[];
+  /** Recent captions on the same roof system: say something different (George, Dec 8). */
+  recent?: string[];
 }
 
 /** Adapted from Marva Post Studio's writing prompt. */
@@ -84,6 +86,9 @@ export function batchPrompt(r: BatchRequest): string {
     "What the photos or video show (use only these facts; never invent damage, findings or numbers):",
     ...r.mediaFacts.map((f, i) => `${i + 1}. ${f}`),
     r.angle ? `\nIdea from the owner: """${r.angle}"""` : "",
+    r.recent?.length
+      ? `\nMarva already posted these on the same kind of roof recently. Make a DIFFERENT main point with different wording and a different opening; do not repeat their tip (for example, don't explain install order again if one of them did):\n${r.recent.map((t) => `- ${t}`).join("\n")}`
+      : "",
     "",
     "Write ONLY the post BODY text. Do NOT write the brand line, phone, website, \"Comment ROOF/Comenta TECHO\" or any hashtags: the app adds those automatically.",
     want("facebook") ? `- facebook: one caption shared by Facebook and Instagram photo posts. ${PLATFORM_RULES.facebook_post.writing} End with what a homeowner should ask or check.` : "- facebook: leave both empty.",
@@ -227,6 +232,31 @@ export async function draftGroup(
  * like Marva Post Studio. Each post is then checked on its own; one that breaks a rule
  * gets one more try by itself.
  */
+/** The first sentences of the last few English posts about the same roof system (21 days). */
+export async function recentOnSameSystem(repo: Repository, roofSystem: string | null, skip: Set<string>, days = 21, max = 6): Promise<string[]> {
+  if (!roofSystem) return [];
+  const since = Date.now() - days * 86400e3;
+  const posts = (await repo.listPosts())
+    .filter((p) => p.language === "en" && p.body && !skip.has(p.id) && p.status !== "rejected" && Date.parse(p.createdAt) >= since)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const systemOf = new Map<string, string | null>();
+  for (const p of posts) {
+    if (out.length >= max) break;
+    const first = p.mediaIds[0];
+    if (!first) continue;
+    if (!systemOf.has(first)) systemOf.set(first, (await repo.getMedia(first))?.roofSystem ?? null);
+    if (systemOf.get(first) !== roofSystem) continue;
+    const line = p.body.split(/(?<=[.!?])\s/).slice(0, 2).join(" ").slice(0, 200);
+    const key = line.slice(0, 60).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(line);
+  }
+  return out;
+}
+
 export async function draftBatch(
   deps: { studio: Studio; repo: Repository; writer: DraftWriter },
   postIds: string[],
@@ -241,10 +271,11 @@ export async function draftBatch(
   let batch: Batch;
   try {
     if (mediaFacts.length === 0) throw new Error("The selected media has no description to write from.");
+    const recent = await recentOnSameSystem(deps.repo, media[0]?.roofSystem ?? null, new Set(postIds)).catch(() => []);
     batch = await deps.writer.writeBatch({
       kinds: [...new Set(posts.map((p) => kindOf(p.platform)))],
       languages: [...new Set(posts.map((p) => p.language))],
-      mediaFacts, angle, guide, sitePages,
+      mediaFacts, angle, guide, sitePages, recent,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
