@@ -145,7 +145,19 @@ export interface MetricoolScheduled {
 }
 
 /** extra: more photos after the first (carousels) and alt text per photo (Instagram). */
-export function buildPayload(post: Post, now: Date, extra: { media?: string[]; altText?: string[] } = {}): Record<string, unknown> {
+/** Reels whose cover Metricool can set (videoCoverMilliseconds): otherwise the platform shows the very first frame. */
+export const COVER_PLATFORMS: readonly Platform[] = ["tiktok_video", "instagram_reel", "facebook_reel", "youtube_short"];
+
+/**
+ * Where a reel's cover is taken from: just after the "¡Qué dice mi gente!" intro, on the first roof shot
+ * with the hook on screen (George, Dec 9: TikTok showed blank white covers from the intro's first frame).
+ */
+export function reelCoverMs(introSeconds: number | null | undefined): number {
+  const intro = introSeconds && introSeconds > 0 && introSeconds < 10 ? introSeconds : 2;
+  return Math.round((intro + 0.8) * 1000);
+}
+
+export function buildPayload(post: Post, now: Date, extra: { media?: string[]; altText?: string[]; coverMs?: number } = {}): Record<string, unknown> {
   if (!post.mediaUrl) throw new Error("Post has no media URL.");
   assertSendable(post);
   const when = post.scheduledFor ?? new Date(now.getTime() + 24 * 3600e3).toISOString();
@@ -155,6 +167,7 @@ export function buildPayload(post: Post, now: Date, extra: { media?: string[]; a
     providers: [{ network: PLATFORM_RULES[post.platform].network }],
     media: [post.mediaUrl, ...(extra.media ?? [])],
     ...(extra.altText?.some(Boolean) ? { mediaAltText: extra.altText } : {}),
+    ...(extra.coverMs && post.mediaRef?.startsWith("job:") && COVER_PLATFORMS.includes(post.platform) ? { videoCoverMilliseconds: extra.coverMs } : {}),
     saveExternalMediaFiles: true,
     // No approved time means "draft in Metricool": nothing goes live by itself.
     draft: post.scheduledFor === null,
@@ -322,7 +335,18 @@ export async function sendApproved(
       const picked = await deps.pickYoutubeTitle(ready).catch(() => null);
       if (picked && picked !== ready.title) ready = await deps.studio.setTitleWhileSending(postId, picked).catch(() => ready);
     }
-    const id = await deps.metricool.createPost(buildPayload(ready, (deps.now ?? (() => new Date()))(), extra));
+    const now = (deps.now ?? (() => new Date()))();
+    const cover = ready.mediaRef?.startsWith("job:") && COVER_PLATFORMS.includes(ready.platform)
+      ? reelCoverMs(((await deps.repo.getSetting("reel_kit").catch(() => null)) as { intro?: { seconds?: number } } | null)?.intro?.seconds)
+      : undefined;
+    let id: string;
+    try {
+      id = await deps.metricool.createPost(buildPayload(ready, now, { ...extra, coverMs: cover }));
+    } catch (err) {
+      // A cover Metricool refuses must never stop the reel: send it again without one.
+      if (!cover || !(err instanceof MetricoolError) || err.ambiguous || !/thumbnail|cover/i.test(err.message)) throw err;
+      id = await deps.metricool.createPost(buildPayload(ready, now, extra));
+    }
     return await deps.studio.markScheduled(postId, id);
   } catch (err) {
     const e = err as Error;
