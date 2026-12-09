@@ -348,7 +348,8 @@ export class ReelMaker {
     const voAt = kit.intro.seconds + 0.12;
     const bounds = [voAt - 0.12, ...cuts.map((c) => voAt + c), voAt + voice.duration + 0.25];
     const needs = [
-      { seconds: kit.intro.seconds + 0.25, motion: "punch" as const, speed: 1 as const, flash: true },
+      // No white flash on the first shot: frame one is what a feed shows before anyone taps (TikTok covers were blank white).
+      { seconds: kit.intro.seconds + 0.25, motion: "punch" as const, speed: 1 as const, flash: false },
       ...bounds.slice(1).map((b, i) => {
         const [motion, speed, flash] = BODY_STYLE[(i + (language === "es" ? 4 : 0)) % BODY_STYLE.length]!;
         return { seconds: b - bounds[i]! + 0.25, motion, speed, flash };

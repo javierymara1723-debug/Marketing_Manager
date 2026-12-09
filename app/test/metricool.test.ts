@@ -154,3 +154,24 @@ test("Instagram carousel: every picked photo goes, cropped for Instagram, each w
   assert.equal(gbp!.media.length, 1);
   assert.equal(gbp!.mediaAltText, undefined);
 });
+
+test("reels get a cover frame after the intro, not the first frame; a refused cover never blocks the send", async () => {
+  // George, Dec 9: TikTok covers came out blank white (the intro's first frame).
+  const a = await approvedPost();
+  await a.repo.setSetting("reel_kit", { intro: { seconds: 2.4 } });
+  const sent: any[] = [];
+  await sendApproved({ ...a, metricool: { createPost: async (p) => (sent.push(p), "55") }, now: () => now }, a.post.id);
+  assert.equal(sent[0].videoCoverMilliseconds, 3200);
+  assert.equal((buildPayload(a.post, now) as any).videoCoverMilliseconds, undefined);
+  // Metricool refuses the cover: sent again without it.
+  const b = await approvedPost();
+  const tries: any[] = [];
+  const ok = await sendApproved({ ...b, metricool: { createPost: async (p) => {
+    tries.push(p);
+    if (tries.length === 1) throw new MetricoolError("Metricool said 400: VIDEO_THUMBNAIL_NOT_APPLICABLE", false);
+    return "56";
+  } }, now: () => now }, b.post.id);
+  assert.equal(ok.status, "scheduled");
+  assert.equal(tries.length, 2);
+  assert.ok(tries[0].videoCoverMilliseconds && tries[1].videoCoverMilliseconds === undefined);
+});

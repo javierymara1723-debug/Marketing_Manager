@@ -89,6 +89,7 @@ test("a reel: kit uploaded once, fresh music per reel, plan in the approved shap
   assert.notEqual(en!.musicSourceId, es!.musicSourceId, "different track per language");
   assert.equal(en!.shots.length, en!.cuts.length + 3);
   assert.equal(en!.shots[0]!.motion, "punch");
+  assert.equal(en!.shots[0]!.flash, false, "the first frame is a roof shot, not a white flash (it becomes the cover)");
   assert.equal(en!.shots.at(-1)!.motion, "pullout");
   assert.equal(en!.hook, "HOW A FLAT ROOF\nGETS LOCKED DOWN");
   assert.equal(en!.beatPeriod, 0.395);
