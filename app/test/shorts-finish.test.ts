@@ -31,6 +31,7 @@ test("keeps Metricool's title and approved tags, rebuilds the sign-off once", ()
   assert.equal(f.language, "en");
   assert.equal(f.description.match(/956-217-9989/g)?.length, 1);
   assert.match(f.description, /^Here is what sits under the shingles on this job\.\nRoofing contractor in McAllen and the Rio Grande Valley: roof repair, roof replacement and roof inspection\.\n\n📞 Call Marva Roofing: 956-217-9989/);
+  assert.match(f.description, /\nhttps:\/\/marvaroofing\.com\/\?utm_source=youtube&utm_medium=social&utm_campaign=studio_shingles\n/, "tracked link credits YouTube and the roof system");
   // Running it again changes nothing (no second keyword line).
   assert.equal(finishShort(short({ description: f.description })).description, f.description);
   assert.match(f.description, /#Shorts #MarvaRoofing #RGV #956 #McAllen #Underlayment$/);

@@ -133,3 +133,8 @@ export function studioUtm(network: keyof typeof STUDIO_UTM_SOURCE, topic: Topic 
   const q = new URLSearchParams({ utm_source: STUDIO_UTM_SOURCE[network]!, utm_medium: medium, utm_campaign: `studio_${topic ?? "other"}` });
   return `?${q.toString()}`;
 }
+
+/** A marvaroofing.com link that tells Marva CRM which platform and roof system sent the visitor (George, Dec 9). */
+export function studioLink(network: keyof typeof STUDIO_UTM_SOURCE, topic: Topic | null): string {
+  return `https://marvaroofing.com/${studioUtm(network, topic)}`;
+}

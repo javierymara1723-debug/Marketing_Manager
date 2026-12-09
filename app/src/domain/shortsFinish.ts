@@ -2,6 +2,8 @@
 // this decides the final title, description, tags and settings, and whether it is safe to make
 // the Short Public. Pure: no network, so it is easy to test.
 import { applySpanishGlossary } from "./glossary.ts";
+import { studioLink } from "./leads.ts";
+import { topicFromText } from "./planner.ts";
 import { checkBody, isBlocking, PHONE, youtubeTitle, type Language } from "./rules.ts";
 
 export interface YoutubeVideo {
@@ -119,7 +121,9 @@ export function finishShort(raw: YoutubeVideo): FinishedShort {
     .filter((h) => !seen.has(h.toLowerCase()) && seen.add(h.toLowerCase()))
     .slice(0, 12)
     .join(" ");
-  const description = [body.join("\n"), CONTACT[language].join("\n"), tagsLine].join("\n\n");
+  // The website line is a tracked link, so a lead from this Short is credited to YouTube and its roof system.
+  const contact = CONTACT[language].map((l) => (l === "marvaroofing.com" ? studioLink("youtube", topicFromText(`${v.title} ${v.description}`)) : l));
+  const description = [body.join("\n"), contact.join("\n"), tagsLine].join("\n\n");
 
   // George's approved tag set (Dec 4) comes from the Metricool draft and is kept as is.
   if (v.tags.length) return { title, description: description.slice(0, 5000), tags: v.tags, categoryId: SHORTS_CATEGORY, language };

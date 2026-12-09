@@ -4,6 +4,8 @@
 // rules (lengths, links, hashtags, media) come from platformRules.ts.
 import { glossaryMisses } from "./glossary.ts";
 import { pillarOfTag } from "./linkedin.ts";
+import { studioLink } from "./leads.ts";
+import { topicFromText } from "./planner.ts";
 import { captionFingerprint, checkPlatformText, PLATFORM_RULES, SHARED_PLATFORM_RULES } from "./platformRules.ts";
 export { captionFingerprint };
 
@@ -220,11 +222,14 @@ export function composePost({ platform, language, body, topicTag, sitePath }: Co
   if (platform === "youtube_short") {
     // Matches the approved YouTube Shorts finishing rules (reels/youtube-shorts-finish-rules.md).
     const s = SIGNOFF[language];
-    parts.push(`${s.ytPhone}\nmarvaroofing.com\n${s.ytTagline}`);
+    parts.push(`${s.ytPhone}\n${studioLink("youtube", topicFromText(`${topicTag} ${body}`))}\n${s.ytTagline}`);
     parts.push(["#Shorts", FIXED_TAGS[0], topic, FIXED_TAGS[1], "#956", FIXED_TAGS[2]].filter(Boolean).join(" "));
     return parts.join("\n\n");
   }
-  parts.push(`${BRAND_LINE}\n${SIGNOFF[language].call} ${PHONE} | marvaroofing.com`);
+  // Facebook links are clickable: they carry the platform and roof system so Marva CRM can credit the lead
+  // (George, Dec 9). Instagram and TikTok captions keep the plain name (links there aren't clickable).
+  const site = platform === "facebook_post" || platform === "facebook_reel" ? studioLink("facebook", topicFromText(`${topicTag} ${body}`)) : "marvaroofing.com";
+  parts.push(`${BRAND_LINE}\n${SIGNOFF[language].call} ${PHONE} | ${site}`);
   if (platform === "tiktok_video" || platform === "instagram_post" || platform === "instagram_reel")
     // George's TikTok set (Dec 4): the tags on Marva's best TikToks, plus one topic tag. TikTok and
     // Instagram both allow 5; Instagram reads them for search, so the same local set is used there.

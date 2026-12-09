@@ -47,7 +47,8 @@ test("composes a Facebook Reel with CTA, sign-off and exactly 4 hashtags", () =>
   // Facebook asks for a message, not a comment word (Meta demotes comment baiting).
   assert.match(text, /Mándanos un mensaje para una inspección gratis\./);
   assert.doesNotMatch(text, /Comenta TECHO/);
-  assert.match(text, /Llama al 956-217-9989 \| marvaroofing\.com/);
+  // Facebook links are clickable, so they carry the platform and roof system for Marva CRM (George, Dec 9).
+  assert.match(text, /Llama al 956-217-9989 \| https:\/\/marvaroofing\.com\/\?utm_source=facebook&utm_medium=social&utm_campaign=studio_\w+\n/);
   assert.match(text, /#MarvaRoofing #VentilaciónDelTecho #RGV #McAllen$/);
   assert.equal(isBlocking(checkPost({ ...input, text })), false);
 });
@@ -64,4 +65,15 @@ test("blocks text that is too long for the platform", () => {
   const input = { platform: "gbp_post" as const, language: "en" as const, body: "Roof tip. ".repeat(200), topicTag: "x" };
   const text = composePost(input);
   assert.ok(rules(checkPost({ ...input, text })).includes("length"));
+});
+
+test("tracked links: Facebook and YouTube credit the roof system; Instagram and TikTok keep the plain name", () => {
+  const body = "A metal roof holds up to Valley hail and heat.";
+  assert.match(composePost({ platform: "facebook_post", language: "en", body, topicTag: "#MetalRoof" }), /\| https:\/\/marvaroofing\.com\/\?utm_source=facebook&utm_medium=social&utm_campaign=studio_metal\n/);
+  assert.match(composePost({ platform: "youtube_short", language: "en", body, topicTag: "#MetalRoof" }), /\nhttps:\/\/marvaroofing\.com\/\?utm_source=youtube&utm_medium=social&utm_campaign=studio_metal\n/);
+  for (const platform of ["tiktok_video", "instagram_reel"] as const) {
+    const t = composePost({ platform, language: "en", body, topicTag: "#MetalRoof" });
+    assert.match(t, /\| marvaroofing\.com\s/);
+    assert.doesNotMatch(t, /utm_/);
+  }
 });
