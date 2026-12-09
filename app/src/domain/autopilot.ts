@@ -39,6 +39,10 @@ export const LANGS: Language[] = ["en", "es"];
 
 /** A reel needs about 28 seconds of fresh footage; a little more leaves room to pick good shots. */
 export const REEL_MIN_SECONDS = 30;
+/** Photos per photo piece when a system has plenty (Instagram and Facebook post them as a carousel). */
+export const CAROUSEL_PHOTOS = 4;
+/** A carousel only when the system has at least this many fresh photos, so single-photo days aren't starved. */
+export const CAROUSEL_MIN_STOCK = 8;
 /** Clips per reel. */
 export const REEL_MAX_CLIPS = 4;
 /** Tomorrow's batch is made from this hour (Central) on, so renders finish long before the first slot. */

@@ -6,7 +6,7 @@ import type { Post } from "../domain/types.ts";
 import type { Repository } from "../db/repository.ts";
 import { checkPost, videoTitle, youtubeTitle, type Platform } from "../domain/rules.ts";
 import { checkPlatformMedia, PLATFORM_RULES } from "../domain/platformRules.ts";
-import { zonedTime } from "../domain/planner.ts";
+import { dayOf, zonedTime } from "../domain/planner.ts";
 import { statRequests, type StatRow } from "./metricoolStats.ts";
 
 export const TIMEZONE = "America/Chicago";
@@ -26,7 +26,9 @@ const NETWORK: Record<Platform, (p: Post) => Record<string, unknown>> = {
   facebook_story: () => ({ facebookData: { type: "STORY" } }),
   instagram_post: () => ({ instagramData: { type: "POST", isAiGenerated: false } }),
   // Reels carry an AI voiceover: Meta asks for its "AI info" label on realistic AI audio (same as TikTok's isAigc).
-  instagram_reel: () => ({ instagramData: { type: "REEL", showReelOnFeed: true, isAiGenerated: true } }),
+  // One language a day goes out as a Trial Reel (shown to non-followers first), so followers don't see
+  // the English and Spanish versions of the same clips back to back, and each reel tests new reach.
+  instagram_reel: (p) => ({ instagramData: { type: isTrialReel(p) ? "TRIAL_REEL" : "REEL", showReelOnFeed: true, isAiGenerated: true } }),
   tiktok_video: () => ({
     tiktokData: {
       privacyOption: "PUBLIC_TO_EVERYONE",
@@ -58,6 +60,26 @@ const NETWORK: Record<Platform, (p: Post) => Record<string, unknown>> = {
   // "publication" = a Business Profile update. The page URL alone on the last line becomes Learn more.
   gbp_post: () => ({ gmbData: { type: "publication" } }),
 };
+
+/** The language that goes out as an Instagram Trial Reel on a day: English on odd days, Spanish on even. */
+export function trialLanguage(day: string): "en" | "es" {
+  return Number(day.slice(-2)) % 2 === 1 ? "en" : "es";
+}
+
+/** Only reels with a set time (not Metricool drafts) can be Trial Reels. */
+export function isTrialReel(p: Post): boolean {
+  return p.platform === "instagram_reel" && !!p.scheduledFor && p.language === trialLanguage(dayOf(Date.parse(p.scheduledFor)));
+}
+
+/** Places that post every photo of a post (a carousel), up to this many. */
+export const CAROUSEL_MAX: Partial<Record<Platform, number>> = { instagram_post: 10, facebook_post: 10 };
+
+/** Instagram's alt text: plain words about the photo, kept short. */
+export function altText(description: string | null | undefined, max = 100): string {
+  const d = (description ?? "").replace(/\s+/g, " ").trim();
+  if (d.length <= max) return d;
+  return d.slice(0, max - 1).replace(/\s+\S*$/, "").replace(/[,;:]$/, "") + "…";
+}
 
 /**
  * The keyword set from Marva's Shorts that scored 100% in vidIQ (Nov 22-24 2026), used on every
@@ -120,7 +142,8 @@ export interface MetricoolScheduled {
   draft: boolean;
 }
 
-export function buildPayload(post: Post, now: Date): Record<string, unknown> {
+/** extra: more photos after the first (carousels) and alt text per photo (Instagram). */
+export function buildPayload(post: Post, now: Date, extra: { media?: string[]; altText?: string[] } = {}): Record<string, unknown> {
   if (!post.mediaUrl) throw new Error("Post has no media URL.");
   assertSendable(post);
   const when = post.scheduledFor ?? new Date(now.getTime() + 24 * 3600e3).toISOString();
@@ -128,7 +151,8 @@ export function buildPayload(post: Post, now: Date): Record<string, unknown> {
     publicationDate: { dateTime: toLocalDateTime(when), timezone: TIMEZONE },
     text: post.text,
     providers: [{ network: PLATFORM_RULES[post.platform].network }],
-    media: [post.mediaUrl],
+    media: [post.mediaUrl, ...(extra.media ?? [])],
+    ...(extra.altText?.some(Boolean) ? { mediaAltText: extra.altText } : {}),
     saveExternalMediaFiles: true,
     // No approved time means "draft in Metricool": nothing goes live by itself.
     draft: post.scheduledFor === null,
@@ -291,11 +315,12 @@ export async function sendApproved(
   try {
     if (!claimed.mediaRef) throw new Error("This post has no finished media.");
     let ready = await deps.studio.setMediaUrl(postId, await deps.publishMedia(claimed.mediaRef, claimed.platform));
+    const extra = await carouselAndAlt(deps, ready);
     if (ready.platform === "youtube_short" && deps.pickYoutubeTitle) {
       const picked = await deps.pickYoutubeTitle(ready).catch(() => null);
       if (picked && picked !== ready.title) ready = await deps.studio.setTitleWhileSending(postId, picked).catch(() => ready);
     }
-    const id = await deps.metricool.createPost(buildPayload(ready, (deps.now ?? (() => new Date()))()));
+    const id = await deps.metricool.createPost(buildPayload(ready, (deps.now ?? (() => new Date()))(), extra));
     return await deps.studio.markScheduled(postId, id);
   } catch (err) {
     const e = err as Error;
@@ -305,6 +330,22 @@ export async function sendApproved(
         : e.message;
     return deps.studio.markSendFailed(postId, note);
   }
+}
+
+/**
+ * Photo posts on Instagram and Facebook carry every photo picked (a carousel), the first one being the
+ * post's own. Instagram photos also get alt text from what the AI saw in each one.
+ */
+async function carouselAndAlt(deps: { repo: Repository; publishMedia: (ref: string, platform?: Platform) => Promise<string> }, post: Post) {
+  const instagram = post.platform === "instagram_post";
+  const max = CAROUSEL_MAX[post.platform] ?? 1;
+  const items = (await Promise.all(post.mediaIds.map((id) => deps.repo.getMedia(id)))).filter((m) => !!m);
+  const first = post.mediaRef?.startsWith("source:") ? post.mediaRef.slice(7) : null;
+  const more = max > 1 && first ? items.filter((m) => m.kind === "photo" && m.sourceId && m.sourceId !== first).slice(0, max - 1) : [];
+  const media = await Promise.all(more.map((m) => deps.publishMedia(`source:${m.sourceId}`, post.platform)));
+  if (!instagram) return { media };
+  const firstItem = items.find((m) => m.sourceId === first) ?? items[0];
+  return { media, altText: [firstItem, ...more].map((m) => altText(m?.description)) };
 }
 
 /** Polls Metricool for scheduled posts and records published or failed ones. */

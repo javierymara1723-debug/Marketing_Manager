@@ -55,6 +55,10 @@ Metricool. A post that breaks a rule can't be approved or sent.
 - Caption call to action: "Send us a DM for a free inspection." (Meta's comment-bait rule; nothing answers comments automatically). The video itself keeps its "Comment ROOF" end card.
 - Photo posts share the Facebook photo caption; reels share the reel caption. Photos are centre-cropped to Instagram's allowed shapes (4:5 tall to 1.91:1 wide); a phone's 3:4 photo is otherwise refused.
 - Reels carry Meta's "AI info" label (isAiGenerated) because of the AI voiceover.
+- Trial Reels: one language a day (English on odd dates, Spanish on even) goes out as TRIAL_REEL, shown to non-followers first. Metricool drafts are never trials.
+- Carousels: a photo post sends every photo picked (up to 10) on Instagram and Facebook; Autopilot picks 4 photos when a roof system has 8 or more fresh ones, else 1. Google Business keeps one photo.
+- Alt text on every Instagram photo, from what the AI saw in it (up to 100 characters).
+- George approved this plan Dec 8 2026 ("Yes, the full plan").
 - Autopilot: reels in English and Spanish (2 reels = 4 posts a day); photo posts in ONE language each, alternating, at most 2 a day, so the grid never shows the same photo twice.
 
 ## Sources

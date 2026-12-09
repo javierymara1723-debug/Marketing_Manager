@@ -9,7 +9,7 @@ import { PLATFORM_RULES } from "./domain/platformRules.ts";
 import { enabledPlatforms } from "./domain/enabled.ts";
 import { addDays, dayOf, LEAD_MINUTES, slotTimes, TOPIC_LABEL, type PlanEntry, type Topic } from "./domain/planner.ts";
 import {
-  angleFor, assignTimes, AUTOPILOT_DAYS_KEY, AUTOPILOT_KEY, AUTOPILOT_SLOTS, AUTO_TOPICS, BUILD_FROM_HOUR, chooseTopics, LANGS, LEARN_AFTER_DAYS,
+  angleFor, assignTimes, CAROUSEL_MIN_STOCK, CAROUSEL_PHOTOS, AUTOPILOT_DAYS_KEY, AUTOPILOT_KEY, AUTOPILOT_SLOTS, AUTO_TOPICS, BUILD_FROM_HOUR, chooseTopics, LANGS, LEARN_AFTER_DAYS,
   MAKING_HOURS, ONE_LANGUAGE_PLATFORMS, onlyLanguage, PHOTO_PLATFORMS, postsPerPiece, TOP_UP_EVERY_MINUTES, TOP_UP_UNTIL_HOUR, platformsWithin, readSettings, REEL_MAX_CLIPS, REEL_PLATFORMS, scoresFromGroups, stockBySystem,
   type AutoDay, type AutoPiece, type AutopilotSettings, type Choice,
 } from "./domain/autopilot.ts";
@@ -166,7 +166,10 @@ export class Autopilot {
       const st = stock.get(c.topic)!;
       const media = c.kind === "reel"
         ? st.videos.filter((v) => !taken.has(v.id)).slice(0, REEL_MAX_CLIPS).map((v) => v.id)
-        : st.photos.filter((p) => !taken.has(p.id)).slice(0, 1).map((p) => p.id);
+        : (() => {
+            const fresh = st.photos.filter((p) => !taken.has(p.id));
+            return fresh.slice(0, fresh.length >= CAROUSEL_MIN_STOCK ? CAROUSEL_PHOTOS : 1).map((p) => p.id);
+          })();
       const platforms = platformsWithin((c.kind === "reel" ? REEL_PLATFORMS : PHOTO_PLATFORMS).filter((p) => on.includes(p)), used, caps, postsPerPiece);
       if (!media.length || !platforms.length) {
         skipped.push({ topic: c.topic, why: !media.length ? "No fresh files left." : "Today's safe number of posts on those platforms is used up." });
