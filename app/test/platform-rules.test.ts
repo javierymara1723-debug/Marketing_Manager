@@ -39,7 +39,7 @@ test("TikTok text is one line (its API drops line breaks) and keeps Comment ROOF
 
 test("YouTube description follows the Shorts finishing rules", () => {
   const text = composePost({ platform: "youtube_short", language: "es", body, topicTag: "Granizo" });
-  assert.match(text, /📞 Llama a Marva Roofing: 956-217-9989\nmarvaroofing\.com\nEl techero de confianza del Valle/);
+  assert.match(text, /📞 Llama a Marva Roofing: 956-217-9989\nhttps:\/\/marvaroofing\.com\/\?utm_source=youtube&utm_medium=social&utm_campaign=studio_\w+\nEl techero de confianza del Valle/);
   assert.match(text, /#Shorts #MarvaRoofing #Granizo #RGV #956 #McAllen$/);
 });
 
