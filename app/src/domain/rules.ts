@@ -65,7 +65,8 @@ export const RULES_FOR_PROMPT = `Marva Roofing posting rules. Follow every one.
 7. Never mention a customer's name, street, house number or neighborhood unless the request says the customer gave written permission.
 8. Never name competitors.
 9. When it fits, mention that Marva is family- and veteran-owned, based in Edinburg, serving the Valley, and shows homeowners photos of what it finds before they decide.
-10. Do not write the phone number, website, links, the sign-off, the call to action or the fixed hashtags; the app adds them. Provide exactly one topic hashtag (in the post's language) separately.
+10. Safety (George, Dec 9): never tell homeowners or building staff to climb, walk on, get on or go up on a roof, use a ladder, or check anything from the roof. Point them to what they can see safely from the ground or from inside (stains, sagging, debris in gutters seen from the yard, missing shingles seen from the street), then to call a roofer or ask Marva for a free inspection.
+11. Do not write the phone number, website, links, the sign-off, the call to action or the fixed hashtags; the app adds them. Provide exactly one topic hashtag (in the post's language) separately.
 
 ${SHARED_PLATFORM_RULES}
 
@@ -91,6 +92,23 @@ const URL = /\bhttps?:\/\/|\bwww\.|\b[a-z0-9-]+\.(com|net|org)\b/i;
 const PHONE_LIKE = /\(?\b\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}\b/g;
 const ALLOWED_PHONES = new Set(["956-217-9989", "800-252-3439"]);
 const MONEY_OR_PERCENT = /\$\s?\d|\d+\s?%|\b\d+\s?(por ciento|percent)\b/i;
+// George (Dec 9): no post may send people up on a roof. "No need to climb up" is fine.
+const ROOF_CLIMB =
+  /\b(climb(ing)?|walk(ing)?|get(ting)?|go(ing)?|step(ping)?|stand(ing)?)\s+(up\s+)?(on(to)?\s+|up\s+(on(to)?\s+)?|across\s+)(the\s+|your\s+|a\s+)?(roof|rooftop)\b|\bwalk\s+(the|your)\s+roof\b|\b(climb|get)\s+up\s+there\b|\b(grab|use|set up|bring)\s+(a|your)\s+ladder\b|\b(s[uú]b(e|ete|ir|irte|ase|anse)|camin(a|ar|e)|par(a|ar)te)\s+(al|en el|sobre el|arriba del|por el)\s+techo\b|\busa\s+una\s+escalera\b/gi;
+const CREW_BEFORE = /\b(crew|crews|we|we're|our|roofers?|installers?|team|technicians?|workers?|equipo|nuestro|nuestros|techeros?|trabajadores)\b[^.!?]{0,30}$/i;
+const NOT_BEFORE = /\b(no|never|don't|do not|without|instead of|avoid|nunca|sin|no tienes que|no necesitas)\b[^.!?]{0,25}$/i;
+
+/** Sentences that tell someone to go up on a roof (negated ones like "never climb on your roof" don't count). */
+export function roofClimbing(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(ROOF_CLIMB)) {
+    const before = text.slice(Math.max(0, m.index! - 40), m.index);
+    // "Our crew walking on the roof" describes the job; only advice to the reader counts.
+    if (!NOT_BEFORE.test(before) && !CREW_BEFORE.test(before)) out.push(m[0]);
+  }
+  return out;
+}
+
 const USTED = /\b(usted|llame|pida|comente|su techo|contáctenos)\b/i;
 
 /** Checks the model-written body (before the app adds sign-off and tags). */
@@ -115,6 +133,9 @@ export function checkBody(body: string, language: Language): Violation[] {
     if (!ALLOWED_PHONES.has(normalized))
       v.push({ rule: "unknown-phone", severity: "block", message: `Contains an unknown phone number (${m[0]}).` });
   }
+  const climb = roofClimbing(text);
+  if (climb.length)
+    v.push({ rule: "no-roof-climbing", severity: "block", message: `Tells people to go up on a roof ("${climb[0]}"). Point them to what they can see from the ground or inside, then to a free inspection.` });
   if (MONEY_OR_PERCENT.test(text))
     v.push({ rule: "verify-numbers", severity: "warn", message: "Contains a price or percentage. Make sure it is real." });
   if (language === "es") {
