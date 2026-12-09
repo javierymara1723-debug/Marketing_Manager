@@ -16,6 +16,7 @@ import { authUrl, exchangeCode, type OAuthApp } from "../integrations/youtube.ts
 import type { ShortsFinisher } from "../shortsFinisher.ts";
 import type { Performance } from "../performance.ts";
 import type { Autopilot } from "../autopilot.ts";
+import type { LinkedInAutopilot } from "../linkedin.ts";
 import { enabledPlatforms } from "../domain/enabled.ts";
 
 /** Key for the VPS cron that keeps the Studio awake and runs its jobs (only the hash is stored here). */
@@ -42,6 +43,8 @@ export interface AppDeps {
   refreshNetworks?: () => Promise<unknown>;
   /** Automatic daily posts per roof system. Optional so older tests keep working. */
   autopilot?: Pick<Autopilot, "view" | "set" | "run">;
+  /** LinkedIn company page posts, Tue to Fri (George, Dec 9). Optional. */
+  linkedin?: Pick<LinkedInAutopilot, "view" | "set" | "run">;
   /** YouTube finishing step (Private Shorts -> fixed settings -> Public). Optional. */
   youtube?: { oauth: OAuthApp | null; finisher: Pick<ShortsFinisher, "status" | "run" | "saveToken" | "disconnect"> & Partial<Pick<ShortsFinisher, "replaceText" | "applySettings">> };
 }
@@ -358,13 +361,23 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     if (createHash("sha256").update(key).digest("hex") !== CRON_KEY_SHA256) return reply.code(403).send({ error: "bad key" });
     await deps.refreshNetworks?.().catch(() => {});
     // Autopilot runs beside the library work, not after it: that work can outlast the app's idle timeout.
-    const [youtube, results, , autopilot] = await Promise.all([
+    const [youtube, results, , autopilot, linkedin] = await Promise.all([
       deps.youtube?.finisher.run().catch((err: Error) => ({ error: err.message })) ?? null,
       deps.performance?.collect().catch((err: Error) => ({ error: err.message })) ?? null,
       deps.pipeline.tick().catch(() => {}),
       deps.autopilot?.run().catch((err: Error) => ({ error: err.message })) ?? null,
+      deps.linkedin?.run().catch((err: Error) => ({ error: err.message })) ?? null,
     ]);
-    return { ok: true, at: new Date().toISOString(), youtube, results, autopilot };
+    return { ok: true, at: new Date().toISOString(), youtube, results, autopilot, linkedin };
+  });
+
+  app.get("/api/linkedin", async (_req, reply) => (deps.linkedin ? deps.linkedin.view() : reply.code(404).send({ error: "LinkedIn isn't set up." })));
+  app.put("/api/linkedin", async (req, reply) => {
+    if (!deps.linkedin) return reply.code(404).send({ error: "LinkedIn isn't set up." });
+    const { on } = z.object({ on: z.boolean() }).parse(req.body);
+    const settings = await deps.linkedin.set(on, userOf(req)!);
+    if (on) void deps.linkedin.run(true);
+    return settings;
   });
 
   app.get("/api/autopilot", async (_req, reply) => (deps.autopilot ? deps.autopilot.view() : reply.code(404).send({ error: "Autopilot isn't set up." })));

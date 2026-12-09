@@ -15,11 +15,8 @@ export function connectedNetworks(): string[] | null {
   return connected ? [...connected] : null;
 }
 
-/**
- * LinkedIn waits for George's OK on the LinkedIn plan (Dec 9 2026). Flip to true in a PR once he
- * approves; ENABLED_PLATFORMS can still turn it on for a test.
- */
-export const LINKEDIN_APPROVED = false;
+/** George approved the LinkedIn plan and automatic company page posts on Dec 9 2026. */
+export const LINKEDIN_APPROVED = true;
 
 export function enabledPlatforms(value = process.env.ENABLED_PLATFORMS, nets: Set<string> | null = connected): Platform[] {
   const wanted = (value ?? "").split(",").map((s) => s.trim()).filter(Boolean);

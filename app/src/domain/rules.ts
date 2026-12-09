@@ -3,6 +3,7 @@
 // be approved. Rules come from Marva Post Studio's posting rules; each platform's own
 // rules (lengths, links, hashtags, media) come from platformRules.ts.
 import { glossaryMisses } from "./glossary.ts";
+import { pillarOfTag } from "./linkedin.ts";
 import { captionFingerprint, checkPlatformText, PLATFORM_RULES, SHARED_PLATFORM_RULES } from "./platformRules.ts";
 export { captionFingerprint };
 
@@ -151,6 +152,19 @@ const SIGNOFF = {
   es: { call: "Llama al", ytPhone: "📞 Llama a Marva Roofing: 956-217-9989", ytTagline: "El techero de confianza del Valle" },
 } as const;
 
+const LINKEDIN_ASK = {
+  hiring: { en: "Interested? Send us a message here on LinkedIn.", es: "¿Te interesa? Mándanos un mensaje aquí en LinkedIn." },
+  care: {
+    en: "Questions about your roof? Send us a message. We answer in English or Spanish.",
+    es: "¿Preguntas sobre tu techo? Mándanos un mensaje. Te contestamos en inglés o español.",
+  },
+} as const;
+
+const LINKEDIN_HIRING_BRAND = {
+  en: "Marva Roofing | Family- and veteran-owned, Edinburg, TX",
+  es: "Marva Roofing | Empresa familiar y de veteranos, Edinburg, TX",
+} as const;
+
 const LINKEDIN_BRAND = {
   en: "Marva Roofing | Commercial and residential roofing across the Rio Grande Valley",
   es: "Marva Roofing | Techos comerciales y residenciales en todo el Valle",
@@ -174,20 +188,33 @@ export function composePost({ platform, language, body, topicTag, sitePath }: Co
   const given = normalizeTopicTag(topicTag);
   const topic = given && !always.includes(given.toLowerCase()) ? given : language === "es" ? "#Techos" : "#Roofing";
   const parts = [body.trim()];
+  if (platform === "linkedin_post") {
+    // LinkedIn (George, Dec 9): no links at all (LinkedIn cuts reach for outside links, also in the
+    // first comment), the phone instead, and 3 hashtags. Hiring and customer-care posts (topic tag
+    // Hiring/Empleo, CustomerService/ServicioAlCliente) get their own ask and tags.
+    const pillar = pillarOfTag(topicTag);
+    const ask = pillar ? LINKEDIN_ASK[pillar][language] : rule.cta![language];
+    parts.push(ask);
+    if (pillar === "hiring") {
+      parts.push(LINKEDIN_HIRING_BRAND[language]);
+      parts.push(language === "es" ? "#Empleo #Ventas #RGV" : "#Hiring #SalesJobs #RGV");
+      return parts.join("\n\n");
+    }
+    parts.push(`${LINKEDIN_BRAND[language]}\n${SIGNOFF[language].call} ${PHONE}`);
+    if (pillar === "care") {
+      parts.push(language === "es" ? "#ServicioAlCliente #Techos #RGV" : "#CustomerService #Roofing #RGV");
+      return parts.join("\n\n");
+    }
+    const fixed = language === "es" ? ["#TechosComerciales", "#RGV"] : ["#CommercialRoofing", "#RGV"];
+    const pick = fixed.map((t) => t.toLowerCase()).includes(topic.toLowerCase()) ? (language === "es" ? "#Techos" : "#Roofing") : topic;
+    parts.push([fixed[0], pick, fixed[1]].join(" "));
+    return parts.join("\n\n");
+  }
   if (rule.cta) parts.push(rule.cta[language]);
   if (platform === "gbp_post") {
     // The page link must be alone on the last line: Metricool turns it into Google's Learn more button.
     parts.push(BRAND_LINE);
     parts.push(`${SITE}${sitePath && sitePath.startsWith("/") ? sitePath : "/"}${gbpTracking(language)}`);
-    return parts.join("\n\n");
-  }
-  if (platform === "linkedin_post") {
-    // LinkedIn (George, Dec 9): no links at all (LinkedIn cuts reach for outside links, also in the
-    // first comment), the phone instead, and 3 hashtags led by #CommercialRoofing.
-    parts.push(`${LINKEDIN_BRAND[language]}\n${SIGNOFF[language].call} ${PHONE}`);
-    const fixed = language === "es" ? ["#TechosComerciales", "#RGV"] : ["#CommercialRoofing", "#RGV"];
-    const pick = fixed.map((t) => t.toLowerCase()).includes(topic.toLowerCase()) ? (language === "es" ? "#Techos" : "#Roofing") : topic;
-    parts.push([fixed[0], pick, fixed[1]].join(" "));
     return parts.join("\n\n");
   }
   if (platform === "youtube_short") {

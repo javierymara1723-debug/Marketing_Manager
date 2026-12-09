@@ -278,8 +278,37 @@ function loginView() {
 // ---------------------------------------------------------------- autopilot
 // Every day the Studio makes posts by itself, one piece per roof system, English and Spanish,
 // and sends what passes every check to Metricool. What a check stops is held back and listed here.
+// LinkedIn company page: one post Tue to Fri at 11 AM Central (George, Dec 9 2026).
+function linkedinCard(li) {
+  if (!li) return null;
+  const on = li.settings.on && li.enabled;
+  const toggle = async (e) => {
+    const next = !li.settings.on;
+    if (!next && !confirm("Stop LinkedIn posts? Nothing more goes to LinkedIn. Posts already in Metricool stay there.")) return;
+    e.target.disabled = true;
+    try { await api("PUT", "/api/linkedin", { on: next }); toast(next ? "LinkedIn posts are on." : "LinkedIn posts are stopped."); } catch (err) { toast(err.message); }
+    show(true);
+  };
+  const STATE = { making: ["Being made", ""], sent: ["Sent to Metricool", "ok"], held: ["Held back", "warn"] };
+  const dayName = (d) => new Date(d + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric", timeZone: "UTC" });
+  return $("div", { class: "card" },
+    $("div", { style: "display:flex;gap:10px;align-items:center;flex-wrap:wrap" },
+      $("h3", { style: "margin:0" }, "LinkedIn company page"),
+      $("span", { class: "tag " + (on ? "ok" : "warn") }, on ? "On" : "Off"),
+      $("span", { style: "flex:1" }),
+      li.enabled && $("button", { class: "btn" + (li.settings.on ? "" : " primary"), onclick: toggle }, li.settings.on ? "Stop LinkedIn posts" : "Start LinkedIn posts")),
+    $("p", { class: "muted small" }, "One post a day, Tuesday to Friday at 11 AM Central: Tuesday a commercial job, Wednesday a tip for facility managers, Thursday hiring sales reps (English one week, Spanish the next), Friday customer care. It's made the afternoon before and goes to Metricool by itself. Messages and invites to people are sent by a person, never by the Studio."),
+    li.days.length ? li.days.map((d) => $("div", { class: "finding" },
+      $("span", { class: "tag " + STATE[d.state][1] }, STATE[d.state][0]),
+      $("div", {},
+        $("b", {}, `${dayName(d.day)}: ${d.label}`), $("span", { class: "muted small" }, ` · ${d.language === "es" ? "Spanish" : "English"}, 11:00 AM`),
+        d.body && $("div", { class: "small" }, d.body),
+        d.notes.map((n) => $("div", { class: "error small" }, n))))) : $("p", { class: "muted" }, on ? "The next post is made the afternoon before its day." : "Nothing yet."));
+}
+
 async function autopilotView() {
   const a = await api("GET", "/api/autopilot");
+  const li = await api("GET", "/api/linkedin").catch(() => null);
   const s = a.settings;
   const toggle = async (e) => {
     const on = !s.on;
@@ -308,6 +337,7 @@ async function autopilotView() {
       $("label", {}, $("input", { type: "checkbox", checked: s.showcase, onchange: async (e) => { try { await api("PUT", "/api/autopilot", { showcase: e.target.checked }); toast("Saved. It counts from the next day autopilot makes."); } catch (err) { toast(err.message); } show(true); } }),
         " Instagram showcase: one extra Instagram post a day with the best finished shingle, metal or commercial roof photos. It takes turns: a photo post, then a photo reel with voice and music (about 30 credits)."),
     ),
+    linkedinCard(li),
     $("div", { class: "card" }, $("h3", {}, "Fresh footage left"),
       $("p", { class: "muted small" }, "Photos and videos not used yet. A reel needs about 30 seconds of video. Systems with nothing left are skipped until new files are added to the Drive folder."),
       $("table", {}, $("tr", {}, $("th", {}, "Roof system"), $("th", { class: "n" }, "Videos"), $("th", { class: "n" }, "Seconds"), $("th", { class: "n" }, "Photos")),
