@@ -69,7 +69,9 @@ export class Leads {
   }
 
   async connect(secret: string, actor: string, subscriberId?: string): Promise<void> {
-    const s = secret.trim();
+    // The receiver id alone (not a secret) can be added to a Studio that already holds the secret.
+    const kept = (await this.d.repo.getSetting(CRM_SECRET_KEY)) as { secret?: string } | null;
+    const s = secret.trim() || (subscriberId?.trim() && kept?.secret) || "";
     if (!/^[A-Za-z0-9_\-+/=.]{16,200}$/.test(s)) throw new Error("That doesn't look like the CRM's receiver secret. Copy it again from the CRM.");
     const id = subscriberId?.trim() ?? "";
     if (id && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new Error("That doesn't look like the CRM receiver's id.");
