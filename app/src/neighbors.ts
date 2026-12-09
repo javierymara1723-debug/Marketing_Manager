@@ -9,6 +9,12 @@ import {
   replyPrompt, searchLink, REPLY_SYSTEM, type Channel, type Group, type LoggedReply, type ReplyDraft,
 } from "./domain/neighbors.ts";
 import type { Violation } from "./domain/rules.ts";
+import { readStormState, stormGroupPrompt, stormWhat, STORM_KEY, type Storm } from "./domain/storm.ts";
+import { cityFor } from "./domain/autopilot.ts";
+import { dayOf } from "./domain/planner.ts";
+
+/** A storm stays on the Neighbors page this long after its warning ends. */
+const STORM_SHOW_HOURS = 72;
 
 export const SETTINGS_KEY = "neighbors";
 export const FOUND_KEY = "neighbors_found";
@@ -159,6 +165,24 @@ export class Neighbors {
     return { ...d, reply, problems, link: neighborsLink(input.channel) };
   }
 
+  /** The latest NWS warning that counted, while it's recent enough to talk about. */
+  async storm(): Promise<(Storm & { what: string }) | null> {
+    const st = readStormState(await this.d.repo.getSetting(STORM_KEY).catch(() => null));
+    const s = st.latest;
+    if (!s || this.now() - Date.parse(s.ends) > STORM_SHOW_HOURS * 3600e3) return null;
+    return { ...s, what: stormWhat(s) };
+  }
+
+  /** A post for local groups after a storm (a person posts it, only where the group allows business posts). */
+  async stormDraft(): Promise<ReplyDraft & { problems: Violation[]; link: string }> {
+    if (!this.d.writer) throw new Error("Writing isn't set up (no Claude key).");
+    const s = await this.storm();
+    if (!s) throw new Error("No recent storm warning for the Valley.");
+    const d = await this.d.writer.write(REPLY_SYSTEM, stormGroupPrompt(s, cityFor(dayOf(this.now()), 0)));
+    const { reply, problems } = finishReply({ ...d, worthReplying: true });
+    return { ...d, worthReplying: true, reply, problems, link: neighborsLink("facebook_group") };
+  }
+
   async posted(input: { channel: Channel; url?: string | null; foundId?: string | null }, by: string) {
     const entry: LoggedReply = { at: this.iso(), channel: input.channel, by, url: input.url?.trim() || null };
     await this.update<LoggedReply[]>(LOG_KEY, [], (log) => [entry, ...log].slice(0, KEEP_LOG), by);
@@ -172,9 +196,9 @@ export class Neighbors {
   }
 
   async view() {
-    const [s, found, log] = await Promise.all([this.settings(), this.found(), this.log()]);
+    const [s, found, log, storm] = await Promise.all([this.settings(), this.found(), this.log(), this.storm()]);
     return {
-      settings: s,
+      settings: s, storm,
       channels: CHANNELS.map((c) => ({ id: c, label: CHANNEL_LABEL[c], link: c === "instagram" || c === "other" ? null : neighborsLink(c) })),
       checklist: s.groups.map((g) => ({ ...g, searches: (g.channel === "nextdoor" ? ["roofer", "techo"] : SEARCH_WORDS).map((w) => ({ word: w, url: searchLink(g, w) })) })),
       found: found.filter((x) => x.status === "new").slice(0, 30),

@@ -56,7 +56,7 @@ export interface AppDeps {
   leads?: Pick<Leads, "receive" | "connect" | "view">;
   inquiries?: Pick<SocialInquiries, "run" | "view">;
   /** Neighbors page: finds local roof conversations and writes replies a person posts. Optional. */
-  neighbors?: Pick<Neighbors, "view" | "addGroup" | "removeGroup" | "addFeed" | "removeFeed" | "scan" | "draft" | "posted" | "mark">;
+  neighbors?: Pick<Neighbors, "view" | "addGroup" | "removeGroup" | "addFeed" | "removeFeed" | "scan" | "draft" | "posted" | "mark" | "stormDraft">;
   /** YouTube finishing step (Private Shorts -> fixed settings -> Public). Optional. */
   youtube?: { oauth: OAuthApp | null; finisher: Pick<ShortsFinisher, "status" | "run" | "saveToken" | "disconnect"> & Partial<Pick<ShortsFinisher, "replaceText" | "applySettings">> };
 }
@@ -427,6 +427,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const input = z.object({ text: z.string().min(1).max(6000), channel: z.enum(CHANNELS), note: z.string().max(300).optional() }).parse(req.body);
     return asRule(() => nb().draft(input));
   });
+  app.post("/api/neighbors/storm-draft", async () => asRule(() => nb().stormDraft()));
   app.post("/api/neighbors/posted", async (req) => {
     const input = z.object({ channel: z.enum(CHANNELS), url: z.string().max(500).nullable().optional(), foundId: z.string().max(40).nullable().optional() }).parse(req.body);
     return nb().posted(input, userOf(req)!);

@@ -310,6 +310,23 @@ function linkedinCard(li) {
         d.notes.map((n) => $("div", { class: "error small" }, n))))) : $("p", { class: "muted" }, on ? "The next post is made the afternoon before its day." : "Nothing yet."));
 }
 
+// Storm days (George, Dec 9 2026): a free storm check post on our pages after an NWS hail or wind warning.
+function stormCard(st) {
+  if (!st) return null;
+  const STATE = { making: ["Being made", ""], sent: ["Sent to Metricool", "ok"], partly_sent: ["Partly sent", "warn"], held: ["Held back", "warn"] };
+  return $("div", { class: "card" },
+    $("div", { style: "display:flex;gap:10px;align-items:center;flex-wrap:wrap" },
+      $("h3", { style: "margin:0" }, "Storm days"),
+      $("span", { class: "tag " + (st.watching ? "ok" : "warn") }, st.watching ? "Watching" : "Off")),
+    $("p", { class: "muted small" }, "When the National Weather Service warns of hail (1 inch or bigger), strong wind (60 mph or more), a tornado or a tropical storm in Hidalgo, Cameron, Willacy or Starr County, Autopilot posts a calm free storm check on Facebook, Instagram and Google a couple of hours after the storm, English then Spanish. At most one every 3 days. It runs while Autopilot is on."),
+    st.lastCheckAt && $("p", { class: "muted small" }, `Last checked ${fmtWhen(st.lastCheckAt)}.${st.lastNote ? " " + st.lastNote : ""}`),
+    st.pieces.map((p) => $("div", { class: "finding" },
+      $("span", { class: "tag " + STATE[p.state][1] }, STATE[p.state][0]),
+      $("div", {}, $("b", {}, `${p.storm || "Storm"} check`), $("span", { class: "muted small" }, ` · ${p.at.en ? fmtWhen(p.at.en) : ""}`),
+        p.posts[0]?.body && $("div", { class: "small" }, p.posts[0].body),
+        p.notes.map((n) => $("div", { class: "error small" }, n))))));
+}
+
 async function autopilotView() {
   const a = await api("GET", "/api/autopilot");
   const li = await api("GET", "/api/linkedin").catch(() => null);
@@ -342,6 +359,7 @@ async function autopilotView() {
         " Instagram showcase: one extra Instagram post a day with the best finished shingle, metal or commercial roof photos. It takes turns: a photo post, then a photo reel with voice and music (about 30 credits)."),
     ),
     linkedinCard(li),
+    stormCard(a.storm),
     $("div", { class: "card" }, $("h3", {}, "Fresh footage left"),
       $("p", { class: "muted small" }, "Photos and videos not used yet. A reel needs about 30 seconds of video. Systems with nothing left are skipped until new files are added to the Drive folder."),
       $("table", {}, $("tr", {}, $("th", {}, "Roof system"), $("th", { class: "n" }, "Videos"), $("th", { class: "n" }, "Seconds"), $("th", { class: "n" }, "Photos")),
@@ -470,10 +488,21 @@ async function neighborsView() {
       s.lastScanAt ? `Last checked ${fmtWhen(s.lastScanAt)}. ` : "Not checked yet. ", s.lastScanNote || "",
       " ", $("button", { class: "link", onclick: act(async () => { const r = await api("POST", "/api/neighbors/scan"); toast(r.errors?.length ? r.errors.join(" ") : `${r.added} new.`); }) }, "Check now")) : null);
 
+  const stormDraft = async (e) => {
+    e.target.disabled = true; e.target.textContent = "Writing...";
+    try { nb.draft = await api("POST", "/api/neighbors/storm-draft"); nb.text = `Storm post: ${v.storm.event}, ${v.storm.what}`; nb.channel = "facebook_group"; nb.foundId = null; } catch (err) { toast(err.message); }
+    refresh(); setTimeout(() => document.getElementById("nb-step2")?.scrollIntoView({ behavior: "smooth" }), 300);
+  };
+  const storm = v.storm && $("div", { class: "card", style: "border-color:var(--warn)" },
+    $("h3", {}, `Storm: ${v.storm.event}`),
+    $("p", {}, `The Weather Service warned of ${v.storm.what} in ${v.storm.counties.join(", ")} ${v.storm.counties.length > 1 ? "counties" : "County"}. Today people ask in groups about damage and roofers: search your groups for "hail" and "granizo" and answer. Our own pages post a free storm check by themselves.`),
+    $("button", { class: "btn primary", onclick: stormDraft }, "Write a storm post for groups"),
+    $("p", { class: "muted small" }, "Post it only in groups that allow business posts (many have a business day). Never the same text in many groups on the same day."));
+
   return $("div", { class: "res" },
     $("h2", {}, "Neighbors"),
     $("p", { class: "muted small" }, "Be the helpful roofer in local groups. About 10 minutes a day: find posts about roofs, let the Studio write a short helpful reply in English or Spanish, paste it, and tap I posted it. The Studio never posts in groups by itself, because Facebook, Reddit and Nextdoor ban businesses that automate comments."),
-    step1, step2, step3, week, settings);
+    storm, step1, step2, step3, week, settings);
 }
 
 // ---------------------------------------------------------------- what's working

@@ -12,8 +12,10 @@ import { addDays, dayIssues, dayOf, LEAD_MINUTES, slotTimes, TOPIC_LABEL, type P
 import {
   angleFor, assignTimes, cityFor, CAROUSEL_MIN_STOCK, CAROUSEL_PHOTOS, AUTOPILOT_DAYS_KEY, AUTOPILOT_KEY, AUTOPILOT_SLOTS, AUTO_TOPICS, BUILD_FROM_HOUR, chooseTopics, LANGS, LEARN_AFTER_DAYS,
   MAKING_HOURS, ONE_LANGUAGE_PLATFORMS, pickShowcase, SHOWCASE_REUSE_DAYS, SHOWCASE_SLOTS, showcaseAngle, showcaseLanguage, onlyLanguage, PHOTO_PLATFORMS, postsPerPiece, TOP_UP_EVERY_MINUTES, TOP_UP_UNTIL_HOUR, platformsWithin, readSettings, REEL_MAX_CLIPS, REEL_PLATFORMS, scoresFromGroups, stockBySystem,
-  type AutoDay, type AutoPiece, type AutopilotSettings, type Choice,
+  STORM_DAYS_KEY, type AutoDay, type AutoPiece, type AutopilotSettings, type Choice,
 } from "./domain/autopilot.ts";
+import { readStormState, stormAngle, stormPostTime, stormsFrom, STORM_GAP_HOURS, STORM_KEY, STORM_LAST, STORM_PHOTO, type Storm } from "./domain/storm.ts";
+import { zonedTime } from "./domain/planner.ts";
 
 export const ACTOR = "autopilot";
 const KEEP_DAYS = 45;
@@ -36,6 +38,8 @@ export interface AutopilotDeps {
   results?: () => Promise<{ label: string; posts: number; score: number }[]>;
   /** CRM leads per roof system (from Studio links). Leads weigh more than views. Optional. */
   leadsByTopic?: () => Promise<Partial<Record<Topic, number>>>;
+  /** National Weather Service active alerts for the Valley's counties (GeoJSON). Optional: no storm posts without it. */
+  alerts?: () => Promise<unknown>;
   log?: (m: string) => void;
   now?: () => number;
 }
@@ -70,17 +74,17 @@ export class Autopilot {
     return next;
   }
 
-  async days(): Promise<Record<string, AutoDay>> {
-    return ((await this.d.repo.getSetting(AUTOPILOT_DAYS_KEY).catch(() => null)) ?? {}) as Record<string, AutoDay>;
+  async days(key = AUTOPILOT_DAYS_KEY): Promise<Record<string, AutoDay>> {
+    return ((await this.d.repo.getSetting(key).catch(() => null)) ?? {}) as Record<string, AutoDay>;
   }
-  private async saveDays(days: Record<string, AutoDay>) {
+  private async saveDays(days: Record<string, AutoDay>, key = AUTOPILOT_DAYS_KEY) {
     const oldest = addDays(dayOf(this.now()), -KEEP_DAYS);
     for (const k of Object.keys(days)) if (k < oldest) delete days[k];
-    await this.d.repo.setSetting(AUTOPILOT_DAYS_KEY, days, ACTOR);
+    await this.d.repo.setSetting(key, days, ACTOR);
   }
 
   /** Every tick: finish (send or hold) pieces in the making; once a day, start tomorrow's. */
-  async run(force = false): Promise<{ built: string | null; sent: number; held: number } | null> {
+  async run(force = false): Promise<{ built: string | null; sent: number; held: number; storm?: string } | null> {
     if (this.running) return null;
     this.running = true;
     try {
@@ -95,7 +99,8 @@ export class Autopilot {
         else if (this.short(have, s) && hour < TOP_UP_UNTIL_HOUR && this.now() - Date.parse(have.toppedAt ?? have.builtAt) >= TOP_UP_EVERY_MINUTES * 60e3)
           built = (await this.build(day, s, have)) ? day : null;
       }
-      return { built, ...sentHeld };
+      const storm = s.on ? await this.stormWatch().catch((err: Error) => { this.log(`storm: ${err.message}`); return null; }) : null;
+      return { built, ...sentHeld, ...(storm ? { storm } : {}) };
     } catch (err) {
       this.log(`autopilot: ${(err as Error).message}`);
       return null;
@@ -153,7 +158,7 @@ export class Autopilot {
     // Times: the free autopilot slots, around what's already on the day.
     const lineup = await this.d.planner.dayLineup(day);
     // Pieces still being made hold their times too (they aren't in the plan until they're approved).
-    for (const p of have?.pieces ?? [])
+    for (const p of [...(have?.pieces ?? []), ...((await this.days(STORM_DAYS_KEY))[day]?.pieces ?? [])])
       if (p.state === "making")
         for (const lang of LANGS)
           if (p.at[lang]) {
@@ -275,7 +280,17 @@ export class Autopilot {
 
   /** Sends every piece that's finished; holds back posts that failed a check or whose media failed. */
   async finish(on = true): Promise<{ sent: number; held: number }> {
-    const days = await this.days();
+    let sent = 0, held = 0;
+    for (const key of [AUTOPILOT_DAYS_KEY, STORM_DAYS_KEY]) {
+      const r = await this.finishIn(key, on);
+      sent += r.sent;
+      held += r.held;
+    }
+    return { sent, held };
+  }
+
+  private async finishIn(key: string, on: boolean): Promise<{ sent: number; held: number }> {
+    const days = await this.days(key);
     let sent = 0, held = 0, changed = false;
     const now = this.now();
     for (const d of Object.values(days))
@@ -326,8 +341,85 @@ export class Autopilot {
         held += posts.length - n;
         this.log(`${d.day} ${piece.topic} ${piece.kind}: ${n} sent, ${posts.length - n} held${notes.length ? ` (${notes.join(" | ")})` : ""}`);
       }
-    if (changed) await this.saveDays(days);
+    if (changed) await this.saveDays(days, key);
     return { sent, held };
+  }
+
+  /**
+   * Storm days (George, Dec 9 2026): on a new NWS hail or high-wind warning for the Valley, one calm
+   * "free storm check" photo post on our own pages, a couple of hours after the storm, English then Spanish.
+   * At most one every STORM_GAP_HOURS. It goes through the same checks and holds as every Autopilot post.
+   */
+  async stormWatch(): Promise<string | null> {
+    if (!this.d.alerts) return null;
+    const now = this.now();
+    const st = readStormState(await this.d.repo.getSetting(STORM_KEY).catch(() => null));
+    const storms = stormsFrom(await this.d.alerts());
+    st.lastCheckAt = new Date(now).toISOString();
+    const fresh = storms.filter((x) => !st.seen.includes(x.id));
+    const save = (note: string | null) => { st.lastNote = note; return this.d.repo.setSetting(STORM_KEY, st, ACTOR); };
+    if (!fresh.length) { await save(st.lastNote); return null; }
+    st.seen = [...fresh.map((x) => x.id), ...st.seen].slice(0, 300);
+    const storm = fresh.sort((a, b) => (b.hailInches ?? 0) - (a.hailInches ?? 0) || (b.windMph ?? 0) - (a.windMph ?? 0))[0]!;
+    st.latest = storm;
+    if (st.lastPostAt && now - Date.parse(st.lastPostAt) < STORM_GAP_HOURS * 3600e3) {
+      await save(`${storm.event} for ${storm.counties.join(", ")}: no new post, one went out in the last ${STORM_GAP_HOURS / 24} days.`);
+      return null;
+    }
+    const note = await this.placeStorm(storm).catch((err: Error) => `couldn't start: ${err.message}`);
+    if (note === null) st.lastPostAt = new Date(now).toISOString();
+    await save(note === null ? `${storm.event} for ${storm.counties.join(", ")}: storm check post started.` : `${storm.event} for ${storm.counties.join(", ")}: ${note}`);
+    this.log(`storm ${storm.event} (${storm.counties.join(", ")}): ${note ?? "post started"}`);
+    return storm.event;
+  }
+
+  /** Picks the photo, platforms and times for a storm post and starts the writing. Returns why not, or null. */
+  private async placeStorm(storm: Storm): Promise<string | null> {
+    const now = this.now();
+    // Writing and checks take a while; the earliest time leaves an hour for them.
+    const at0 = stormPostTime(storm, now + Math.max(LEAD_MINUTES, 60) * 60e3);
+    const day = dayOf(at0);
+    const photos = (await this.d.pipeline.pickable()).filter((m) => m.kind === "photo");
+    const pick = photos.filter((m) => STORM_PHOTO.test(m.description ?? "")).sort((a, b) => (b.score ?? 0) - (a.score ?? 0))[0]
+      ?? photos.filter((m) => m.roofSystem === "shingles").sort((a, b) => (b.score ?? 0) - (a.score ?? 0))[0];
+    if (!pick) return "no photo to use.";
+    const lineup = await this.d.planner.dayLineup(day);
+    for (const key of [AUTOPILOT_DAYS_KEY, STORM_DAYS_KEY])
+      for (const p of (await this.days(key))[day]?.pieces ?? [])
+        if (p.state === "making")
+          for (const lang of LANGS)
+            if (p.at[lang]) lineup.push({ id: `mk-${p.topic}-${p.kind}:${lang}`, piece: `mk-${p.topic}-${p.kind}`, lang, topic: p.topic, media: p.mediaIds, platforms: [], at: Date.parse(p.at[lang]!), fixed: false });
+    const used = new Map<Platform, number>();
+    for (const e of lineup) for (const p of e.platforms) used.set(p, (used.get(p) ?? 0) + 1);
+    const caps = Object.fromEntries(Object.entries(PLATFORM_RULES).map(([k, r]) => [k, r.maxPerDay])) as Record<Platform, number>;
+    const platforms = platformsWithin(PHOTO_PLATFORMS.filter((p) => enabledPlatforms().includes(p)), used, caps, postsPerPiece);
+    if (!platforms.length) return "today's safe number of posts on our pages is used up.";
+    // English first, Spanish at least two hours later, both without crowding the day.
+    const before = dayIssues(lineup).length;
+    const piece = "storm";
+    const entry = (lang: Language, t: number) => ({ id: `${piece}:${lang}`, piece, lang, topic: "tips" as Topic, media: [pick.id], platforms, at: t, fixed: false });
+    const last = zonedTime(day, STORM_LAST);
+    const lastEs = zonedTime(day, "20:00");
+    let en: number | null = null, es: number | null = null;
+    for (let t = at0; t <= last && en === null; t += 30 * 60e3) {
+      if (dayIssues([...lineup, entry("en", t)]).length !== before) continue;
+      for (let u = t + 2 * 3600e3; u <= lastEs; u += 30 * 60e3)
+        if (dayIssues([...lineup, entry("en", t), entry("es", u)]).length === before) { en = t; es = u; break; }
+      if (es === null && t + 2 * 3600e3 > lastEs) en = t;
+    }
+    if (en === null) return "no free time left that day that keeps the posting rules.";
+    const languages: Language[] = es === null ? ["en"] : ["en", "es"];
+    const skip = es === null ? undefined : platforms.filter((x) => ONE_LANGUAGE_PLATFORMS.includes(x)).map((platform) => ({ platform, language: "es" as Language }));
+    const posts = await this.d.pipeline.startPosts({ mediaIds: [pick.id], platforms, languages, angle: stormAngle(storm, cityFor(day, 3)), skip });
+    const days = await this.days(STORM_DAYS_KEY);
+    const rec = days[day] ?? { day, builtAt: new Date(now).toISOString(), pieces: [], skipped: [], how: "rotation" as const };
+    rec.pieces.push({
+      topic: "tips", kind: "photo", mediaIds: [pick.id], postIds: posts.map((x) => x.id), onlyLang: "en", storm: storm.event,
+      at: { en: new Date(en).toISOString(), ...(es !== null ? { es: new Date(es).toISOString() } : {}) }, state: "making", notes: [], startedAt: new Date(now).toISOString(),
+    });
+    days[day] = rec;
+    await this.saveDays(days, STORM_DAYS_KEY);
+    return null;
   }
 
   /** The Autopilot page. */
@@ -344,6 +436,12 @@ export class Autopilot {
     }));
     const now = this.now();
     const learning = s.since ? Math.max(0, LEARN_AFTER_DAYS - Math.floor((now - Date.parse(s.since)) / 86400e3)) : LEARN_AFTER_DAYS;
-    return { settings: s, days: list, stock, learningInDays: learning, buildsAt: "noon", slots: AUTOPILOT_SLOTS };
+    const storm = readStormState(await this.d.repo.getSetting(STORM_KEY).catch(() => null));
+    const stormPieces = Object.values(await this.days(STORM_DAYS_KEY)).sort((a, b) => b.day.localeCompare(a.day)).slice(0, 5)
+      .flatMap((d) => d.pieces.map((p) => ({ day: d.day, storm: p.storm, state: p.state, at: p.at, notes: p.notes, posts: p.postIds.map((id) => posts.get(id)).filter((x): x is Post => !!x).map((x) => ({ label: PLATFORM_RULES[x.platform].label, language: x.language, body: x.body.slice(0, 200) })) })));
+    return {
+      settings: s, days: list, stock, learningInDays: learning, buildsAt: "noon", slots: AUTOPILOT_SLOTS,
+      storm: { watching: Boolean(this.d.alerts) && s.on, latest: storm.latest, lastCheckAt: storm.lastCheckAt, lastNote: storm.lastNote, pieces: stormPieces },
+    };
   }
 }
