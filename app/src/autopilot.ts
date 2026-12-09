@@ -9,7 +9,7 @@ import { PLATFORM_RULES } from "./domain/platformRules.ts";
 import { enabledPlatforms } from "./domain/enabled.ts";
 import { addDays, dayIssues, dayOf, LEAD_MINUTES, slotTimes, TOPIC_LABEL, type PlanEntry, type Topic } from "./domain/planner.ts";
 import {
-  angleFor, assignTimes, CAROUSEL_MIN_STOCK, CAROUSEL_PHOTOS, AUTOPILOT_DAYS_KEY, AUTOPILOT_KEY, AUTOPILOT_SLOTS, AUTO_TOPICS, BUILD_FROM_HOUR, chooseTopics, LANGS, LEARN_AFTER_DAYS,
+  angleFor, assignTimes, cityFor, CAROUSEL_MIN_STOCK, CAROUSEL_PHOTOS, AUTOPILOT_DAYS_KEY, AUTOPILOT_KEY, AUTOPILOT_SLOTS, AUTO_TOPICS, BUILD_FROM_HOUR, chooseTopics, LANGS, LEARN_AFTER_DAYS,
   MAKING_HOURS, ONE_LANGUAGE_PLATFORMS, pickShowcase, SHOWCASE_REUSE_DAYS, SHOWCASE_SLOTS, showcaseAngle, showcaseLanguage, onlyLanguage, PHOTO_PLATFORMS, postsPerPiece, TOP_UP_EVERY_MINUTES, TOP_UP_UNTIL_HOUR, platformsWithin, readSettings, REEL_MAX_CLIPS, REEL_PLATFORMS, scoresFromGroups, stockBySystem,
   type AutoDay, type AutoPiece, type AutopilotSettings, type Choice,
 } from "./domain/autopilot.ts";
@@ -215,7 +215,7 @@ export class Autopilot {
         const skip = p.onlyLang
           ? p.platforms.filter((x) => ONE_LANGUAGE_PLATFORMS.includes(x)).map((platform) => ({ platform, language: (p.onlyLang === "en" ? "es" : "en") as Language }))
           : undefined;
-        const posts = await this.d.pipeline.startPosts({ mediaIds: p.media, platforms: p.platforms, languages: LANGS, angle: angleFor(p.topic, p.kind, made[p.topic] ?? 0), skip });
+        const posts = await this.d.pipeline.startPosts({ mediaIds: p.media, platforms: p.platforms, languages: LANGS, angle: angleFor(p.topic, p.kind, made[p.topic] ?? 0, cityFor(day, plan.indexOf(p))), skip });
         record.pieces.push({
           topic: p.topic, kind: p.kind, mediaIds: p.media, postIds: posts.map((x) => x.id), ...(p.onlyLang ? { onlyLang: p.onlyLang } : {}),
           at: { en: new Date(t.en).toISOString(), es: new Date(t.es).toISOString() }, state: "making", notes: [], startedAt: new Date(this.now()).toISOString(),
@@ -261,7 +261,7 @@ export class Autopilot {
     const at = slotTimes(day, SHOWCASE_SLOTS).find((t) => t >= earliest
       && dayIssues([...lineup, { id: `${piece}:${lang}`, piece, lang, topic: pick.topic, media: pick.mediaIds, platforms: [pick.platform], at: t, fixed: false }]).length === before);
     if (at === undefined) return { skip: "no free time left on the day that keeps the posting rules." };
-    const posts = await this.d.pipeline.startPosts({ mediaIds: pick.mediaIds, platforms: [pick.platform], languages: [lang], angle: showcaseAngle(pick.topic, pick.kind) });
+    const posts = await this.d.pipeline.startPosts({ mediaIds: pick.mediaIds, platforms: [pick.platform], languages: [lang], angle: showcaseAngle(pick.topic, pick.kind, cityFor(day, 7)) });
     return {
       topic: pick.topic, kind: pick.kind, showcase: true, onlyLang: lang, mediaIds: pick.mediaIds, postIds: posts.map((x) => x.id),
       at: { [lang]: new Date(at).toISOString() }, state: "making", notes: [], startedAt: new Date(this.now()).toISOString(),

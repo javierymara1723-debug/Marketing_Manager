@@ -343,7 +343,22 @@ export const ANGLES: Record<Topic, string[]> = {
 };
 
 /** One sentence that steers Claude's writing for a roof system; n rotates through its talking points. */
-export function angleFor(topic: Topic, kind: "reel" | "photo", n = 0): string {
+/**
+ * Valley cities served, in turn, so captions rank in more than one city's searches (George, Dec 9:
+ * "connect this to work in the Rio Grande Valley ... more work, more leads").
+ */
+export const VALLEY_CITIES = ["McAllen", "Edinburg", "Mission", "Pharr", "Weslaco", "Harlingen", "Brownsville", "San Juan", "Mercedes", "Rio Grande City"];
+
+/** A day's n-th piece gets the next city, and the next day starts one further on. */
+export function cityFor(day: string, n: number): string {
+  const d = Math.round(Date.parse(`${day}T12:00:00Z`) / 86400e3);
+  return VALLEY_CITIES[(((d + n) % VALLEY_CITIES.length) + VALLEY_CITIES.length) % VALLEY_CITIES.length]!;
+}
+
+const cityLine = (city: string | undefined) =>
+  city ? ` Name ${city} (a Valley city we serve) in the first line, with words a homeowner there would search; don't say this job was in ${city} unless the facts say so.` : "";
+
+export function angleFor(topic: Topic, kind: "reel" | "photo", n = 0, city?: string): string {
   const what: Record<Topic, string> = {
     shingles: "asphalt shingle roofs",
     metal: "metal roofs",
@@ -358,7 +373,7 @@ export function angleFor(topic: Topic, kind: "reel" | "photo", n = 0): string {
   const lead = kind === "reel" ? "A short reel" : "A photo post";
   const list = ANGLES[topic];
   const point = list[((n % list.length) + list.length) % list.length];
-  return `${lead} about ${what[topic]}. Main point: ${point}. Tie it to what the photos or video show; if they don't fit, pick another point (not install order).`.slice(0, 300);
+  return `${lead} about ${what[topic]}. Main point: ${point}. Tie it to what the photos or video show; if they don't fit, pick another point (not install order).${cityLine(city)}`.slice(0, 450);
 }
 
 // ---------------------------------------------------------------- Instagram showcase
@@ -434,8 +449,8 @@ export function pickShowcase(input: {
 }
 
 /** Writing steer for a showcase: show off the finished roof, no how-to lesson. */
-export function showcaseAngle(topic: Topic, kind: ShowcaseKind): string {
+export function showcaseAngle(topic: Topic, kind: ShowcaseKind, city?: string): string {
   const what: Partial<Record<Topic, string>> = { shingles: "shingle roof", metal: "metal roof", flat: "commercial flat roof", tpo: "commercial TPO roof" };
   const lead = kind === "reel" ? "A short showcase reel made from photos" : "An Instagram showcase photo post";
-  return `${lead} of a finished ${what[topic] ?? "roof"} by Marva Roofing. Show off the finished work: how it looks, the material and color, the clean lines. No how-to steps. Invite a DM for a free inspection.`.slice(0, 300);
+  return `${lead} of a finished ${what[topic] ?? "roof"} by Marva Roofing. Show off the finished work: how it looks, the material and color, the clean lines. No how-to steps. Invite a DM for a free inspection.${cityLine(city)}`.slice(0, 450);
 }
