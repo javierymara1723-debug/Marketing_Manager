@@ -383,7 +383,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   app.get("/api/autopilot", async (_req, reply) => (deps.autopilot ? deps.autopilot.view() : reply.code(404).send({ error: "Autopilot isn't set up." })));
   app.put("/api/autopilot", async (req, reply) => {
     if (!deps.autopilot) return reply.code(404).send({ error: "Autopilot isn't set up." });
-    const change = z.object({ on: z.boolean().optional(), topicsPerDay: z.number().int().min(1).max(5).optional(), reelsPerDay: z.number().int().min(0).max(5).optional() }).parse(req.body);
+    const change = z.object({ on: z.boolean().optional(), topicsPerDay: z.number().int().min(1).max(5).optional(), reelsPerDay: z.number().int().min(0).max(5).optional(), showcase: z.boolean().optional() }).parse(req.body);
     const settings = await deps.autopilot.set(change, userOf(req)!);
     // Turned on: tomorrow's posts start right away instead of waiting for the afternoon.
     if (change.on) void deps.autopilot.run(true);

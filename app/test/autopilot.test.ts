@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  assignTimes, AUTOPILOT_SLOTS, chooseTopics, readSettings, scoresFromGroups, stockBySystem, type Stock,
+  assignTimes, AUTOPILOT_SLOTS, chooseTopics, looksFinished, pickShowcase, readSettings, showcaseKind, showcaseLanguage, scoresFromGroups, stockBySystem, type Stock,
 } from "../src/domain/autopilot.ts";
 import { dayOf, dayProblems, slotTimes, topicFromText, type PlanEntry, type Topic } from "../src/domain/planner.ts";
 import { MemoryRepository } from "../src/db/repository.ts";
@@ -77,7 +77,7 @@ test("settings are clamped and off by default", () => {
 
 const NOW = Date.parse("2026-12-07T19:00:00Z"); // 1 PM Central, Monday
 
-async function setup(opts: { badSpanish?: boolean; failVideo?: boolean } = {}) {
+async function setup(opts: { badSpanish?: boolean; failVideo?: boolean; finished?: number } = {}) {
   const repo = new MemoryRepository();
   let now = NOW;
   const studio = new Studio(repo, () => new Date(now));
@@ -88,12 +88,13 @@ async function setup(opts: { badSpanish?: boolean; failVideo?: boolean } = {}) {
   };
   const planner = new Planner({ repo, studio, pipeline, now: () => now, metricool: { listScheduled: async () => [] } });
   let n = 0;
-  async function file(system: string, kind: "photo" | "video") {
+  async function file(system: string, kind: "photo" | "video", description = system, score = 80) {
     const m = await studio.registerMedia({ driveFileId: `d${++n}`, name: `${system}-${n}.${kind === "video" ? "mp4" : "jpg"}`, mimeType: kind === "video" ? "video/mp4" : "image/jpeg" });
     await studio.startAnalysis(m.id);
     await studio.setMediaSource(m.id, `src${n}`, kind === "video" ? 15 : 0);
-    await studio.finishAnalysis(m.id, { keep: true, score: 80, description: system, roofSystem: system, reason: null });
+    await studio.finishAnalysis(m.id, { keep: true, score, description, roofSystem: system, reason: null });
   }
+  for (let i = 0; i < (opts.finished ?? 0); i++) await file("metal", "photo", `Finished standing seam metal roof on a home, clean lines, view ${i}`, 90 - i);
   for (const s of ["shingles", "metal"]) for (let i = 0; i < 3; i++) await file(s, "video");
   for (const s of ["shingles", "metal", "stone_coated", "tpo", "gutters", "flat"]) await file(s, "photo");
   const started: { mediaIds: string[]; platforms: Platform[]; angle: string | null; skip?: { platform: Platform; language: Language }[] }[] = [];
@@ -103,6 +104,7 @@ async function setup(opts: { badSpanish?: boolean; failVideo?: boolean } = {}) {
     planner,
     pipeline: {
       pickable: async () => (await repo.listMedia("selected")).map((m) => ({ ...m, similar: 0 })),
+      showcasable: () => repo.listMedia("selected"),
       startPosts: async (input) => {
         started.push(input);
         const out: Post[] = [];
@@ -268,4 +270,68 @@ test("talking points rotate per roof system, so metal reels don't all teach inst
   assert.match(angleFor("metal", "reel", 0), /hail/);
   assert.equal(angleFor("metal", "reel", ANGLES.metal.length), angleFor("metal", "reel", 0));
   for (const t of Object.keys(ANGLES) as Topic[]) assert.ok(angleFor(t, "photo", 3).length <= 300);
+});
+
+// ---------------------------------------------------------------- Instagram showcase (George, Dec 9)
+
+test("showcase: only finished-looking roofs, no damage, crew or tear-off", () => {
+  assert.ok(looksFinished("Finished standing seam metal roof on a two-story home, clean ridge"));
+  assert.ok(looksFinished("Newly installed architectural shingle roof, after photo"));
+  assert.ok(!looksFinished("Crew installing underlayment on a metal roof"));
+  assert.ok(!looksFinished("Finished section next to hail damage"));
+  assert.ok(!looksFinished(null));
+});
+
+test("showcase: takes turns photo EN, reel ES, reel EN, photo ES; a reel is never the Trial Reel language", () => {
+  const days = ["2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11"];
+  assert.deepEqual(days.map((d) => `${showcaseKind(d)} ${showcaseLanguage(d)}`), ["photo en", "reel es", "reel en", "photo es"]);
+  for (const d of days) if (showcaseKind(d) === "reel") assert.notEqual(showcaseLanguage(d), Number(d.slice(-2)) % 2 === 1 ? "en" : "es");
+});
+
+test("showcase: best finished photos of the system with the most, not repeating, falls back to a photo post", () => {
+  const ph = (id: string, roofSystem: string, score: number, description = "Finished roof, clean lines") => ({ id, kind: "photo" as const, roofSystem, score, description, sourceId: "s" + id });
+  const photos = [
+    ph("m1", "metal", 95), ph("m2", "metal", 90), ph("m3", "metal", 85), ph("m4", "metal", 60), ph("m5", "metal", 99, "Torn shingles"),
+    ph("s1", "shingles", 88), ph("t1", "tile", 99),
+  ];
+  const reel = pickShowcase({ day: "2026-12-09", photos, shown: new Set(), lastTopic: null })!;
+  assert.deepEqual(reel, { topic: "metal", kind: "reel", mediaIds: ["m1", "m2", "m3"] });
+  // Metal was last: shingles gets the photo post.
+  assert.deepEqual(pickShowcase({ day: "2026-12-08", photos, shown: new Set(), lastTopic: "metal" }), { topic: "shingles", kind: "photo", mediaIds: ["s1"] });
+  // Reel day without 3 fresh finished photos of one system: a photo post instead.
+  assert.deepEqual(pickShowcase({ day: "2026-12-09", photos, shown: new Set(["m1", "m2"]), lastTopic: null }), { topic: "shingles", kind: "photo", mediaIds: ["s1"] });
+  assert.equal(pickShowcase({ day: "2026-12-09", photos: [ph("t1", "tile", 99)], shown: new Set(), lastTopic: null }), null);
+});
+
+test("showcase in autopilot: one extra Instagram post in one language at its own time, its photos kept out of the other pieces", async () => {
+  try {
+    setConnectedNetworks(["facebook", "tiktok", "youtube", "gmb", "instagram"]);
+    const { autopilot, started, repo } = await setup({ finished: 6 });
+    await autopilot.set({ on: true }, "george");
+    await autopilot.run();
+    const v = await autopilot.view();
+    const show = v.days[0].pieces.find((p) => p.showcase)!;
+    assert.ok(show, JSON.stringify(v.days[0].skipped));
+    // Dec 8: photo post in English, a carousel of the 4 best finished metal photos.
+    assert.equal(show.kind, "photo");
+    assert.equal(show.onlyLang, "en");
+    assert.equal(show.mediaIds.length, 4);
+    assert.equal(fmt(Date.parse(show.at.en!)), "12:25 PM");
+    const s = started.find((x) => x.mediaIds[0] === show.mediaIds[0])!;
+    assert.deepEqual(s.platforms, ["instagram_post"]);
+    assert.match(s.angle!, /finished metal roof/);
+    // 5 roof systems still made; Instagram photo posts stay within 2 a day.
+    assert.equal(v.days[0].pieces.filter((p) => !p.showcase).length, 5);
+    assert.equal(started.filter((x) => x.platforms.includes("instagram_post")).length, 2);
+    for (const p of v.days[0].pieces.filter((p) => !p.showcase)) assert.ok(!p.mediaIds.some((m) => show.mediaIds.includes(m)));
+    await autopilot.run();
+    const ig = (await repo.listPosts()).filter((p) => p.platform === "instagram_post" && p.mediaIds[0] === show.mediaIds[0]);
+    assert.deepEqual(ig.map((p) => [p.language, p.status]), [["en", "scheduled"]]);
+    // Turned off: the next day has none.
+    await autopilot.set({ showcase: false }, "george");
+    await autopilot.build("2026-12-09", await autopilot.settings());
+    assert.ok(!(await autopilot.days())["2026-12-09"]!.pieces.some((p) => p.showcase));
+  } finally {
+    setConnectedNetworks(null);
+  }
 });
