@@ -169,7 +169,7 @@ test("Google Business link comes from the site page list; unknown pages fall bac
   assert.match(p.text, /https:\/\/marvaroofing\.com\/roof-ventilation-mcallen\/\?utm_source=google&utm_medium=organic&utm_campaign=gbp_post&utm_content=studio_en$/);
 });
 
-test("coming back from step 3 keeps reels that worked and redoes only the failed ones", async () => {
+test("coming back from step 3: same clips keep reels that worked; changed clips remake every reel", async () => {
   const h = harness();
   await h.pipeline.tick();
   const [video, photo] = [...(await h.repo.listMedia("selected"))].sort((a) => (a.kind === "video" ? -1 : 1));
@@ -185,10 +185,15 @@ test("coming back from step 3 keeps reels that worked and redoes only the failed
   assert.deepEqual(made, ["en:1"], "one shared English reel; Spanish failed");
   const failed = (await Promise.all(posts.map((p) => h.repo.getPost(p.id)))).filter((p) => p!.error);
   assert.equal(failed.length, 2);
+  // Same pick: the English reel that worked is kept, nothing is remade.
+  const same = await h.pipeline.continuePosts({ postIds: posts.map((p) => p.id), mediaIds: [video!.id], platforms: ["tiktok_video", "youtube_short"], languages: ["en"], angle: null });
+  assert.deepEqual(made, ["en:1"]);
+  assert.ok(same.every((p) => p.mediaRef));
+  // More clips picked (George, Dec 8: "it didn't change anything"): both languages are made with them.
   const again = await h.pipeline.continuePosts({ postIds: posts.map((p) => p.id), mediaIds: [video!.id, photo!.id], platforms: ["tiktok_video", "youtube_short"], languages: ["en", "es"], angle: null });
-  assert.deepEqual(made, ["en:1", "es:2"], "English kept, Spanish made once with the new clips");
+  assert.deepEqual(made.sort(), ["en:1", "en:2", "es:2"], "English remade with the new clips, Spanish made once");
   assert.equal(again.length, 4);
-  assert.ok(again.every((p) => p.mediaRef && !p.error));
+  assert.ok(again.every((p) => p.mediaRef && !p.error && p.mediaIds.length === 2));
 });
 
 test("a finished reel can be redone with more clips; the posts sharing it all get the new one", async () => {

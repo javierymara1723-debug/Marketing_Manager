@@ -519,7 +519,10 @@ export class Pipeline {
     for (const p of existing) {
       const open = ["needs_fix", "ready_for_review"].includes(p.status);
       // A finished reel the person wants redone with these clips: the paid voice is reused, only the edit is new.
-      if (open && p.mediaRef?.startsWith("job:") && input.redoIds?.includes(p.id)) {
+      // Also when the person went Back and changed the clips: a new pick means a new video (George, Dec 8).
+      const picked = new Set(input.mediaIds);
+      const changed = p.mediaIds.length !== picked.size || p.mediaIds.some((id) => !picked.has(id));
+      if (open && p.mediaRef?.startsWith("job:") && (input.redoIds?.includes(p.id) || changed)) {
         const old = p.mediaRef.slice(4);
         if (!this.replaced.has(old)) await this.d.reels?.release?.(old).catch(() => {});
         this.replaced.add(old);
