@@ -16,6 +16,7 @@ import { authUrl, exchangeCode, type OAuthApp } from "../integrations/youtube.ts
 import type { ShortsFinisher } from "../shortsFinisher.ts";
 import type { Performance } from "../performance.ts";
 import type { Autopilot } from "../autopilot.ts";
+import { enabledPlatforms } from "../domain/enabled.ts";
 
 /** Key for the VPS cron that keeps the Studio awake and runs its jobs (only the hash is stored here). */
 const CRON_KEY_SHA256 = "c50ec41852a65342622a70284281ab6079428227be5f6c467acd762b334b87f4";
@@ -37,21 +38,15 @@ export interface AppDeps {
   healthChecks?: () => Promise<Record<string, { ok: boolean; detail: string }>>;
   /** Post and reel numbers from Metricool ("What's working"). Optional so older tests keep working. */
   performance?: Pick<Performance, "collect" | "view">;
+  /** Re-reads which networks are connected in Metricool (Instagram on/off). Optional. */
+  refreshNetworks?: () => Promise<unknown>;
   /** Automatic daily posts per roof system. Optional so older tests keep working. */
   autopilot?: Pick<Autopilot, "view" | "set" | "run">;
   /** YouTube finishing step (Private Shorts -> fixed settings -> Public). Optional. */
   youtube?: { oauth: OAuthApp | null; finisher: Pick<ShortsFinisher, "status" | "run" | "saveToken" | "disconnect"> & Partial<Pick<ShortsFinisher, "replaceText" | "applySettings">> };
 }
 
-/**
- * Off unless ENABLED_PLATFORMS names them: Instagram (not connected in Metricool yet) and LinkedIn
- * (waits for George's OK on the LinkedIn plan, Dec 9). ENABLED_PLATFORMS=... turns platforms on or off.
- */
-export function enabledPlatforms(value = process.env.ENABLED_PLATFORMS): Platform[] {
-  const wanted = (value ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-  if (wanted.length) return PLATFORMS.filter((p) => wanted.includes(p));
-  return PLATFORMS.filter((p) => p !== "instagram_reel" && p !== "linkedin_post");
-}
+export { enabledPlatforms };
 
 const PostInput = z.object({
   mediaIds: z.array(z.string().uuid()).min(1).max(12),
@@ -361,6 +356,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   app.get("/cron/tick", async (req, reply) => {
     const key = String((req.query as { key?: string }).key ?? "");
     if (createHash("sha256").update(key).digest("hex") !== CRON_KEY_SHA256) return reply.code(403).send({ error: "bad key" });
+    await deps.refreshNetworks?.().catch(() => {});
     // Autopilot runs beside the library work, not after it: that work can outlast the app's idle timeout.
     const [youtube, results, , autopilot] = await Promise.all([
       deps.youtube?.finisher.run().catch((err: Error) => ({ error: err.message })) ?? null,

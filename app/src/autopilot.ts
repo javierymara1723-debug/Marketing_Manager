@@ -6,10 +6,11 @@ import type { Repository } from "./db/repository.ts";
 import type { Post, MediaItem } from "./domain/types.ts";
 import type { Language, Platform } from "./domain/rules.ts";
 import { PLATFORM_RULES } from "./domain/platformRules.ts";
+import { enabledPlatforms } from "./domain/enabled.ts";
 import { addDays, dayOf, LEAD_MINUTES, slotTimes, TOPIC_LABEL, type PlanEntry, type Topic } from "./domain/planner.ts";
 import {
-  angleFor, assignTimes, AUTOPILOT_DAYS_KEY, AUTOPILOT_KEY, AUTOPILOT_SLOTS, AUTO_TOPICS, BUILD_FROM_HOUR, chooseTopics, LANGS, LEARN_AFTER_DAYS,
-  MAKING_HOURS, PHOTO_PLATFORMS, TOP_UP_EVERY_MINUTES, TOP_UP_UNTIL_HOUR, platformsWithin, readSettings, REEL_MAX_CLIPS, REEL_PLATFORMS, scoresFromGroups, stockBySystem,
+  angleFor, assignTimes, CAROUSEL_MIN_STOCK, CAROUSEL_PHOTOS, AUTOPILOT_DAYS_KEY, AUTOPILOT_KEY, AUTOPILOT_SLOTS, AUTO_TOPICS, BUILD_FROM_HOUR, chooseTopics, LANGS, LEARN_AFTER_DAYS,
+  MAKING_HOURS, ONE_LANGUAGE_PLATFORMS, onlyLanguage, PHOTO_PLATFORMS, postsPerPiece, TOP_UP_EVERY_MINUTES, TOP_UP_UNTIL_HOUR, platformsWithin, readSettings, REEL_MAX_CLIPS, REEL_PLATFORMS, scoresFromGroups, stockBySystem,
   type AutoDay, type AutoPiece, type AutopilotSettings, type Choice,
 } from "./domain/autopilot.ts";
 
@@ -20,7 +21,7 @@ export interface AutopilotDeps {
   repo: Repository;
   pipeline: {
     pickable(): Promise<(MediaItem & { similar: number })[]>;
-    startPosts(input: { mediaIds: string[]; platforms: Platform[]; languages: Language[]; angle: string | null }): Promise<Post[]>;
+    startPosts(input: { mediaIds: string[]; platforms: Platform[]; languages: Language[]; angle: string | null; skip?: { platform: Platform; language: Language }[] }): Promise<Post[]>;
     mediaState(post: Post): Promise<{ state: "waiting" | "rendering" | "done" | "failed"; error: string | null }>;
     send(postId: string): Promise<Post>;
   };
@@ -147,28 +148,37 @@ export class Autopilot {
     for (const p of have?.pieces ?? [])
       if (p.state === "making")
         for (const lang of LANGS)
-          if (p.at[lang]) lineup.push({ id: `auto-${p.topic}:${lang}`, piece: `auto-${p.topic}`, lang, topic: p.topic, media: p.mediaIds, platforms: p.kind === "reel" ? REEL_PLATFORMS : PHOTO_PLATFORMS, at: Date.parse(p.at[lang]!), fixed: false });
+          if (p.at[lang]) {
+            const platforms = (p.kind === "reel" ? REEL_PLATFORMS : PHOTO_PLATFORMS).filter((x) => !ONE_LANGUAGE_PLATFORMS.includes(x) || !p.onlyLang || p.onlyLang === lang);
+            lineup.push({ id: `auto-${p.topic}:${lang}`, piece: `auto-${p.topic}`, lang, topic: p.topic, media: p.mediaIds, platforms, at: Date.parse(p.at[lang]!), fixed: false });
+          }
     const earliest = now + LEAD_MINUTES * 60e3;
     const free = slotTimes(day, AUTOPILOT_SLOTS).filter((t) => t >= earliest && !lineup.some((e) => Math.abs(e.at! - t) < 30 * 60e3));
     const used = new Map<Platform, number>();
     for (const e of lineup) for (const p of e.platforms) used.set(p, (used.get(p) ?? 0) + 1);
     const caps = Object.fromEntries(Object.entries(PLATFORM_RULES).map(([k, r]) => [k, r.maxPerDay])) as Record<Platform, number>;
 
-    const plan: (Choice & { id: string; media: string[]; platforms: Platform[] })[] = [];
+    const plan: (Choice & { id: string; media: string[]; platforms: Platform[]; onlyLang?: Language })[] = [];
+    const on = enabledPlatforms();
+    let photos = have?.pieces.filter((p) => p.kind === "photo").length ?? 0;
     const taken = new Set<string>(have?.pieces.flatMap((p) => p.mediaIds) ?? []);
     for (const c of picked) {
       const st = stock.get(c.topic)!;
       const media = c.kind === "reel"
         ? st.videos.filter((v) => !taken.has(v.id)).slice(0, REEL_MAX_CLIPS).map((v) => v.id)
-        : st.photos.filter((p) => !taken.has(p.id)).slice(0, 1).map((p) => p.id);
-      const platforms = platformsWithin(c.kind === "reel" ? REEL_PLATFORMS : PHOTO_PLATFORMS, used, caps);
+        : (() => {
+            const fresh = st.photos.filter((p) => !taken.has(p.id));
+            return fresh.slice(0, fresh.length >= CAROUSEL_MIN_STOCK ? CAROUSEL_PHOTOS : 1).map((p) => p.id);
+          })();
+      const platforms = platformsWithin((c.kind === "reel" ? REEL_PLATFORMS : PHOTO_PLATFORMS).filter((p) => on.includes(p)), used, caps, postsPerPiece);
       if (!media.length || !platforms.length) {
         skipped.push({ topic: c.topic, why: !media.length ? "No fresh files left." : "Today's safe number of posts on those platforms is used up." });
         continue;
       }
-      for (const p of platforms) used.set(p, (used.get(p) ?? 0) + 2);
+      for (const p of platforms) used.set(p, (used.get(p) ?? 0) + postsPerPiece(p));
       media.forEach((m) => taken.add(m));
-      plan.push({ ...c, id: `${c.topic}`, media, platforms });
+      const onlyLang = c.kind === "photo" && platforms.some((p) => ONE_LANGUAGE_PLATFORMS.includes(p)) ? onlyLanguage(day, photos++) : undefined;
+      plan.push({ ...c, id: `${c.topic}`, media, platforms, onlyLang });
     }
     // Fewer pieces when the day is too full to keep the posting rules.
     let times = null as ReturnType<typeof assignTimes>;
@@ -182,9 +192,12 @@ export class Autopilot {
     for (const p of plan) {
       const t = times!.get(p.id)!;
       try {
-        const posts = await this.d.pipeline.startPosts({ mediaIds: p.media, platforms: p.platforms, languages: LANGS, angle: angleFor(p.topic, p.kind) });
+        const skip = p.onlyLang
+          ? p.platforms.filter((x) => ONE_LANGUAGE_PLATFORMS.includes(x)).map((platform) => ({ platform, language: (p.onlyLang === "en" ? "es" : "en") as Language }))
+          : undefined;
+        const posts = await this.d.pipeline.startPosts({ mediaIds: p.media, platforms: p.platforms, languages: LANGS, angle: angleFor(p.topic, p.kind), skip });
         record.pieces.push({
-          topic: p.topic, kind: p.kind, mediaIds: p.media, postIds: posts.map((x) => x.id),
+          topic: p.topic, kind: p.kind, mediaIds: p.media, postIds: posts.map((x) => x.id), ...(p.onlyLang ? { onlyLang: p.onlyLang } : {}),
           at: { en: new Date(t.en).toISOString(), es: new Date(t.es).toISOString() }, state: "making", notes: [], startedAt: new Date(this.now()).toISOString(),
         });
       } catch (err) {

@@ -86,11 +86,11 @@ export function batchPrompt(r: BatchRequest): string {
     r.angle ? `\nIdea from the owner: """${r.angle}"""` : "",
     "",
     "Write ONLY the post BODY text. Do NOT write the brand line, phone, website, \"Comment ROOF/Comenta TECHO\" or any hashtags: the app adds those automatically.",
-    want("facebook") ? `- facebook: ${PLATFORM_RULES.facebook_post.writing} End with what a homeowner should ask or check.` : "- facebook: leave both empty.",
+    want("facebook") ? `- facebook: one caption shared by Facebook and Instagram photo posts. ${PLATFORM_RULES.facebook_post.writing} End with what a homeowner should ask or check.` : "- facebook: leave both empty.",
     want("google") ? `- google: ${PLATFORM_RULES.gbp_post.writing}` : "- google: leave both empty.",
     want("linkedin") ? `- linkedin: ${PLATFORM_RULES.linkedin_post.writing}` : "- linkedin: leave both empty.",
     want("reel")
-      ? `- reel: one caption shared by Facebook Reels, TikTok and YouTube Shorts: 1 to 2 punchy sentences, under ${PLATFORM_RULES.tiktok_video.bodyTarget.maxChars} characters, no links, no "comment" requests.`
+      ? `- reel: one caption shared by Facebook Reels, Instagram Reels, TikTok and YouTube Shorts: 1 to 2 punchy sentences, under ${PLATFORM_RULES.tiktok_video.bodyTarget.maxChars} characters, no links, no "comment" requests.`
       : "- reel: leave both empty.",
     `Write each in ${langs}. ${r.languages.length > 1 ? "Spanish is written fresh, not a word-for-word translation. " : ""}Leave any language not listed empty.`,
     `Also pick "link": the ONE page from Marva's site below that best matches this post (exact path from the list). Prefer a specific article or service page over the home page.`,

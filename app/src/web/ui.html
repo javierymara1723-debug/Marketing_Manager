@@ -214,13 +214,14 @@ const LOOK = {
   facebook_reel: { mark: "f", color: "#1877f2", note: "Short video on Facebook" },
   facebook_post: { mark: "f", color: "#1877f2", note: "Photo and text on Facebook" },
   facebook_story: { mark: "f", color: "#6b4fd8", note: "24-hour story, no text" },
+  instagram_post: { mark: "IG", color: "#d62976", note: "Photo and text on Instagram" },
   instagram_reel: { mark: "IG", color: "#d62976", note: "Short video on Instagram" },
   tiktok_video: { mark: "♪", color: "#111111", note: "Short video on TikTok" },
   youtube_short: { mark: "▶", color: "#ff0000", note: "Short video on YouTube" },
   gbp_post: { mark: "G", color: "#34a853", note: "Shows on Google Maps and Search" },
   linkedin_post: { mark: "in", color: "#0a66c2", note: "Company page, for business owners and new hires" },
 };
-const PHOTO_ONLY = ["gbp_post", "linkedin_post"];
+const PHOTO_ONLY = ["gbp_post", "instagram_post", "linkedin_post"];
 const VIDEO_PLATFORMS = ["facebook_reel", "tiktok_video", "youtube_short", "instagram_reel", "facebook_story"];
 const LANGS = { en: "English", es: "Español" };
 const TOPICS = ["Hail damage", "New roof", "Roof repair", "Free inspection", "Before and after", "Our crew at work", "Metal roof", "Storm season"];
@@ -585,7 +586,7 @@ async function step1() {
       if (!w.platforms.length) {
         const enabled = S.meta.platforms.map((p) => p.id);
         const hasVideo = media.some((m) => w.mediaIds.includes(m.id) && m.kind === "video");
-        w.platforms = (hasVideo ? ["facebook_reel", "tiktok_video", "youtube_short"] : ["facebook_post", "gbp_post"]).filter((p) => enabled.includes(p));
+        w.platforms = (hasVideo ? ["facebook_reel", "instagram_reel", "tiktok_video", "youtube_short"] : ["facebook_post", "instagram_post", "gbp_post"]).filter((p) => enabled.includes(p));
       }
       w.hasVideo = media.some((m) => w.mediaIds.includes(m.id) && m.kind === "video");
       // Google Business takes photos only: never offered for a video.

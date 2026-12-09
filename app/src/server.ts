@@ -16,6 +16,7 @@ import { buildApp } from "./web/app.ts";
 import { ShortsFinisher } from "./shortsFinisher.ts";
 import { Performance } from "./performance.ts";
 import { Autopilot } from "./autopilot.ts";
+import { connectedNetworks, setConnectedNetworks } from "./domain/enabled.ts";
 
 function need(name: string): string {
   const v = process.env[name];
@@ -133,10 +134,16 @@ export async function start() {
     results: () => performance.view(28).then((r) => r.groups.topic),
     log: (m) => console.log(`[autopilot] ${m}`),
   });
+  // Instagram is offered only while Metricool shows it connected; read at start and on every tick.
+  const refreshNetworks = () => metricool.connectedNetworks().then(
+    (n) => { setConnectedNetworks(n); return n; },
+    (err) => console.log(`[metricool] connected networks: ${(err as Error).message}`),
+  );
+  await refreshNetworks();
   const users = parseUsers(need("APP_USERS"));
   if (users.size === 0) throw new Error("APP_USERS has no users");
   const app = buildApp({
-    studio, repo, pipeline, users, planner, performance, autopilot,
+    studio, repo, pipeline, users, planner, performance, autopilot, refreshNetworks,
     youtube: { oauth, finisher },
     preview: (ref) => renderer.previewRequest(ref),
     sessionSecret: need("SESSION_SECRET"),
@@ -160,14 +167,20 @@ export async function start() {
           ? { ok: false, detail: `Share with the studio's Google account: ${[...missing, ...(n ? [] : ["MusicForSocial folder"])].join(", ")}` }
           : { ok: true, detail: `intro, outro, logo and ${n} music tracks readable` };
       }, (err) => ({ ok: false, detail: `Share the MusicForSocial and REQUIRED intro/outro folders with the studio's Google account (${String(err.message).slice(0, 80)})` }));
-      return { ...out, renderer: r, vidiq, reelFiles };
+      const nets = connectedNetworks();
+      const instagram = nets === null
+        ? { ok: false, detail: "couldn't read Metricool's connected accounts yet" }
+        : nets.includes("instagram")
+          ? { ok: true, detail: "connected in Metricool; Instagram posts and reels are on" }
+          : { ok: false, detail: `not connected in Metricool (connected: ${nets.join(", ") || "none"}); Instagram is off` };
+      return { ...out, renderer: r, vidiq, reelFiles, instagram };
     },
   });
   const port = Number(process.env.PORT ?? 3000);
   await app.listen({ port, host: "0.0.0.0" });
   console.log(`Marva Social Studio 2 on :${port}`);
   const minutes = Number(process.env.TICK_MINUTES ?? 5);
-  if (minutes > 0) setInterval(() => { void pipeline.tick(); void autopilot.run(); }, minutes * 60e3).unref();
+  if (minutes > 0) setInterval(() => { void refreshNetworks(); void pipeline.tick(); void autopilot.run(); }, minutes * 60e3).unref();
   void pipeline.tick();
   void pipeline.footageReport().catch((err) => console.log(`[pipeline] footage report: ${(err as Error).message}`));
   const ytMinutes = Number(process.env.YOUTUBE_FINISH_MINUTES ?? 30);

@@ -149,6 +149,22 @@ class RendererTest(unittest.TestCase):
         with urllib.request.urlopen(self.c.base + "/out/" + pub["publicUrl"].rsplit("/", 1)[1]) as res:
             self.assertEqual(res.headers["Content-Type"], "image/jpeg")
 
+    def test_photo_publish_instagram_fit(self):
+        # A phone's 3:4 portrait photo is cropped to 4:5; anything already allowed keeps its shape.
+        tall = self.tmp / "tall.jpg"
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=red:size=600x800",
+                        "-frames:v", "1", str(tall)], check=True)
+        status, data = self.c.upload(tall)
+        sid = data["sourceId"]
+        status, pub = self.c.req("POST", f"/sources/{sid}/publish", json.dumps({"fit": "instagram"}).encode())
+        self.assertEqual(status, 200, pub)
+        out = self.r.cfg.data / "out" / pub["publicUrl"].rsplit("/", 1)[1]
+        info = R.probe(out)
+        self.assertEqual((info["width"], info["height"]), (600, 750))
+        status, pub = self.c.req("POST", f"/sources/{sid}/publish", b"")
+        info = R.probe(self.r.cfg.data / "out" / pub["publicUrl"].rsplit("/", 1)[1])
+        self.assertEqual((info["width"], info["height"]), (600, 800))
+
     def test_marva_reel(self):
         v1, v2, img = self.media
         run = lambda *a: subprocess.run(["ffmpeg", "-loglevel", "error", "-y", *a], check=True)  # noqa: E731

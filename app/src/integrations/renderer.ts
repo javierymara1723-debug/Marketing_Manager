@@ -124,10 +124,11 @@ export class RendererClient {
     return this.call<RenderJob>("GET", `/jobs/${encodeURIComponent(jobId)}`);
   }
   /** Makes the finished media of an approved post public: "job:<id>" or "source:<id>". */
-  publishRef(mediaRef: string) {
+  /** fit "instagram": photos are centre-cropped to a shape Instagram accepts (4:5 to 1.91:1). */
+  publishRef(mediaRef: string, fit?: "instagram") {
     const [kind, id] = mediaRef.split(":");
     const path = kind === "job" ? `/jobs/${id}/publish` : `/sources/${id}/publish`;
-    return this.call<{ publicUrl: string }>("POST", path, {}, 120_000).then((d) => d.publicUrl);
+    return this.call<{ publicUrl: string }>("POST", path, fit && kind !== "job" ? { fit } : {}, 120_000).then((d) => d.publicUrl);
   }
 
   /** Signed request for streaming the private preview through the app. */
