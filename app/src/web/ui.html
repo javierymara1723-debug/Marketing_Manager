@@ -481,7 +481,7 @@ async function neighborsView() {
 // office can see what to make more and less of. 1.0x = typical.
 async function resultsView() {
   S.resDays = S.resDays || 28;
-  const [r, L] = await Promise.all([api("GET", `/api/results?days=${S.resDays}`), api("GET", `/api/leads?days=${S.resDays}`).catch(() => null)]);
+  const [r, L, Q] = await Promise.all([api("GET", `/api/results?days=${S.resDays}`), api("GET", `/api/leads?days=${S.resDays}`).catch(() => null), api("GET", "/api/social-inquiries").catch(() => null)]);
   const x = (n) => (n >= 1 ? `${Math.round(n * 10) / 10}×` : `${Math.round(n * 100)}%`);
   const refresh = async (e) => {
     e.target.disabled = true;
@@ -509,6 +509,7 @@ async function resultsView() {
     $("p", { class: "muted small" }, `Numbers from Metricool for Facebook, TikTok and YouTube. Each post is compared with a typical post on the same platform: 1× is typical, 2× is twice the views. Posts younger than 3 days are still growing and aren't compared yet. ${r.lastRun?.at ? `Last read ${fmtWhen(r.lastRun.at)}.` : "Not read yet."}`),
     r.lastRun?.errors?.length ? $("p", { class: "error small" }, `Couldn't read: ${r.lastRun.errors.join(" · ")}`) : null,
     leadsCard(L),
+    inquiriesCard(Q),
     $("div", { class: "card" }, $("h3", {}, "What to do"),
       r.findings.map((f) => $("div", { class: "finding" }, $("span", { class: "tag " + (f.kind === "more" ? "ok" : f.kind === "less" ? "warn" : "") }, f.kind === "more" ? "More" : f.kind === "less" ? "Less" : "Note"), $("span", {}, f.text)))),
     t && $("div", { class: "card" }, $("h3", {}, `The ${t.label} test (${t.start} to ${t.end})`),
@@ -552,6 +553,23 @@ function leadsCard(L) {
     L.byTopic.length ? [$("h3", { style: "margin-top:12px" }, "Leads by roof system"), rows(L.byTopic),
       $("p", { class: "muted small" }, "From people who clicked a Studio link. Autopilot puts these roof systems first: one lead counts as much as a typical post's views.")] : null,
     $("p", { class: "muted small" }, "Phone calls that don't say where they saw us are counted under the receptionist or the office, not a platform."));
+}
+
+// YouTube comments that asked for a quote and went to Marva CRM as leads. Nothing is replied to automatically.
+function inquiriesCard(Q) {
+  if (!Q) return null;
+  const check = async (e) => { e.target.disabled = true; try { const o = await api("POST", "/api/social-inquiries/run"); toast(o.busy ? "Already checking." : `Checked ${o.checked} new comments, sent ${o.sent} to the CRM.`); } catch (err) { toast(err.message); } show(true); };
+  const status = !Q.youtube ? "Connect YouTube first so the Studio can read comments."
+    : !Q.linked ? "Not linked to Marva CRM yet." : `Checked every 30 minutes. ${Q.lastRun ? `Last check ${fmtWhen(Q.lastRun)}.` : "Not checked yet."}`;
+  return $("div", { class: "card" }, $("h3", {}, "Comments asking for a quote"),
+    $("p", { class: "muted small" }, `YouTube comments on Marva's videos that ask for a price, an inspection or a call go to Marva CRM as YouTube leads. Answer them on YouTube and ask for a phone number and address. ${status}`),
+    Q.error ? $("p", { class: "error small" }, Q.error) : null,
+    Q.recent.length ? $("table", {}, $("tr", {}, $("th", {}, "Comment"), $("th", {}, "CRM")),
+      Q.recent.map((i) => $("tr", {}, $("td", {}, $("b", {}, i.author), " ", i.text, $("div", { class: "muted small" }, i.postUrl ? $("a", { href: i.postUrl, target: "_blank", rel: "noopener" }, "Open the video") : null, ` · ${fmtWhen(i.at)}`)),
+        $("td", {}, i.outcome === "sent" ? (i.note || "sent") : $("span", { class: "error" }, i.note || "not sent")))))
+      : $("p", { class: "muted" }, "None yet."),
+    $("p", { class: "muted small" }, "Facebook, Instagram and TikTok comments and messages need those platforms' approval before the Studio can read them."),
+    Q.youtube && Q.linked ? $("button", { class: "btn small", onclick: check }, "Check now") : null);
 }
 
 // ---------------------------------------------------------------- shared bits

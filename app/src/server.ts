@@ -16,6 +16,8 @@ import { buildApp } from "./web/app.ts";
 import { createMarvaSsoClient, ssoClientFor } from "./web/marvaSso.ts";
 import { ShortsFinisher } from "./shortsFinisher.ts";
 import { Leads } from "./leads.ts";
+import { SocialInquiries } from "./socialInquiries.ts";
+import { InquiryVerdict } from "./domain/socialInquiry.ts";
 import { Performance } from "./performance.ts";
 import { Autopilot } from "./autopilot.ts";
 import { LinkedInAutopilot } from "./linkedin.ts";
@@ -133,7 +135,14 @@ export async function start() {
     : null;
   const finisher = new ShortsFinisher({ repo, oauth, secret: need("SESSION_SECRET"), log: (m) => console.log(`[youtube] ${m}`) });
   const performance = new Performance({ repo, metricool, log: (m) => console.log(`[results] ${m}`) });
-  const leads = new Leads({ repo, envSecret: e.CRM_EVENTS_SECRET, log: (m) => console.log(`[leads] ${m}`) });
+  const leads = new Leads({ repo, envSecret: e.CRM_EVENTS_SECRET, envSubscriberId: e.CRM_SUBSCRIBER_ID, log: (m) => console.log(`[leads] ${m}`) });
+  // YouTube comments that ask for a quote become CRM leads (nothing is posted or replied).
+  const inquiries = new SocialInquiries({
+    repo, oauth, secret: need("SESSION_SECRET"),
+    credentials: () => leads.crmCredentials(),
+    classify: (system, prompt) => claude.structured({ system, prompt, schema: InquiryVerdict, maxTokens: 2000, effort: "low" }),
+    log: (m) => console.log(`[inquiries] ${m}`),
+  });
   const autopilot = new Autopilot({
     repo, pipeline, planner,
     results: () => performance.view(28).then((r) => r.groups.topic),
@@ -151,7 +160,7 @@ export async function start() {
   const users = parseUsers(need("APP_USERS"));
   if (users.size === 0) throw new Error("APP_USERS has no users");
   const app = buildApp({
-    studio, repo, pipeline, users, planner, performance, autopilot, linkedin, refreshNetworks, leads, neighbors,
+    studio, repo, pipeline, users, planner, performance, autopilot, linkedin, refreshNetworks, leads, neighbors, inquiries,
     youtube: { oauth, finisher },
     preview: (ref) => renderer.previewRequest(ref),
     sessionSecret: need("SESSION_SECRET"),
