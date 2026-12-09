@@ -13,6 +13,8 @@ export const KEEP_LEADS = 2000;
 export interface LeadsDeps {
   repo: Repository;
   envSecret?: string;
+  /** The CRM event subscriber's id (Settings > Events in the CRM); with the secret it signs requests to the CRM. */
+  envSubscriberId?: string;
   log?: (m: string) => void;
   now?: () => number;
 }
@@ -28,6 +30,14 @@ export class Leads {
     if (this.d.envSecret?.trim()) return this.d.envSecret.trim();
     const s = (await this.d.repo.getSetting(CRM_SECRET_KEY)) as { secret?: string } | null;
     return s?.secret ?? null;
+  }
+
+  /** What the Studio needs to send signed requests to the CRM (social inquiries), or null when not linked. */
+  async crmCredentials(): Promise<{ subscriberId: string; secret: string } | null> {
+    const secret = await this.secret();
+    const saved = (await this.d.repo.getSetting(CRM_SECRET_KEY)) as { subscriberId?: string } | null;
+    const subscriberId = this.d.envSubscriberId?.trim() || saved?.subscriberId || "";
+    return secret && subscriberId ? { subscriberId, secret } : null;
   }
 
   async list(): Promise<Lead[]> {
@@ -58,10 +68,13 @@ export class Leads {
     return { status: 200, body: { ok: true, duplicate: !added } };
   }
 
-  async connect(secret: string, actor: string): Promise<void> {
+  async connect(secret: string, actor: string, subscriberId?: string): Promise<void> {
     const s = secret.trim();
     if (!/^[A-Za-z0-9_\-+/=.]{16,200}$/.test(s)) throw new Error("That doesn't look like the CRM's receiver secret. Copy it again from the CRM.");
-    await this.d.repo.setSetting(CRM_SECRET_KEY, { secret: s, at: new Date(this.now()).toISOString() }, actor);
+    const id = subscriberId?.trim() ?? "";
+    if (id && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new Error("That doesn't look like the CRM receiver's id.");
+    const old = (await this.d.repo.getSetting(CRM_SECRET_KEY)) as { subscriberId?: string } | null;
+    await this.d.repo.setSetting(CRM_SECRET_KEY, { secret: s, subscriberId: id || old?.subscriberId || undefined, at: new Date(this.now()).toISOString() }, actor);
   }
 
   async view(days = 28): Promise<LeadSummary> {

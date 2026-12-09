@@ -19,6 +19,7 @@ import type { Performance } from "../performance.ts";
 import type { Autopilot } from "../autopilot.ts";
 import type { LinkedInAutopilot } from "../linkedin.ts";
 import type { Leads } from "../leads.ts";
+import type { SocialInquiries } from "../socialInquiries.ts";
 import type { Neighbors } from "../neighbors.ts";
 import { CHANNELS } from "../domain/neighbors.ts";
 import { enabledPlatforms } from "../domain/enabled.ts";
@@ -53,6 +54,7 @@ export interface AppDeps {
   linkedin?: Pick<LinkedInAutopilot, "view" | "set" | "run">;
   /** Leads from Marva CRM (signed lead.created events). Optional. */
   leads?: Pick<Leads, "receive" | "connect" | "view">;
+  inquiries?: Pick<SocialInquiries, "run" | "view">;
   /** Neighbors page: finds local roof conversations and writes replies a person posts. Optional. */
   neighbors?: Pick<Neighbors, "view" | "addGroup" | "removeGroup" | "addFeed" | "removeFeed" | "scan" | "draft" | "posted" | "mark">;
   /** YouTube finishing step (Private Shorts -> fixed settings -> Public). Optional. */
@@ -389,10 +391,13 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   });
   app.post("/api/leads/connect", async (req) => {
     if (!deps.leads) throw new RuleError("Leads aren't set up.");
-    const { secret } = z.object({ secret: z.string().min(1).max(300) }).parse(req.body);
-    try { await deps.leads.connect(secret, userOf(req) ?? "unknown"); } catch (err) { throw new RuleError((err as Error).message); }
+    const { secret, subscriberId } = z.object({ secret: z.string().min(1).max(300), subscriberId: z.string().max(60).optional() }).parse(req.body);
+    try { await deps.leads.connect(secret, userOf(req) ?? "unknown", subscriberId); } catch (err) { throw new RuleError((err as Error).message); }
     return { ok: true };
   });
+  // YouTube comments asking for a quote, sent to the CRM as leads.
+  app.get("/api/social-inquiries", async (_req, reply) => (deps.inquiries ? deps.inquiries.view() : reply.code(404).send({ error: "Not set up." })));
+  app.post("/api/social-inquiries/run", async (_req, reply) => (deps.inquiries ? (await deps.inquiries.run(true)) ?? { busy: true } : reply.code(404).send({ error: "Not set up." })));
   // The CRM's signed event deliveries. Outside /api (no sign-in): the signature is the check, so the raw body is kept.
   app.register(async (scope) => {
     scope.addContentTypeParser("application/json", { parseAs: "string" }, (_req, body, done) => done(null, body));
@@ -435,15 +440,16 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     if (createHash("sha256").update(key).digest("hex") !== CRON_KEY_SHA256) return reply.code(403).send({ error: "bad key" });
     await deps.refreshNetworks?.().catch(() => {});
     // Autopilot runs beside the library work, not after it: that work can outlast the app's idle timeout.
-    const [youtube, results, , autopilot, linkedin, neighbors] = await Promise.all([
+    const [youtube, results, , autopilot, linkedin, neighbors, inquiries] = await Promise.all([
       deps.youtube?.finisher.run().catch((err: Error) => ({ error: err.message })) ?? null,
       deps.performance?.collect().catch((err: Error) => ({ error: err.message })) ?? null,
       deps.pipeline.tick().catch(() => {}),
       deps.autopilot?.run().catch((err: Error) => ({ error: err.message })) ?? null,
       deps.linkedin?.run().catch((err: Error) => ({ error: err.message })) ?? null,
       deps.neighbors?.scan().catch((err: Error) => ({ error: err.message })) ?? null,
+      deps.inquiries?.run().catch((err: Error) => ({ error: err.message })) ?? null,
     ]);
-    return { ok: true, at: new Date().toISOString(), youtube, results, autopilot, linkedin, neighbors };
+    return { ok: true, at: new Date().toISOString(), youtube, results, autopilot, linkedin, neighbors, inquiries };
   });
 
   app.get("/api/linkedin", async (_req, reply) => (deps.linkedin ? deps.linkedin.view() : reply.code(404).send({ error: "LinkedIn isn't set up." })));

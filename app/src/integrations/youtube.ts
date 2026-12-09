@@ -1,8 +1,9 @@
 // YouTube Data API v3 with Marva's own Google sign-in (OAuth, offline access).
-// Only reads Marva's uploads and updates their title, description, tags, category,
-// made-for-kids and privacy. Never uploads or deletes.
+// Only reads Marva's uploads and the comments on them, and updates their title, description, tags, category,
+// made-for-kids and privacy. Never uploads, deletes or posts comments.
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import type { YoutubeVideo } from "../domain/shortsFinish.ts";
+import type { SocialComment } from "../domain/socialInquiry.ts";
 
 const API = "https://www.googleapis.com/youtube/v3";
 export const YOUTUBE_SCOPE = "https://www.googleapis.com/auth/youtube";
@@ -107,6 +108,34 @@ export class YoutubeClient {
     const c = d.items?.[0];
     if (!c) throw new Error("This Google account has no YouTube channel.");
     return { id: c.id, title: c.snippet?.title ?? "", uploads: c.contentDetails.relatedPlaylists.uploads };
+  }
+
+  /** Newest top-level comments on any of the channel's videos (read only), newest first, minus the channel's own. */
+  async recentComments(channelId: string, max = 100): Promise<SocialComment[]> {
+    const d = await this.call("GET", `/commentThreads?part=snippet&allThreadsRelatedToChannelId=${encodeURIComponent(channelId)}&order=time&textFormat=plainText&maxResults=${Math.min(max, 100)}`);
+    const out: SocialComment[] = [];
+    for (const t of d.items ?? []) {
+      const c = t.snippet?.topLevelComment?.snippet;
+      if (!c || c.authorChannelId?.value === channelId) continue;
+      const videoId = t.snippet?.videoId ?? c.videoId ?? "";
+      out.push({
+        id: String(t.snippet?.topLevelComment?.id ?? t.id), platform: "youtube",
+        author: String(c.authorDisplayName ?? ""), authorUrl: String(c.authorChannelUrl ?? ""), authorChannelId: String(c.authorChannelId?.value ?? ""),
+        text: String(c.textOriginal ?? c.textDisplay ?? ""), postId: videoId,
+        postUrl: videoId ? `https://www.youtube.com/watch?v=${videoId}` : "", postTitle: "", publishedAt: String(c.publishedAt ?? ""),
+      });
+    }
+    return out;
+  }
+
+  /** Titles for a set of video ids (for the comments' posts). */
+  async titles(ids: string[]): Promise<Map<string, string>> {
+    const m = new Map<string, string>();
+    for (let i = 0; i < ids.length; i += 50) {
+      const d = await this.call("GET", `/videos?part=snippet&id=${ids.slice(i, i + 50).map(encodeURIComponent).join(",")}`);
+      for (const v of d.items ?? []) m.set(v.id, v.snippet?.title ?? "");
+    }
+    return m;
   }
 
   /** The newest uploads (any privacy), with the details the finishing step needs. */
