@@ -18,6 +18,7 @@ import type { ShortsFinisher } from "../shortsFinisher.ts";
 import type { Performance } from "../performance.ts";
 import type { Autopilot } from "../autopilot.ts";
 import type { LinkedInAutopilot } from "../linkedin.ts";
+import type { Leads } from "../leads.ts";
 import { enabledPlatforms } from "../domain/enabled.ts";
 
 /** Key for the VPS cron that keeps the Studio awake and runs its jobs (only the hash is stored here). */
@@ -48,6 +49,8 @@ export interface AppDeps {
   autopilot?: Pick<Autopilot, "view" | "set" | "run">;
   /** LinkedIn company page posts, Tue to Fri (George, Dec 9). Optional. */
   linkedin?: Pick<LinkedInAutopilot, "view" | "set" | "run">;
+  /** Leads from Marva CRM (signed lead.created events). Optional. */
+  leads?: Pick<Leads, "receive" | "connect" | "view">;
   /** YouTube finishing step (Private Shorts -> fixed settings -> Public). Optional. */
   youtube?: { oauth: OAuthApp | null; finisher: Pick<ShortsFinisher, "status" | "run" | "saveToken" | "disconnect"> & Partial<Pick<ShortsFinisher, "replaceText" | "applySettings">> };
 }
@@ -372,6 +375,28 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   app.post("/api/results/refresh", async () => {
     if (!deps.performance) throw new RuleError("Results aren't set up.");
     return (await deps.performance.collect(true)) ?? { saved: 0, errors: ["A read is already running. Try again in a minute."] };
+  });
+
+  // Leads from Marva CRM: what "What's working" counts per platform and topic.
+  app.get("/api/leads", async (req) => {
+    if (!deps.leads) throw new RuleError("Leads aren't set up.");
+    const { days } = z.object({ days: z.coerce.number().int().min(7).max(90).default(28) }).parse(req.query);
+    return deps.leads.view(days);
+  });
+  app.post("/api/leads/connect", async (req) => {
+    if (!deps.leads) throw new RuleError("Leads aren't set up.");
+    const { secret } = z.object({ secret: z.string().min(1).max(300) }).parse(req.body);
+    try { await deps.leads.connect(secret, userOf(req) ?? "unknown"); } catch (err) { throw new RuleError((err as Error).message); }
+    return { ok: true };
+  });
+  // The CRM's signed event deliveries. Outside /api (no sign-in): the signature is the check, so the raw body is kept.
+  app.register(async (scope) => {
+    scope.addContentTypeParser("application/json", { parseAs: "string" }, (_req, body, done) => done(null, body));
+    scope.post("/hooks/crm-events", async (req, reply) => {
+      if (!deps.leads) return reply.code(503).send({ error: "Leads aren't set up." });
+      const r = await deps.leads.receive(req.headers as Record<string, unknown>, typeof req.body === "string" ? req.body : "");
+      return reply.code(r.status).send(r.body);
+    });
   });
 
   // Hostinger stops the app after a few idle minutes, so timers alone don't run overnight.

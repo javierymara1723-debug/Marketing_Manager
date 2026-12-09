@@ -2,6 +2,7 @@
 // Spanish), and on every tick it sends finished pieces to Metricool. A post that fails any check
 // (Texas insurance law, platform rules, Spanish words) or whose video fails is held back, never sent.
 // George turned approval off for these on Dec 6 2026 ("created and posted to Metricool automatically").
+import { withLeads } from "./domain/leads.ts";
 import type { Repository } from "./db/repository.ts";
 import type { Post, MediaItem } from "./domain/types.ts";
 import type { Language, Platform } from "./domain/rules.ts";
@@ -33,6 +34,8 @@ export interface AutopilotDeps {
   };
   /** "What's working" topic groups, for the learning phase. Optional. */
   results?: () => Promise<{ label: string; posts: number; score: number }[]>;
+  /** CRM leads per roof system (from Studio links). Leads weigh more than views. Optional. */
+  leadsByTopic?: () => Promise<Partial<Record<Topic, number>>>;
   log?: (m: string) => void;
   now?: () => number;
 }
@@ -135,6 +138,8 @@ export class Autopilot {
     let scores: Partial<Record<Topic, number>> | null = null;
     if (s.since && now - Date.parse(s.since) >= LEARN_AFTER_DAYS * 86400e3 && this.d.results)
       scores = scoresFromGroups(await this.d.results().catch(() => []));
+    // Leads count from day one: a roof system that brought CRM leads moves up (one lead = one typical post's views).
+    if (this.d.leadsByTopic) scores = withLeads(scores, await this.d.leadsByTopic().catch(() => ({})));
     const pickable = await this.d.pipeline.pickable();
     const stock = stockBySystem(pickable);
     const kept = have?.pieces.filter((p) => p.state !== "held" && !p.showcase) ?? [];
