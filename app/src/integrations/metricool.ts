@@ -152,10 +152,13 @@ export const COVER_PLATFORMS: readonly Platform[] = ["tiktok_video", "instagram_
  * Where a reel's cover is taken from: just after the "¡Qué dice mi gente!" intro, on the first roof shot
  * with the hook on screen (George, Dec 9: TikTok showed blank white covers from the intro's first frame).
  */
-export function reelCoverMs(introSeconds: number | null | undefined): number {
+export function reelCoverMs(introSeconds: number | null | undefined, platform?: Platform): number {
   const intro = introSeconds && introSeconds > 0 && introSeconds < 10 ? introSeconds : 2;
-  return Math.round((intro + 0.8) * 1000);
+  // George (Dec 9): posts must not all show the same frame. Each platform takes its cover from a
+  // different shot (cuts are about 2 s apart), so the same reel doesn't look identical across feeds.
+  return Math.round((intro + (COVER_STEP[platform ?? "tiktok_video"] ?? 0.8)) * 1000);
 }
+const COVER_STEP: Partial<Record<Platform, number>> = { tiktok_video: 0.8, youtube_short: 3.0, facebook_reel: 5.2, instagram_reel: 7.4 };
 
 export function buildPayload(post: Post, now: Date, extra: { media?: string[]; altText?: string[]; coverMs?: number } = {}): Record<string, unknown> {
   if (!post.mediaUrl) throw new Error("Post has no media URL.");
@@ -337,7 +340,7 @@ export async function sendApproved(
     }
     const now = (deps.now ?? (() => new Date()))();
     const cover = ready.mediaRef?.startsWith("job:") && COVER_PLATFORMS.includes(ready.platform)
-      ? reelCoverMs(((await deps.repo.getSetting("reel_kit").catch(() => null)) as { intro?: { seconds?: number } } | null)?.intro?.seconds)
+      ? reelCoverMs(((await deps.repo.getSetting("reel_kit").catch(() => null)) as { intro?: { seconds?: number } } | null)?.intro?.seconds, ready.platform)
       : undefined;
     let id: string;
     try {

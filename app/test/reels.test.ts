@@ -263,3 +263,28 @@ test("a reel from photos only shows each photo more than once, never twice in a 
   // Two photos are too few for a reel: it asks for more.
   assert.throws(() => pickShots(media.slice(0, 2), needs, "en", [], NOW), FootageError);
 });
+
+test("English and Spanish made side by side by the Studio (live-reel list taken before either finished) never open on the same frame", async () => {
+  // George, Dec 9: every post of a reel pair started on the same frame. The Studio makes both languages at once
+  // and hands each the live-reel list from before either existed, so Spanish never saw the English shots.
+  const h = deps();
+  const maker = new ReelMaker(h.d);
+  const media = [mk("video", 30, 1), mk("video", 30, 2), mk("video", 30, 3)];
+  const live = new Set<string>();
+  await Promise.all([
+    maker.make({ media, language: "en", caption: "one", hook: "", guide: "", liveJobs: live }),
+    maker.make({ media, language: "es", caption: "uno", hook: "", guide: "", liveJobs: live }),
+  ]);
+  const [a, b] = h.plans;
+  assert.notEqual(`${a!.shots[0]!.sourceId}@${a!.shots[0]!.start}`, `${b!.shots[0]!.sourceId}@${b!.shots[0]!.start}`, "same opening frame");
+  assert.notEqual(a!.shots[0]!.sourceId, b!.shots[0]!.sourceId, "with 3 clips the opening clip itself differs");
+  assert.notDeepEqual(a!.shots.map((s) => s.sourceId), b!.shots.map((s) => s.sourceId), "same clip order");
+  const usage = h.settings.get("clip_usage") as ClipUse[];
+  assert.ok(!sameMix(usage.filter((u) => u.language === "es"), usage.filter((u) => u.language === "en")));
+});
+
+test("the backup check catches a repeated opening shot", () => {
+  const u = (driveId: string, start: number): ClipUse => ({ driveId, language: "en", start, end: start + 2, at: NOW.toISOString() });
+  assert.ok(sameMix([u("d1", 0.2), u("d2", 5)], [u("d1", 1.0), u("d3", 9)]));
+  assert.ok(!sameMix([u("d2", 0.2), u("d1", 5)], [u("d1", 0.2), u("d3", 9)]));
+});

@@ -161,7 +161,7 @@ test("reels get a cover frame after the intro, not the first frame; a refused co
   await a.repo.setSetting("reel_kit", { intro: { seconds: 2.4 } });
   const sent: any[] = [];
   await sendApproved({ ...a, metricool: { createPost: async (p) => (sent.push(p), "55") }, now: () => now }, a.post.id);
-  assert.equal(sent[0].videoCoverMilliseconds, 3200);
+  assert.equal(sent[0].videoCoverMilliseconds, 5400, "YouTube takes its cover from a later shot than TikTok");
   assert.equal((buildPayload(a.post, now) as any).videoCoverMilliseconds, undefined);
   // Metricool refuses the cover: sent again without it.
   const b = await approvedPost();

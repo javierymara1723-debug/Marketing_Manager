@@ -133,11 +133,16 @@ const PHOTO_MOTIONS: MarvaReelPlan["shots"][number]["motion"][] = ["pushin", "pa
 const overlaps = (a: number, b: number, c: number, d: number) => a < d && c < b;
 
 /** True when two reels show the same clips in the same order from (almost) the same spots: one would look like a copy of the other. */
+/** A reel made this recently is still being finished: it holds its footage even before a post points at it. */
+const RECENT_MS = 30 * 60e3;
+
 export function sameMix(a: ClipUse[], b: ClipUse[]): boolean {
   const seq = (x: ClipUse[]) => x.filter((u) => u.end > u.start);
   const [p, q] = [seq(a), seq(b)];
   const n = Math.min(p.length, q.length);
   if (!n) return false;
+  // Same opening shot (same clip, nearly the same spot): the two reels start on the same frame.
+  if (p[0]!.driveId === q[0]!.driveId && Math.abs(p[0]!.start - q[0]!.start) < 3) return true;
   let same = 0;
   for (let i = 0; i < n; i++) if (p[i]!.driveId === q[i]!.driveId && Math.abs(p[i]!.start - q[i]!.start) < 1) same++;
   return same >= Math.ceil(n / 2);
@@ -361,7 +366,13 @@ export class ReelMaker {
     const release = await this.lock();
     try {
     const fresh = await this.liveUsage();
-    const usage = input.liveJobs ? fresh.filter((u) => !u.pending || !u.job || input.liveJobs!.has(u.job)) : fresh;
+    // The live-reel list was taken before this reel waited its turn: the other language's reel made in the last
+    // few minutes (this same post, made side by side) always counts, or its mix would be repeated.
+    // (Same-language remakes still free their footage.)
+    const recent = this.now().getTime() - RECENT_MS;
+    const usage = input.liveJobs
+      ? fresh.filter((u) => !u.pending || !u.job || input.liveJobs!.has(u.job) || (u.language !== language && Date.parse(u.at) >= recent))
+      : fresh;
     const twin = twinOf(usage, media, language, this.now());
     const { shots, used } = pickShots(media, needs, language, usage, this.now(), twin);
     const plan: MarvaReelPlan = {
