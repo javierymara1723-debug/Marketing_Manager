@@ -563,7 +563,8 @@ function inquiriesCard(Q) {
     : !Q.linked ? "Not linked to Marva CRM yet." : `Checked every 30 minutes. ${Q.lastRun ? `Last check ${fmtWhen(Q.lastRun)}.` : "Not checked yet."}`;
   return $("div", { class: "card" }, $("h3", {}, "Comments asking for a quote"),
     $("p", { class: "muted small" }, `YouTube comments on Marva's videos that ask for a price, an inspection or a call go to Marva CRM as YouTube leads. Answer them on YouTube and ask for a phone number and address. ${status}`),
-    Q.error ? $("p", { class: "error small" }, Q.error) : null,
+    Q.error ? $("p", { class: "error small" }, /scope/i.test(Q.error) ? "YouTube needs one more permission to read comments. Click Reconnect YouTube and approve it." : Q.error) : null,
+    Q.error && /scope|sign-in/i.test(Q.error) ? $("a", { class: "btn primary small", href: "/youtube/connect" }, "Reconnect YouTube") : null,
     Q.recent.length ? $("table", {}, $("tr", {}, $("th", {}, "Comment"), $("th", {}, "CRM")),
       Q.recent.map((i) => $("tr", {}, $("td", {}, $("b", {}, i.author), " ", i.text, $("div", { class: "muted small" }, i.postUrl ? $("a", { href: i.postUrl, target: "_blank", rel: "noopener" }, "Open the video") : null, ` · ${fmtWhen(i.at)}`)),
         $("td", {}, i.outcome === "sent" ? (i.note || "sent") : $("span", { class: "error" }, i.note || "not sent")))))

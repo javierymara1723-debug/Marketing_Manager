@@ -6,7 +6,8 @@ import type { YoutubeVideo } from "../domain/shortsFinish.ts";
 import type { SocialComment } from "../domain/socialInquiry.ts";
 
 const API = "https://www.googleapis.com/youtube/v3";
-export const YOUTUBE_SCOPE = "https://www.googleapis.com/auth/youtube";
+// youtube.force-ssl is what Google asks for to read comments (Dec 9: YouTube comment leads). The Studio never posts comments.
+export const YOUTUBE_SCOPE = "https://www.googleapis.com/auth/youtube https://www.googleapis.com/auth/youtube.force-ssl";
 
 export interface OAuthApp {
   clientId: string;
