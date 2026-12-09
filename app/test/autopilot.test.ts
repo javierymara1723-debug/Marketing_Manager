@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  assignTimes, AUTOPILOT_SLOTS, chooseTopics, looksFinished, pickShowcase, readSettings, showcaseKind, showcaseLanguage, scoresFromGroups, stockBySystem, type Stock,
+  angleFor, assignTimes, AUTOPILOT_SLOTS, chooseTopics, cityFor, looksFinished, pickShowcase, readSettings, showcaseKind, showcaseLanguage, scoresFromGroups, stockBySystem, type Stock,
 } from "../src/domain/autopilot.ts";
 import { dayOf, dayProblems, slotTimes, topicFromText, type PlanEntry, type Topic } from "../src/domain/planner.ts";
 import { MemoryRepository } from "../src/db/repository.ts";
@@ -269,7 +269,7 @@ test("talking points rotate per roof system, so metal reels don't all teach inst
   assert.equal(seen.size, ANGLES.metal.length);
   assert.match(angleFor("metal", "reel", 0), /hail/);
   assert.equal(angleFor("metal", "reel", ANGLES.metal.length), angleFor("metal", "reel", 0));
-  for (const t of Object.keys(ANGLES) as Topic[]) assert.ok(angleFor(t, "photo", 3).length <= 300);
+  for (const t of Object.keys(ANGLES) as Topic[]) assert.ok(angleFor(t, "photo", 3, "Rio Grande City").length <= 450 && angleFor(t, "photo", 3, "Rio Grande City").endsWith("unless the facts say so."));
 });
 
 // ---------------------------------------------------------------- Instagram showcase (George, Dec 9)
@@ -334,4 +334,11 @@ test("showcase in autopilot: one extra Instagram post in one language at its own
   } finally {
     setConnectedNetworks(null);
   }
+});
+
+test("Valley cities take turns: each piece of a day names a different city, the next day moves on", () => {
+  const day = ["2026-12-10", "2026-12-10", "2026-12-10", "2026-12-10", "2026-12-10"].map((d, i) => cityFor(d, i));
+  assert.equal(new Set(day).size, 5);
+  assert.notEqual(cityFor("2026-12-11", 0), cityFor("2026-12-10", 0));
+  assert.match(angleFor("metal", "photo", 0, "Pharr"), /Name Pharr .* first line/);
 });
