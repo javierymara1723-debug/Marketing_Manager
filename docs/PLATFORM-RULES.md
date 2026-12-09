@@ -58,6 +58,7 @@ Metricool. A post that breaks a rule can't be approved or sent.
 - Trial Reels: one language a day (English on odd dates, Spanish on even) goes out as TRIAL_REEL, shown to non-followers first. Metricool drafts are never trials.
 - Carousels: a photo post sends every photo picked (up to 10) on Instagram and Facebook; Autopilot picks 4 photos when a roof system has 8 or more fresh ones, else 1. Google Business keeps one photo.
 - Alt text on every Instagram photo, from what the AI saw in it (up to 100 characters).
+- Showcase (George, Dec 9): one extra Instagram post a day from the best finished shingle, metal or commercial roof photos (score 70+, the AI description says finished, nothing about damage, crew or tear-off). It takes turns: photo post EN, photo reel ES, photo reel EN, photo post ES (a reel never in that day's Trial Reel language). Its own time (12:25 PM, else 8:15 PM or 9:40 AM), counted first in Instagram's daily limit. A photo is shown again only after 60 days. Photo reels show 3-6 photos, each again with a new motion. Switch: Autopilot page, "Instagram showcase".
 - George approved this plan Dec 8 2026 ("Yes, the full plan").
 - Autopilot: reels in English and Spanish (2 reels = 4 posts a day); photo posts in ONE language each, alternating, at most 2 a day, so the grid never shows the same photo twice.
 

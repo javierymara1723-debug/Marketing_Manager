@@ -126,6 +126,10 @@ const BODY_STYLE: [MarvaReelPlan["shots"][number]["motion"], 0.5 | 1, boolean][]
   ["pushin", 0.5, false], ["panleft", 0.5, false], ["punch", 1, true], ["pushin", 1, false], ["panright", 0.5, false],
 ];
 
+/** Photos a reel may be made of when there's no video (each is shown more than once). */
+export const PHOTO_REEL_MIN = 3;
+const PHOTO_MOTIONS: MarvaReelPlan["shots"][number]["motion"][] = ["pushin", "panleft", "pullout", "panright", "punchin"];
+
 const overlaps = (a: number, b: number, c: number, d: number) => a < d && c < b;
 
 /** True when two reels show the same clips in the same order from (almost) the same spots: one would look like a copy of the other. */
@@ -230,7 +234,14 @@ export function pickShots(
       if (pick) break;
     }
     if (!pick) {
-      const p = photos.find((ph) => !used.some((u) => u.driveId === ph.driveFileId));
+      // Photos fill in after video, each once. A reel made only of photos (the Instagram showcase,
+      // George Dec 9) may show each again, never twice in a row and with another motion each time.
+      const times = (ph: MediaItem) => used.filter((u) => u.driveId === ph.driveFileId).length;
+      const last = shots.at(-1)?.sourceId;
+      const again = photos.length >= PHOTO_REEL_MIN && !videos.length
+        ? [...photos].filter((ph) => ph.sourceId !== last).sort((a, b) => times(a) - times(b))[0]
+        : undefined;
+      const p = photos.find((ph) => !used.some((u) => u.driveId === ph.driveFileId)) ?? again;
       if (!p) {
         const need = Math.round(needs.reduce((n, x) => n + x.seconds * x.speed + 0.4, 0));
         const f = footageLeft(media, language, usage, now);
@@ -240,7 +251,10 @@ export function pickShots(
           `needs ${need}s in ${needs.length} shots; ${f.detail}`,
         );
       }
-      pick = { sourceId: p.sourceId!, start: 0, speed: need.speed, motion: need.motion === "punch" ? "punchin" : need.motion, flash: need.flash };
+      const before = shots.filter((x) => x.sourceId === p.sourceId).map((x) => x.motion);
+      const want = need.motion === "punch" ? "punchin" : need.motion;
+      const motion = before.includes(want) ? PHOTO_MOTIONS.find((m) => !before.includes(m)) ?? want : want;
+      pick = { sourceId: p.sourceId!, start: 0, speed: need.speed, motion, flash: need.flash };
       used.push({ driveId: p.driveFileId, language, start: 0, end: 0, at: now.toISOString() });
     }
     shots.push(pick);

@@ -59,13 +59,15 @@ export interface AutopilotSettings {
   on: boolean;
   topicsPerDay: number;
   reelsPerDay: number;
+  /** One Instagram showcase a day from finished-roof photos (see pickShowcase). */
+  showcase: boolean;
   /** When it was last turned on (ISO), for the learning phase. */
   since: string | null;
   changedBy: string | null;
   changedAt: string | null;
 }
 
-export const DEFAULT_SETTINGS: AutopilotSettings = { on: false, topicsPerDay: 5, reelsPerDay: 2, since: null, changedBy: null, changedAt: null };
+export const DEFAULT_SETTINGS: AutopilotSettings = { on: false, topicsPerDay: 5, reelsPerDay: 2, showcase: true, since: null, changedBy: null, changedAt: null };
 
 export function readSettings(v: unknown): AutopilotSettings {
   const o = (v && typeof v === "object" ? v : {}) as Partial<AutopilotSettings>;
@@ -75,6 +77,7 @@ export function readSettings(v: unknown): AutopilotSettings {
     on: o.on === true,
     topicsPerDay,
     reelsPerDay: Math.min(topicsPerDay, n(o.reelsPerDay, DEFAULT_SETTINGS.reelsPerDay, 5)),
+    showcase: o.showcase !== false,
     since: typeof o.since === "string" ? o.since : null,
     changedBy: typeof o.changedBy === "string" ? o.changedBy : null,
     changedAt: typeof o.changedAt === "string" ? o.changedAt : null,
@@ -93,6 +96,8 @@ export interface AutoPiece {
   state: PieceState;
   /** Photo pieces: the one language Instagram gets (see ONE_LANGUAGE_PLATFORMS). */
   onlyLang?: Language;
+  /** The daily Instagram showcase of finished roofs (one language, Instagram only, on top of the systems). */
+  showcase?: boolean;
   /** Why something was held back, in plain words. */
   notes: string[];
   startedAt: string;
@@ -354,4 +359,83 @@ export function angleFor(topic: Topic, kind: "reel" | "photo", n = 0): string {
   const list = ANGLES[topic];
   const point = list[((n % list.length) + list.length) % list.length];
   return `${lead} about ${what[topic]}. Main point: ${point}. Tie it to what the photos or video show; if they don't fit, pick another point (not install order).`.slice(0, 300);
+}
+
+// ---------------------------------------------------------------- Instagram showcase
+
+/*
+ * Instagram showcase (George, Dec 9 2026): "regular posts on Instagram with some of the more finished
+ * roofs images ... the best polished ones, either shingles, metal, commercial. Create posts that are
+ * only the image ... We can still do voiceover and music."
+ * One extra Instagram piece a day, in one language: a photo post (carousel when there are enough
+ * finished photos) or a photo reel (the photos with slow zooms and pans, voice and music). It's on top of the roof-system pieces, at its own time, so it takes no one's slot.
+ */
+export const SHOWCASE_TOPICS: Topic[] = ["shingles", "metal", "flat", "tpo"];
+/** Tried in order; the first that keeps the posting rules is used. */
+export const SHOWCASE_SLOTS = ["12:25", "20:15", "09:40"];
+/** A photo is shown again only after this many days. */
+export const SHOWCASE_REUSE_DAYS = 60;
+/** Quality bar from the selection step (0-100). */
+export const SHOWCASE_MIN_SCORE = 70;
+/** Photos in a showcase reel: fewer looks like a slideshow of one picture. */
+export const SHOWCASE_REEL_MIN = 3;
+export const SHOWCASE_REEL_MAX = 6;
+
+const FINISHED = /\b(finished|complete[d]?|completed|new(ly)?[ -]?(installed|install|roof|replaced)|brand[- ]new|clean|final|polished|after\b)/i;
+const NOT_FINISHED = /\b(damage[d]?|torn|tear[- ]?off|tearing|missing|rot(ted|ten)?|leak|leaking|underlayment|felt|decking|plywood|osb|in progress|partially|removing|removal|old roof|debris|dumpster|tarp|crew|worker|workers|installer|ladder|harness|hail hits?|stain|before\b|nails? on)/i;
+
+/** True when the AI's description says the roof is finished, with nothing that spoils the picture. */
+export function looksFinished(description: string | null): boolean {
+  if (!description) return false;
+  return FINISHED.test(description) && !NOT_FINISHED.test(description);
+}
+
+export type ShowcaseKind = "photo" | "reel";
+/**
+ * A four-day turn: photo EN, reel ES, reel EN, photo ES. A reel's language is never that day's
+ * Trial Reel language (metricool.trialLanguage: English on odd dates), so showcases reach followers.
+ */
+export const showcaseKind = (day: string): ShowcaseKind => ([1, 2].includes(Number(day.slice(-2)) % 4) ? "reel" : "photo");
+export const showcaseLanguage = (day: string): Language => (Number(day.slice(-2)) % 2 === 0 ? "en" : "es");
+
+/**
+ * Picks the day's showcase: the roof system with the most finished photos (not the one shown last
+ * time, when another has enough), and its best photos. Null when nothing is good enough.
+ */
+export function pickShowcase(input: {
+  day: string;
+  photos: { id: string; kind: "photo" | "video"; roofSystem: string | null; score: number | null; description: string | null; sourceId: string | null }[];
+  /** Photo ids shown in a showcase within SHOWCASE_REUSE_DAYS. */
+  shown: Set<string>;
+  lastTopic: Topic | null;
+}): { topic: Topic; kind: ShowcaseKind; mediaIds: string[] } | null {
+  const want = showcaseKind(input.day);
+  const by = new Map<Topic, { id: string; score: number }[]>();
+  for (const m of input.photos) {
+    const t = m.roofSystem as Topic;
+    if (m.kind !== "photo" || !m.sourceId || !SHOWCASE_TOPICS.includes(t) || input.shown.has(m.id)) continue;
+    if ((m.score ?? 0) < SHOWCASE_MIN_SCORE || !looksFinished(m.description)) continue;
+    by.set(t, [...(by.get(t) ?? []), { id: m.id, score: m.score ?? 0 }]);
+  }
+  for (const l of by.values()) l.sort((a, b) => b.score - a.score);
+  const need = (k: ShowcaseKind) => (k === "reel" ? SHOWCASE_REEL_MIN : 1);
+  const choose = (k: ShowcaseKind) => {
+    const ok = [...by.entries()].filter(([, l]) => l.length >= need(k));
+    ok.sort(([a, x], [b, y]) => Number(a === input.lastTopic) - Number(b === input.lastTopic) || y.length - x.length || SHOWCASE_TOPICS.indexOf(a) - SHOWCASE_TOPICS.indexOf(b));
+    return ok[0];
+  };
+  // A reel day without 3 finished photos of one system falls back to a photo post.
+  const kind: ShowcaseKind = choose(want) ? want : "photo";
+  const best = choose(kind);
+  if (!best) return null;
+  const [topic, list] = best;
+  const n = kind === "reel" ? Math.min(SHOWCASE_REEL_MAX, list.length) : list.length >= CAROUSEL_PHOTOS + 1 ? CAROUSEL_PHOTOS : 1;
+  return { topic, kind, mediaIds: list.slice(0, n).map((p) => p.id) };
+}
+
+/** Writing steer for a showcase: show off the finished roof, no how-to lesson. */
+export function showcaseAngle(topic: Topic, kind: ShowcaseKind): string {
+  const what: Partial<Record<Topic, string>> = { shingles: "shingle roof", metal: "metal roof", flat: "commercial flat roof", tpo: "commercial TPO roof" };
+  const lead = kind === "reel" ? "A short showcase reel made from photos" : "An Instagram showcase photo post";
+  return `${lead} of a finished ${what[topic] ?? "roof"} by Marva Roofing. Show off the finished work: how it looks, the material and color, the clean lines. No how-to steps. Invite a DM for a free inspection.`.slice(0, 300);
 }

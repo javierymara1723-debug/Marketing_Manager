@@ -409,6 +409,14 @@ export class Pipeline {
       .sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || b.createdAt.localeCompare(a.createdAt));
   }
 
+  /** Every selected file, used before or not, one per look-alike group: the Instagram showcase may show a finished roof again. */
+  async showcasable(): Promise<MediaItem[]> {
+    const media = await this.d.repo.listMedia("selected");
+    const prints = ((await this.d.repo.getSetting(FINGERPRINTS_KEY).catch(() => null)) ?? {}) as Record<string, string>;
+    const lead = groupSimilar(media.map((m) => ({ ...m, fingerprint: prints[m.id] || null })));
+    return media.filter((m) => lead.get(m.id) === m.id);
+  }
+
   /** Fingerprints selected files that have none yet, a few per run (previews are kept, so this is cheap). */
   async fingerprintSome(limit = 40): Promise<number> {
     const prints = ((await this.d.repo.getSetting(FINGERPRINTS_KEY).catch(() => null)) ?? {}) as Record<string, string>;

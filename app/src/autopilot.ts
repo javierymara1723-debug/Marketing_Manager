@@ -7,10 +7,10 @@ import type { Post, MediaItem } from "./domain/types.ts";
 import type { Language, Platform } from "./domain/rules.ts";
 import { PLATFORM_RULES } from "./domain/platformRules.ts";
 import { enabledPlatforms } from "./domain/enabled.ts";
-import { addDays, dayOf, LEAD_MINUTES, slotTimes, TOPIC_LABEL, type PlanEntry, type Topic } from "./domain/planner.ts";
+import { addDays, dayIssues, dayOf, LEAD_MINUTES, slotTimes, TOPIC_LABEL, type PlanEntry, type Topic } from "./domain/planner.ts";
 import {
   angleFor, assignTimes, CAROUSEL_MIN_STOCK, CAROUSEL_PHOTOS, AUTOPILOT_DAYS_KEY, AUTOPILOT_KEY, AUTOPILOT_SLOTS, AUTO_TOPICS, BUILD_FROM_HOUR, chooseTopics, LANGS, LEARN_AFTER_DAYS,
-  MAKING_HOURS, ONE_LANGUAGE_PLATFORMS, onlyLanguage, PHOTO_PLATFORMS, postsPerPiece, TOP_UP_EVERY_MINUTES, TOP_UP_UNTIL_HOUR, platformsWithin, readSettings, REEL_MAX_CLIPS, REEL_PLATFORMS, scoresFromGroups, stockBySystem,
+  MAKING_HOURS, ONE_LANGUAGE_PLATFORMS, pickShowcase, SHOWCASE_REUSE_DAYS, SHOWCASE_SLOTS, showcaseAngle, showcaseLanguage, onlyLanguage, PHOTO_PLATFORMS, postsPerPiece, TOP_UP_EVERY_MINUTES, TOP_UP_UNTIL_HOUR, platformsWithin, readSettings, REEL_MAX_CLIPS, REEL_PLATFORMS, scoresFromGroups, stockBySystem,
   type AutoDay, type AutoPiece, type AutopilotSettings, type Choice,
 } from "./domain/autopilot.ts";
 
@@ -21,6 +21,8 @@ export interface AutopilotDeps {
   repo: Repository;
   pipeline: {
     pickable(): Promise<(MediaItem & { similar: number })[]>;
+    /** Every selected file, used or not (one per look-alike group), for the Instagram showcase. */
+    showcasable?(): Promise<MediaItem[]>;
     startPosts(input: { mediaIds: string[]; platforms: Platform[]; languages: Language[]; angle: string | null; skip?: { platform: Platform; language: Language }[] }): Promise<Post[]>;
     mediaState(post: Post): Promise<{ state: "waiting" | "rendering" | "done" | "failed"; error: string | null }>;
     send(postId: string): Promise<Post>;
@@ -54,7 +56,7 @@ export class Autopilot {
     return readSettings(await this.d.repo.getSetting(AUTOPILOT_KEY).catch(() => null));
   }
 
-  async set(change: Partial<Pick<AutopilotSettings, "on" | "topicsPerDay" | "reelsPerDay">>, actor: string): Promise<AutopilotSettings> {
+  async set(change: Partial<Pick<AutopilotSettings, "on" | "topicsPerDay" | "reelsPerDay" | "showcase">>, actor: string): Promise<AutopilotSettings> {
     const cur = await this.settings();
     const next = readSettings({
       ...cur, ...change,
@@ -110,7 +112,8 @@ export class Autopilot {
 
   /** Fewer systems made than wanted (files for the others may arrive or get sorted later in the day). */
   private short(d: AutoDay, s: AutopilotSettings) {
-    return d.pieces.filter((p) => p.state !== "held").length < s.topicsPerDay;
+    return d.pieces.filter((p) => p.state !== "held" && !p.showcase).length < s.topicsPerDay
+      || (s.showcase && !d.pieces.some((p) => p.showcase && p.state !== "held"));
   }
 
   /**
@@ -124,7 +127,7 @@ export class Autopilot {
     const lastReel: Partial<Record<Topic, string>> = {};
     for (const d of Object.values(days).sort((a, b) => a.day.localeCompare(b.day)))
       for (const p of d.pieces) {
-        if (p.state === "held") continue;
+        if (p.state === "held" || p.showcase) continue;
         lastUsed[p.topic] = d.day;
         if (p.kind === "reel") lastReel[p.topic] = d.day;
       }
@@ -134,12 +137,12 @@ export class Autopilot {
       scores = scoresFromGroups(await this.d.results().catch(() => []));
     const pickable = await this.d.pipeline.pickable();
     const stock = stockBySystem(pickable);
-    const kept = have?.pieces.filter((p) => p.state !== "held") ?? [];
+    const kept = have?.pieces.filter((p) => p.state !== "held" && !p.showcase) ?? [];
     const { picked, skipped } = chooseTopics({
       stock, lastUsed, lastReel, scores,
       topicsPerDay: s.topicsPerDay - kept.length,
       reelsPerDay: Math.max(0, s.reelsPerDay - kept.filter((p) => p.kind === "reel").length),
-      exclude: have?.pieces.map((p) => p.topic),
+      exclude: have?.pieces.filter((p) => !p.showcase).map((p) => p.topic),
     });
 
     // Times: the free autopilot slots, around what's already on the day.
@@ -149,8 +152,8 @@ export class Autopilot {
       if (p.state === "making")
         for (const lang of LANGS)
           if (p.at[lang]) {
-            const platforms = (p.kind === "reel" ? REEL_PLATFORMS : PHOTO_PLATFORMS).filter((x) => !ONE_LANGUAGE_PLATFORMS.includes(x) || !p.onlyLang || p.onlyLang === lang);
-            lineup.push({ id: `auto-${p.topic}:${lang}`, piece: `auto-${p.topic}`, lang, topic: p.topic, media: p.mediaIds, platforms, at: Date.parse(p.at[lang]!), fixed: false });
+            const platforms = p.showcase ? [p.kind === "reel" ? "instagram_reel" as Platform : "instagram_post" as Platform] : (p.kind === "reel" ? REEL_PLATFORMS : PHOTO_PLATFORMS).filter((x) => !ONE_LANGUAGE_PLATFORMS.includes(x) || !p.onlyLang || p.onlyLang === lang);
+            lineup.push({ id: `auto-${p.showcase ? "show-" : ""}${p.topic}:${lang}`, piece: `auto-${p.showcase ? "show-" : ""}${p.topic}`, lang, topic: p.topic, media: p.mediaIds, platforms, at: Date.parse(p.at[lang]!), fixed: false });
           }
     const earliest = now + LEAD_MINUTES * 60e3;
     const free = slotTimes(day, AUTOPILOT_SLOTS).filter((t) => t >= earliest && !lineup.some((e) => Math.abs(e.at! - t) < 30 * 60e3));
@@ -160,8 +163,22 @@ export class Autopilot {
 
     const plan: (Choice & { id: string; media: string[]; platforms: Platform[]; onlyLang?: Language })[] = [];
     const on = enabledPlatforms();
-    let photos = have?.pieces.filter((p) => p.kind === "photo").length ?? 0;
+    // The showcase goes first on Instagram's daily number (George asked for it by name), and its photos
+    // aren't used by the other pieces.
     const taken = new Set<string>(have?.pieces.flatMap((p) => p.mediaIds) ?? []);
+    let show: Awaited<ReturnType<Autopilot["chooseShowcase"]>> | null = null;
+    if (s.showcase && !have?.pieces.some((p) => p.showcase && p.state !== "held")) {
+      show = await this.chooseShowcase(day, days, on).catch((err: Error) => ({ skip: `couldn't pick photos: ${err.message}` }));
+      if (!("skip" in show)) {
+        const p = show.platform;
+        if (caps[p] !== undefined && (used.get(p) ?? 0) + 1 > caps[p]) show = { skip: "today's safe number of Instagram posts is used up." };
+        else {
+          used.set(p, (used.get(p) ?? 0) + 1);
+          show.mediaIds.forEach((m) => taken.add(m));
+        }
+      }
+    }
+    let photos = have?.pieces.filter((p) => p.kind === "photo" && !p.showcase).length ?? 0;
     for (const c of picked) {
       const st = stock.get(c.topic)!;
       const media = c.kind === "reel"
@@ -188,7 +205,7 @@ export class Autopilot {
     }
     // How many pieces each system has had, so its talking points rotate.
     const made: Partial<Record<Topic, number>> = {};
-    for (const d of Object.values(days)) for (const x of d.pieces) made[x.topic] = (made[x.topic] ?? 0) + 1;
+    for (const d of Object.values(days)) for (const x of d.pieces) if (!x.showcase) made[x.topic] = (made[x.topic] ?? 0) + 1;
     const record: AutoDay = have
       ? { ...have, toppedAt: new Date(now).toISOString(), skipped }
       : { day, builtAt: new Date(now).toISOString(), pieces: [], skipped, how: scores ? "results" : "rotation" };
@@ -207,10 +224,48 @@ export class Autopilot {
         skipped.push({ topic: p.topic, why: `Couldn't start: ${(err as Error).message}` });
       }
     }
+    let showPiece: AutoPiece | { skip: string } | null = show && "skip" in show ? show : null;
+    if (show && !("skip" in show)) {
+      const placed = [...lineup];
+      for (const p of record.pieces)
+        for (const lang of LANGS)
+          if (p.at[lang]) placed.push({ id: `new-${p.topic}:${lang}`, piece: `new-${p.topic}`, lang, topic: p.topic, media: p.mediaIds, platforms: [], at: Date.parse(p.at[lang]!), fixed: false });
+      showPiece = await this.placeShowcase(day, show, placed).catch((err: Error) => ({ skip: `couldn't start: ${err.message}` }));
+    }
+    if (showPiece && "skip" in showPiece) skipped.push({ topic: "other", why: `Instagram showcase: ${showPiece.skip}` });
+    else if (showPiece) record.pieces.push(showPiece);
     days[day] = record;
     await this.saveDays(days);
     this.log(`${have ? "topped up" : "built"} ${day}: ${record.pieces.map((p) => `${p.topic} ${p.kind}`).join(", ") || "nothing"}; skipped ${skipped.map((x) => x.topic).join(", ") || "none"}`);
     return record;
+  }
+
+  /** The day's Instagram showcase of finished roofs (George, Dec 9): which photos, or why none. */
+  private async chooseShowcase(day: string, days: Record<string, AutoDay>, on: Platform[]): Promise<{ topic: Topic; kind: "photo" | "reel"; mediaIds: string[]; platform: Platform } | { skip: string }> {
+    if (!this.d.pipeline.showcasable) return { skip: "not available." };
+    const since = addDays(day, -SHOWCASE_REUSE_DAYS);
+    const past = Object.values(days).filter((d) => d.day >= since && d.day !== day).sort((a, b) => a.day.localeCompare(b.day)).flatMap((d) => d.pieces.filter((p) => p.showcase && p.state !== "held"));
+    const pick = pickShowcase({ day, photos: await this.d.pipeline.showcasable(), shown: new Set(past.flatMap((p) => p.mediaIds)), lastTopic: past.at(-1)?.topic ?? null });
+    if (!pick) return { skip: "no finished shingle, metal or commercial roof photos good enough (or all shown in the last 60 days)." };
+    const platform: Platform = pick.kind === "reel" ? "instagram_reel" : "instagram_post";
+    if (!on.includes(platform)) return { skip: "Instagram isn't connected in Metricool." };
+    return { ...pick, platform };
+  }
+
+  /** Gives the showcase its own time (one language, see showcaseLanguage) and starts the writing. */
+  private async placeShowcase(day: string, pick: { topic: Topic; kind: "photo" | "reel"; mediaIds: string[]; platform: Platform }, lineup: PlanEntry[]): Promise<AutoPiece | { skip: string }> {
+    const lang = showcaseLanguage(day);
+    const earliest = this.now() + LEAD_MINUTES * 60e3;
+    const piece = `show-${pick.topic}`;
+    const before = dayIssues(lineup).length;
+    const at = slotTimes(day, SHOWCASE_SLOTS).find((t) => t >= earliest
+      && dayIssues([...lineup, { id: `${piece}:${lang}`, piece, lang, topic: pick.topic, media: pick.mediaIds, platforms: [pick.platform], at: t, fixed: false }]).length === before);
+    if (at === undefined) return { skip: "no free time left on the day that keeps the posting rules." };
+    const posts = await this.d.pipeline.startPosts({ mediaIds: pick.mediaIds, platforms: [pick.platform], languages: [lang], angle: showcaseAngle(pick.topic, pick.kind) });
+    return {
+      topic: pick.topic, kind: pick.kind, showcase: true, onlyLang: lang, mediaIds: pick.mediaIds, postIds: posts.map((x) => x.id),
+      at: { [lang]: new Date(at).toISOString() }, state: "making", notes: [], startedAt: new Date(this.now()).toISOString(),
+    };
   }
 
   /** Sends every piece that's finished; holds back posts that failed a check or whose media failed. */

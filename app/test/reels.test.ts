@@ -248,3 +248,17 @@ test("reels made at the same moment see each other's shots", async () => {
   assert.ok(en.length && es.length);
   assert.ok(!sameMix(es, en) && !sameMix(en, es));
 });
+
+test("a reel from photos only shows each photo more than once, never twice in a row, with a new motion each time", () => {
+  const media = [mk("photo", 0, 1), mk("photo", 0, 2), mk("photo", 0, 3)];
+  const needs = Array.from({ length: 8 }, () => ({ seconds: 2, motion: "pushin" as const, speed: 1 as const, flash: false }));
+  const { shots } = pickShots(media, needs, "en", [], NOW);
+  assert.equal(shots.length, 8);
+  for (let i = 1; i < shots.length; i++) assert.notEqual(shots[i]!.sourceId, shots[i - 1]!.sourceId);
+  for (const src of ["src1", "src2", "src3"]) {
+    const motions = shots.filter((s) => s.sourceId === src).map((s) => s.motion);
+    assert.equal(new Set(motions).size, motions.length, `${src}: ${motions}`);
+  }
+  // Two photos are too few for a reel: it asks for more.
+  assert.throws(() => pickShots(media.slice(0, 2), needs, "en", [], NOW), FootageError);
+});
