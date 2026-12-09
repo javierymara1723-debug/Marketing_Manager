@@ -5,6 +5,7 @@
 // utm_source=<platform>&utm_campaign=studio_<roof system>, so a lead can be credited to a platform and a topic.
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { TOPICS, TOPIC_LABEL, type Topic } from "./planner.ts";
+import { CHANNEL_LABEL, channelOfCampaign } from "./neighbors.ts";
 
 export interface Lead {
   /** CRM event id (dedupes retries). */
@@ -88,7 +89,8 @@ export function summarizeLeads(leads: Lead[], now: number, days: number, connect
     for (const l of xs) { const k = key(l); if (k) m.set(k, (m.get(k) ?? 0) + 1); }
     return [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   };
-  const labelOf = (l: Lead) => SOCIAL_SOURCES[l.source] ?? l.sourceLabel;
+  // A reply link from the Neighbors page (utm_campaign=neighbors_<channel>) is credited to that community channel.
+  const labelOf = (l: Lead) => { const c = channelOfCampaign(l.utmCampaign); return c ? `${CHANNEL_LABEL[c]} (Neighbors)` : SOCIAL_SOURCES[l.source] ?? l.sourceLabel; };
   const socialLabels = new Set(Object.values(SOCIAL_SOURCES));
   return {
     days, total: xs.length, social: xs.filter((l) => l.source in SOCIAL_SOURCES).length,

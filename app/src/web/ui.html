@@ -243,7 +243,7 @@ function show(quiet = false) {
   const main = document.getElementById("main");
   // A background refresh swaps in the new content only once it is ready: no "Loading..." flash.
   if (quiet && main && S.user) {
-    const views = { home: homeView, wizard: wizardView, library: libraryView, rules: rulesView, plan: planView, results: resultsView, autopilot: autopilotView };
+    const views = { home: homeView, wizard: wizardView, library: libraryView, rules: rulesView, plan: planView, results: resultsView, autopilot: autopilotView, neighbors: neighborsView };
     const y = window.scrollY;
     return Promise.resolve(views[S.view]()).then((v) => { main.replaceChildren(...[v].flat(3).filter(Boolean)); window.scrollTo(0, y); }).catch((e) => toast(e.message));
   }
@@ -256,12 +256,13 @@ function show(quiet = false) {
       S.view !== "home" && $("button", { class: "link", onclick: () => go("home") }, "Home"),
       S.view !== "autopilot" && $("button", { class: "link", onclick: () => go("autopilot") }, "Autopilot"),
       S.view !== "plan" && $("button", { class: "link", onclick: () => go("plan") }, "Posting plan"),
+      S.view !== "neighbors" && $("button", { class: "link", onclick: () => go("neighbors") }, "Neighbors"),
       S.view !== "results" && $("button", { class: "link", onclick: () => go("results") }, "What's working"),
       S.view !== "library" && $("button", { class: "link", onclick: () => go("library") }, "Photo library"),
       S.view !== "rules" && $("button", { class: "link", onclick: () => go("rules") }, "Reel rules"),
       $("button", { class: "link", onclick: async () => { await api("POST", "/logout"); S.user = null; show(); } }, `Sign out (${S.user})`)),
     $("main", { id: "main" }, $("p", { class: "muted" }, "Loading...")));
-  const views = { home: homeView, wizard: wizardView, library: libraryView, rules: rulesView, plan: planView, results: resultsView, autopilot: autopilotView };
+  const views = { home: homeView, wizard: wizardView, library: libraryView, rules: rulesView, plan: planView, results: resultsView, autopilot: autopilotView, neighbors: neighborsView };
   Promise.resolve(views[S.view]()).then((v) => document.getElementById("main").replaceChildren(...[v].flat(3).filter(Boolean))).catch((e) => toast(e.message));
 }
 const go = (view) => { S.view = view; S.pickup = null; window.scrollTo(0, 0); show(); };
@@ -359,6 +360,120 @@ async function autopilotView() {
       d.skipped.length ? $("p", { class: "muted small" }, "Left out: " + d.skipped.map((x) => `${x.label} (${x.why})`).join(" · ")) : null))
       : $("div", { class: "card empty" }, s.on ? "Tomorrow's posts are being made. Check back in a few minutes." : "Nothing yet. Click Start autopilot."),
     $("p", { class: "muted small" }, "To take back one post that's already in Metricool, delete it in Metricool's calendar."));
+}
+
+// ---------------------------------------------------------------- neighbors
+// Marva in local conversations (Facebook groups, Nextdoor, Reddit, Instagram). The Studio finds posts and
+// writes the reply; a person pastes it and taps "I posted it". The Studio never posts in groups itself:
+// no platform allows that for a business, and automated comments get Pages banned.
+async function neighborsView() {
+  const v = await api("GET", "/api/neighbors");
+  S.nb = S.nb || { text: "", channel: "facebook_group", note: "", draft: null, foundId: null, url: "" };
+  const nb = S.nb;
+  const CH = Object.fromEntries(v.channels.map((c) => [c.id, c]));
+  const copy = async (text, what) => { try { await navigator.clipboard.writeText(text); toast(`${what} copied. Paste it in the post's comments.`); } catch { toast("Couldn't copy. Select the text and copy it by hand."); } };
+  const refresh = () => show(true);
+
+  // 1. Find
+  const write = (f) => { nb.text = `${f.title}\n${f.text}`; nb.channel = f.channel; nb.foundId = f.id; nb.url = f.url; nb.draft = null; refresh(); setTimeout(() => document.getElementById("nb-step2")?.scrollIntoView({ behavior: "smooth" }), 300); };
+  const skip = async (f) => { try { await api("POST", "/api/neighbors/skip", { id: f.id }); } catch (err) { toast(err.message); } refresh(); };
+  const step1 = $("div", { class: "card" },
+    $("h3", {}, "1. Find posts about roofs"),
+    v.found.length ? [
+      $("p", { class: "muted small" }, "New from your Google Alerts:"),
+      ...v.found.map((f) => $("div", { class: "finding" },
+        $("span", { class: "tag" }, CH[f.channel]?.label || f.channel),
+        $("div", { style: "flex:1" },
+          $("a", { href: f.url, target: "_blank", rel: "noopener" }, $("b", {}, f.title || f.url)),
+          f.text && $("div", { class: "small muted" }, f.text.slice(0, 220)),
+          $("div", { style: "display:flex;gap:8px;margin-top:4px" },
+            $("button", { class: "btn small primary", onclick: () => write(f) }, "Write a reply"),
+            $("button", { class: "btn small", onclick: () => skip(f) }, "Not for us"))))),
+    ] : null,
+    v.checklist.length ? [
+      $("p", { class: "muted small" }, "Check your groups. Each button opens the group's search for that word; look at posts from the last few days."),
+      ...v.checklist.map((g) => $("div", { class: "finding" },
+        $("span", { class: "tag" }, CH[g.channel]?.label || g.channel),
+        $("div", {}, $("b", {}, g.name), $("div", { style: "display:flex;gap:6px;flex-wrap:wrap;margin-top:4px" },
+          g.searches.map((x) => $("a", { class: "btn small", style: "text-decoration:none", href: x.url, target: "_blank", rel: "noopener" }, x.word)))))),
+    ] : $("p", { class: "muted" }, "Add your Facebook groups, subreddits and Nextdoor below (\"My groups and alerts\"). Then this list gives you one-tap searches every day."));
+
+  // 2. Write
+  const ta = $("textarea", { rows: 6, placeholder: "Paste the post here (and any comments under it).", style: "width:100%", oninput: (e) => { nb.text = e.target.value; } });
+  ta.value = nb.text;
+  const sel = $("select", { onchange: (e) => { nb.channel = e.target.value; } }, v.channels.map((c) => $("option", { value: c.id, selected: c.id === nb.channel }, c.label)));
+  const note = $("input", { type: "text", value: nb.note, placeholder: "Optional note, e.g. \"we did a roof on this street\"", style: "flex:1;min-width:200px", oninput: (e) => { nb.note = e.target.value; } });
+  const draft = async (e) => {
+    e.target.disabled = true; e.target.textContent = "Writing...";
+    try { nb.draft = await api("POST", "/api/neighbors/draft", { text: nb.text, channel: nb.channel, note: nb.note || undefined }); } catch (err) { toast(err.message); }
+    refresh();
+  };
+  const d = nb.draft;
+  let replyBox = null;
+  if (d && d.worthReplying) { replyBox = $("textarea", { rows: 5, style: "width:100%", oninput: (e) => { d.reply = e.target.value; } }); replyBox.value = d.reply; }
+  const linkOk = d && d.link && nb.channel !== "instagram";
+  const step2 = $("div", { class: "card", id: "nb-step2" },
+    $("h3", {}, "2. Write the reply"),
+    $("div", { style: "display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:8px" }, $("label", {}, "Where ", sel), note),
+    ta,
+    $("div", { style: "margin-top:8px" }, $("button", { class: "btn primary", onclick: draft }, d ? "Write it again" : "Write the reply")),
+    d && !d.worthReplying ? $("p", { class: "error" }, `Better to skip this one: ${d.why}`) : null,
+    d && d.worthReplying ? [
+      $("p", { class: "muted small" }, `${d.language === "es" ? "Spanish" : "English"} · ${d.why}`),
+      replyBox,
+      ...d.problems.map((p) => $("div", { class: p.severity === "block" ? "error small" : "muted small" }, (p.severity === "block" ? "Fix before posting: " : "Check: ") + p.message)),
+      $("div", { style: "display:flex;gap:8px;flex-wrap:wrap;margin-top:6px" },
+        $("button", { class: "btn primary", onclick: () => copy(d.reply, "Reply") }, "Copy reply"),
+        linkOk && $("button", { class: "btn", onclick: () => copy(d.link, "Link") }, "Copy website link")),
+      linkOk && $("p", { class: "muted small" }, "Add the website link only where the group allows links. It tells the CRM the lead came from here."),
+    ] : null);
+
+  // 3. Log
+  const url = $("input", { type: "url", value: nb.url || "", placeholder: "Optional: link to the post", style: "flex:1;min-width:200px", oninput: (e) => { nb.url = e.target.value; } });
+  const posted = async (e) => {
+    e.target.disabled = true;
+    try {
+      await api("POST", "/api/neighbors/posted", { channel: nb.channel, url: nb.url || null, foundId: nb.foundId });
+      toast("Counted. Thanks!");
+      S.nb = { text: "", channel: nb.channel, note: "", draft: null, foundId: null, url: "" };
+    } catch (err) { toast(err.message); }
+    refresh();
+  };
+  const step3 = $("div", { class: "card" },
+    $("h3", {}, "3. Posted it?"),
+    $("p", { class: "muted small" }, "After you paste the reply on Facebook, Nextdoor, Reddit or Instagram, tap the button so it's counted."),
+    $("div", { style: "display:flex;gap:10px;flex-wrap:wrap" }, url, $("button", { class: "btn primary", onclick: posted }, "I posted it")));
+
+  // This week
+  const week = $("div", { class: "card" },
+    $("h3", {}, "Replies this week"),
+    v.week.length ? $("table", {}, v.week.map((w) => $("tr", {}, $("td", {}, w.label), $("td", { class: "n" }, w.replies))))
+      : $("p", { class: "muted" }, "None yet. Aim for 3 to 5 helpful replies a day."),
+    $("p", { class: "muted small" }, "Leads that came through a copied website link show on What's working as \"(Neighbors)\"."));
+
+  // Settings
+  const gUrl = $("input", { type: "url", placeholder: "Group link, e.g. https://www.facebook.com/groups/...", style: "flex:2;min-width:220px" });
+  const gName = $("input", { type: "text", placeholder: "Name, e.g. McAllen Homeowners", style: "flex:1;min-width:160px" });
+  const fUrl = $("input", { type: "url", placeholder: "Google Alerts RSS link", style: "flex:2;min-width:220px" });
+  const fName = $("input", { type: "text", placeholder: "Name, e.g. roofer McAllen on Reddit", style: "flex:1;min-width:160px" });
+  const act = (fn) => async (e) => { e.target.disabled = true; try { await fn(); } catch (err) { toast(err.message); } refresh(); };
+  const s = v.settings;
+  const settings = $("details", { class: "card legend", open: !s.groups.length },
+    $("summary", {}, "My groups and alerts"),
+    $("p", { class: "small" }, $("b", {}, "Groups. "), "Join each group first (on Facebook, as the Marva Roofing page where the group allows it). Then copy its link from the address bar and add it here. Reddit: paste a subreddit link like https://www.reddit.com/r/RGV/. Nextdoor: paste https://nextdoor.com/."),
+    $("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, gUrl, gName, $("button", { class: "btn", onclick: act(async () => { await api("POST", "/api/neighbors/groups", { url: gUrl.value, name: gName.value }); toast("Group added."); }) }, "Add group")),
+    $("ul", {}, s.groups.map((g) => $("li", {}, `${g.name} (${CH[g.channel]?.label || g.channel}) `, $("button", { class: "link", onclick: act(() => api("POST", "/api/neighbors/groups/remove", { id: g.id })) }, "remove")))),
+    $("p", { class: "small" }, $("b", {}, "Google Alerts. "), "On google.com/alerts type for example: roofer McAllen site:reddit.com. Click Show options, set Deliver to: RSS feed, click Create Alert, then right-click the orange RSS icon, choose Copy link, and paste it here. The Studio reads them every hour."),
+    $("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, fUrl, fName, $("button", { class: "btn", onclick: act(async () => { await api("POST", "/api/neighbors/feeds", { url: fUrl.value, label: fName.value }); toast("Alert added. Checking it now."); }) }, "Add alert")),
+    $("ul", {}, s.feeds.map((f) => $("li", {}, `${f.label} `, $("button", { class: "link", onclick: act(() => api("POST", "/api/neighbors/feeds/remove", { id: f.id })) }, "remove")))),
+    s.feeds.length ? $("p", { class: "muted small" },
+      s.lastScanAt ? `Last checked ${fmtWhen(s.lastScanAt)}. ` : "Not checked yet. ", s.lastScanNote || "",
+      " ", $("button", { class: "link", onclick: act(async () => { const r = await api("POST", "/api/neighbors/scan"); toast(r.errors?.length ? r.errors.join(" ") : `${r.added} new.`); }) }, "Check now")) : null);
+
+  return $("div", { class: "res" },
+    $("h2", {}, "Neighbors"),
+    $("p", { class: "muted small" }, "Be the helpful roofer in local groups. About 10 minutes a day: find posts about roofs, let the Studio write a short helpful reply in English or Spanish, paste it, and tap I posted it. The Studio never posts in groups by itself, because Facebook, Reddit and Nextdoor ban businesses that automate comments."),
+    step1, step2, step3, week, settings);
 }
 
 // ---------------------------------------------------------------- what's working

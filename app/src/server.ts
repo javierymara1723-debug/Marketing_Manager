@@ -19,6 +19,7 @@ import { Leads } from "./leads.ts";
 import { Performance } from "./performance.ts";
 import { Autopilot } from "./autopilot.ts";
 import { LinkedInAutopilot } from "./linkedin.ts";
+import { Neighbors, claudeReplyWriter } from "./neighbors.ts";
 import { connectedNetworks, setConnectedNetworks } from "./domain/enabled.ts";
 
 function need(name: string): string {
@@ -139,6 +140,7 @@ export async function start() {
     leadsByTopic: () => leads.byTopic(28),
     log: (m) => console.log(`[autopilot] ${m}`),
   });
+  const neighbors = new Neighbors({ repo, writer: claudeReplyWriter(claude), log: (m) => console.log(`[neighbors] ${m}`) });
   const linkedin = new LinkedInAutopilot({ repo, pipeline, studio, planner, log: (m) => console.log(`[linkedin] ${m}`) });
   // Instagram is offered only while Metricool shows it connected; read at start and on every tick.
   const refreshNetworks = () => metricool.connectedNetworks().then(
@@ -149,7 +151,7 @@ export async function start() {
   const users = parseUsers(need("APP_USERS"));
   if (users.size === 0) throw new Error("APP_USERS has no users");
   const app = buildApp({
-    studio, repo, pipeline, users, planner, performance, autopilot, linkedin, refreshNetworks, leads,
+    studio, repo, pipeline, users, planner, performance, autopilot, linkedin, refreshNetworks, leads, neighbors,
     youtube: { oauth, finisher },
     preview: (ref) => renderer.previewRequest(ref),
     sessionSecret: need("SESSION_SECRET"),
@@ -187,7 +189,7 @@ export async function start() {
   await app.listen({ port, host: "0.0.0.0" });
   console.log(`Marva Social Studio 2 on :${port}`);
   const minutes = Number(process.env.TICK_MINUTES ?? 5);
-  if (minutes > 0) setInterval(() => { void refreshNetworks(); void pipeline.tick(); void autopilot.run(); void linkedin.run(); }, minutes * 60e3).unref();
+  if (minutes > 0) setInterval(() => { void refreshNetworks(); void pipeline.tick(); void autopilot.run(); void linkedin.run(); void neighbors.scan().catch(() => {}); }, minutes * 60e3).unref();
   void pipeline.tick();
   void pipeline.footageReport().catch((err) => console.log(`[pipeline] footage report: ${(err as Error).message}`));
   const ytMinutes = Number(process.env.YOUTUBE_FINISH_MINUTES ?? 30);

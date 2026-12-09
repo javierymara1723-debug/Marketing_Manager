@@ -19,6 +19,8 @@ import type { Performance } from "../performance.ts";
 import type { Autopilot } from "../autopilot.ts";
 import type { LinkedInAutopilot } from "../linkedin.ts";
 import type { Leads } from "../leads.ts";
+import type { Neighbors } from "../neighbors.ts";
+import { CHANNELS } from "../domain/neighbors.ts";
 import { enabledPlatforms } from "../domain/enabled.ts";
 
 /** Key for the VPS cron that keeps the Studio awake and runs its jobs (only the hash is stored here). */
@@ -51,6 +53,8 @@ export interface AppDeps {
   linkedin?: Pick<LinkedInAutopilot, "view" | "set" | "run">;
   /** Leads from Marva CRM (signed lead.created events). Optional. */
   leads?: Pick<Leads, "receive" | "connect" | "view">;
+  /** Neighbors page: finds local roof conversations and writes replies a person posts. Optional. */
+  neighbors?: Pick<Neighbors, "view" | "addGroup" | "removeGroup" | "addFeed" | "removeFeed" | "scan" | "draft" | "posted" | "mark">;
   /** YouTube finishing step (Private Shorts -> fixed settings -> Public). Optional. */
   youtube?: { oauth: OAuthApp | null; finisher: Pick<ShortsFinisher, "status" | "run" | "saveToken" | "disconnect"> & Partial<Pick<ShortsFinisher, "replaceText" | "applySettings">> };
 }
@@ -399,6 +403,31 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     });
   });
 
+  // Neighbors: local conversations. The Studio finds and drafts; a person posts. Nothing here posts anywhere.
+  const nb = () => { if (!deps.neighbors) throw new RuleError("The Neighbors page isn't set up."); return deps.neighbors; };
+  const asRule = async <T>(f: () => Promise<T>) => { try { return await f(); } catch (err) { if (err instanceof z.ZodError) throw err; throw new RuleError((err as Error).message); } };
+  app.get("/api/neighbors", async () => nb().view());
+  app.post("/api/neighbors/groups", async (req) => {
+    const { url, name } = z.object({ url: z.string().min(8).max(500), name: z.string().max(80).default("") }).parse(req.body);
+    return asRule(() => nb().addGroup(url, name, userOf(req)!));
+  });
+  app.post("/api/neighbors/groups/remove", async (req) => nb().removeGroup(z.object({ id: z.string().max(60) }).parse(req.body).id, userOf(req)!));
+  app.post("/api/neighbors/feeds", async (req) => {
+    const { url, label } = z.object({ url: z.string().min(8).max(500), label: z.string().max(80).default("") }).parse(req.body);
+    return asRule(() => nb().addFeed(url, label, userOf(req)!));
+  });
+  app.post("/api/neighbors/feeds/remove", async (req) => nb().removeFeed(z.object({ id: z.string().max(60) }).parse(req.body).id, userOf(req)!));
+  app.post("/api/neighbors/scan", async () => (await nb().scan(true)) ?? { added: 0, errors: ["Add a Google Alerts feed first."] });
+  app.post("/api/neighbors/draft", async (req) => {
+    const input = z.object({ text: z.string().min(1).max(6000), channel: z.enum(CHANNELS), note: z.string().max(300).optional() }).parse(req.body);
+    return asRule(() => nb().draft(input));
+  });
+  app.post("/api/neighbors/posted", async (req) => {
+    const input = z.object({ channel: z.enum(CHANNELS), url: z.string().max(500).nullable().optional(), foundId: z.string().max(40).nullable().optional() }).parse(req.body);
+    return nb().posted(input, userOf(req)!);
+  });
+  app.post("/api/neighbors/skip", async (req) => nb().mark(z.object({ id: z.string().max(40) }).parse(req.body).id, "skipped", userOf(req)!));
+
   // Hostinger stops the app after a few idle minutes, so timers alone don't run overnight.
   // A cron on the VPS calls this every 10 minutes: it wakes the app and runs the jobs.
   app.get("/cron/tick", async (req, reply) => {
@@ -406,14 +435,15 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     if (createHash("sha256").update(key).digest("hex") !== CRON_KEY_SHA256) return reply.code(403).send({ error: "bad key" });
     await deps.refreshNetworks?.().catch(() => {});
     // Autopilot runs beside the library work, not after it: that work can outlast the app's idle timeout.
-    const [youtube, results, , autopilot, linkedin] = await Promise.all([
+    const [youtube, results, , autopilot, linkedin, neighbors] = await Promise.all([
       deps.youtube?.finisher.run().catch((err: Error) => ({ error: err.message })) ?? null,
       deps.performance?.collect().catch((err: Error) => ({ error: err.message })) ?? null,
       deps.pipeline.tick().catch(() => {}),
       deps.autopilot?.run().catch((err: Error) => ({ error: err.message })) ?? null,
       deps.linkedin?.run().catch((err: Error) => ({ error: err.message })) ?? null,
+      deps.neighbors?.scan().catch((err: Error) => ({ error: err.message })) ?? null,
     ]);
-    return { ok: true, at: new Date().toISOString(), youtube, results, autopilot, linkedin };
+    return { ok: true, at: new Date().toISOString(), youtube, results, autopilot, linkedin, neighbors };
   });
 
   app.get("/api/linkedin", async (_req, reply) => (deps.linkedin ? deps.linkedin.view() : reply.code(404).send({ error: "LinkedIn isn't set up." })));
