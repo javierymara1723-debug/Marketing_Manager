@@ -6,6 +6,8 @@ import { dayIssues, TOPIC_LABEL, type PlanEntry, type Topic } from "./planner.ts
 
 export const AUTOPILOT_KEY = "autopilot";
 export const AUTOPILOT_DAYS_KEY = "autopilot_days";
+/** Storm-day posts, kept apart from the daily build so a storm never counts as a day's roof system. */
+export const STORM_DAYS_KEY = "storm_days";
 
 /** The roof systems autopilot rotates through, in George's order of importance. "tips" fills gaps. */
 export const AUTO_TOPICS: Topic[] = ["shingles", "metal", "stone_coated", "flat", "tpo", "tile", "gutters", "tips"];
@@ -98,6 +100,8 @@ export interface AutoPiece {
   onlyLang?: Language;
   /** The daily Instagram showcase of finished roofs (one language, Instagram only, on top of the systems). */
   showcase?: boolean;
+  /** Storm-day post (George, Dec 9): the NWS warning it answers, e.g. "Severe Thunderstorm Warning". */
+  storm?: string;
   /** Why something was held back, in plain words. */
   notes: string[];
   startedAt: string;

@@ -22,6 +22,7 @@ import { Performance } from "./performance.ts";
 import { Autopilot } from "./autopilot.ts";
 import { LinkedInAutopilot } from "./linkedin.ts";
 import { Neighbors, claudeReplyWriter } from "./neighbors.ts";
+import { NWS_ALERTS_URL } from "./domain/storm.ts";
 import { connectedNetworks, setConnectedNetworks } from "./domain/enabled.ts";
 
 function need(name: string): string {
@@ -147,6 +148,9 @@ export async function start() {
     repo, pipeline, planner,
     results: () => performance.view(28).then((r) => r.groups.topic),
     leadsByTopic: () => leads.byTopic(28),
+    // Storm days: NWS active warnings for Hidalgo, Cameron, Willacy and Starr counties (free, no key; NWS asks for a User-Agent).
+    alerts: () => fetch(NWS_ALERTS_URL, { headers: { "User-Agent": "MarvaSocialStudio/2.0", Accept: "application/geo+json" }, signal: AbortSignal.timeout(15_000) })
+      .then((r) => { if (!r.ok) throw new Error(`weather.gov ${r.status}`); return r.json(); }),
     log: (m) => console.log(`[autopilot] ${m}`),
   });
   const neighbors = new Neighbors({ repo, writer: claudeReplyWriter(claude), log: (m) => console.log(`[neighbors] ${m}`) });
