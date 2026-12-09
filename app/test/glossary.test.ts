@@ -21,3 +21,13 @@ test("bajo techo sintético becomes papel sintético; the check flags other vari
   assert.ok(checkBody("Ponemos cartón sintético debajo de las tejas.", "es").some((v) => v.rule === "spanish-glossary"));
   assert.ok(!checkBody("Ponemos papel sintético debajo de las tejas.", "es").some((v) => v.rule === "spanish-glossary"));
 });
+
+test("Spanish: standing seam stays in English; translations are fixed and flagged", () => {
+  assert.equal(g("Instalamos un techo de metal de junta alzada en Mission."), "Instalamos un techo de metal standing seam en Mission.");
+  assert.equal(g("Los paneles de costura de pie no tienen tornillos expuestos."), "Los paneles standing seam no tienen tornillos expuestos.");
+  assert.equal(g("Techo engargolado y papel sintético."), "Techo standing seam y papel sintético.");
+  assert.equal(g("TECHO DE JUNTA ALZADA"), "TECHO STANDING SEAM");
+  assert.equal(g("Un techo de metal standing seam dura décadas."), "Un techo de metal standing seam dura décadas.");
+  assert.ok(glossaryMisses("Un techo de junta levantada.").length === 1);
+  assert.deepEqual(glossaryMisses("Un techo standing seam con papel sintético."), []);
+});
