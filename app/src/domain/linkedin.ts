@@ -73,7 +73,7 @@ export function angleFor(pillar: Pillar): string {
     case "proof":
       return "LinkedIn, commercial job proof for property managers, facility managers and building owners: say plainly what commercial roof work the photo shows and why it matters to someone who runs a building (leaks, downtime, budget). Only what the photo shows; no customer names, addresses, prices or made-up results.";
     case "tip":
-      return "LinkedIn, one practical tip for facility managers about the kind of commercial roof in the photo (drains and scuppers, ponding water, seams, penetrations, coatings, maintenance before storm season). Teach one thing they can check themselves.";
+      return "LinkedIn, one practical tip for facility managers about the kind of commercial roof in the photo (drains and scuppers, ponding water, seams, penetrations, coatings, maintenance before storm season). Teach one thing they can notice from the ground or from inside the building (never on the roof), and say a roofer should check the rest.";
     case "hiring":
       return "LinkedIn, hiring roofing sales reps in the Rio Grande Valley. Use the photo as the setting (the crew, a job, a roof). Say who fits: honest, shows up, likes helping people make a big decision; no roofing experience needed, Marva trains on roof systems, inspections and photo reports; bilingual is a plus. Never mention pay, commission, benefits or numbers. Don't say how to apply; the app adds it.";
     case "care":

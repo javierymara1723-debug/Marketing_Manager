@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkBody, checkPost, composePost, isBlocking } from "../src/domain/rules.ts";
+import { checkBody, checkPost, composePost, isBlocking, roofClimbing } from "../src/domain/rules.ts";
 
 const rules = (v: { rule: string }[]) => v.map((x) => x.rule);
 
@@ -76,4 +76,27 @@ test("tracked links: Facebook and YouTube credit the roof system; Instagram and 
     assert.match(t, /\| marvaroofing\.com\s/);
     assert.doesNotMatch(t, /utm_/);
   }
+});
+
+test("no post tells people to go up on a roof (George, Dec 9)", () => {
+  for (const bad of [
+    "Walk the roof on a dry day and look at each drain.",
+    "Climb onto your roof after a storm and check the shingles.",
+    "Grab a ladder and look at your gutters.",
+    "Get up on the roof and clear the scuppers.",
+    "Súbete al techo y revisa las tejas.",
+    "Camina sobre el techo para ver las uniones.",
+  ]) {
+    assert.ok(roofClimbing(bad).length > 0, bad);
+    assert.ok(checkBody(bad, /[áéíóúñ]|techo/.test(bad) ? "es" : "en").some((v) => v.rule === "no-roof-climbing" && v.severity === "block"), bad);
+  }
+  for (const ok of [
+    "No need to climb up or recreate the leak.",
+    "Never climb on your roof; call a roofer instead.",
+    "Our crew walking on the roof checks every seam.",
+    "Nuestro equipo camina sobre el techo con línea de seguridad.",
+    "Look for stains on the ceiling and missing shingles you can see from the street.",
+    "Water runs off from the roof into the gutters.",
+  ])
+    assert.deepEqual(roofClimbing(ok), [], ok);
 });
