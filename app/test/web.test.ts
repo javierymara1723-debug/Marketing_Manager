@@ -96,8 +96,10 @@ test("the page is served with a content security policy", async () => {
   assert.match(res.body, /Marva Social Studio/);
 });
 
-test("Instagram is off by default and refused by the API", async () => {
+test("Instagram is off until Metricool shows it connected, and refused by the API while off", async () => {
   assert.ok(!enabledPlatforms("").includes("instagram_reel"));
+  assert.ok(!enabledPlatforms("", new Set(["facebook"])).includes("instagram_post"));
+  assert.deepEqual(enabledPlatforms("", new Set(["instagram"])).filter((p) => p.startsWith("instagram")), ["instagram_post", "instagram_reel"]);
   assert.deepEqual(enabledPlatforms("tiktok_video, instagram_reel"), ["instagram_reel", "tiktok_video"]);
   const { app, studio } = await setup();
   const cookie = `ss2_session=${makeSession("george", "s".repeat(32))}`;

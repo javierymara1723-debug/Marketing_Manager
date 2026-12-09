@@ -16,12 +16,33 @@ export const AUTO_TOPICS: Topic[] = ["shingles", "metal", "stone_coated", "flat"
  */
 export const AUTOPILOT_SLOTS = ["07:30", "08:45", "10:30", "11:45", "13:00", "14:15", "15:30", "16:45", "18:00", "19:15"];
 
-export const REEL_PLATFORMS: Platform[] = ["facebook_reel", "tiktok_video", "youtube_short"];
-export const PHOTO_PLATFORMS: Platform[] = ["facebook_post", "gbp_post"];
+// Instagram (back Dec 8 2026) is used only while Metricool shows it connected (domain/enabled.ts).
+export const REEL_PLATFORMS: Platform[] = ["facebook_reel", "instagram_reel", "tiktok_video", "youtube_short"];
+export const PHOTO_PLATFORMS: Platform[] = ["facebook_post", "instagram_post", "gbp_post"];
+
+/**
+ * Places that take a photo piece in one language only. English and Spanish go to the same Instagram
+ * account, and the same photo twice on its grid looks like a repeat, so each photo piece goes to
+ * Instagram once, in the language picked by onlyLanguage().
+ */
+export const ONE_LANGUAGE_PLATFORMS: Platform[] = ["instagram_post"];
+
+/** Alternates English and Spanish across a day's photo pieces, starting differently on alternate days. */
+export function onlyLanguage(day: string, photoIndex: number): Language {
+  const odd = Number(day.slice(-2)) % 2 === 1;
+  return (photoIndex + (odd ? 1 : 0)) % 2 === 0 ? "en" : "es";
+}
+
+/** How many posts a piece puts on a place in one day (both languages, or one). */
+export const postsPerPiece = (p: Platform) => (ONE_LANGUAGE_PLATFORMS.includes(p) ? 1 : 2);
 export const LANGS: Language[] = ["en", "es"];
 
 /** A reel needs about 28 seconds of fresh footage; a little more leaves room to pick good shots. */
 export const REEL_MIN_SECONDS = 30;
+/** Photos per photo piece when a system has plenty (Instagram and Facebook post them as a carousel). */
+export const CAROUSEL_PHOTOS = 4;
+/** A carousel only when the system has at least this many fresh photos, so single-photo days aren't starved. */
+export const CAROUSEL_MIN_STOCK = 8;
 /** Clips per reel. */
 export const REEL_MAX_CLIPS = 4;
 /** Tomorrow's batch is made from this hour (Central) on, so renders finish long before the first slot. */
@@ -70,6 +91,8 @@ export interface AutoPiece {
   /** Planned times (ISO) per language. */
   at: Partial<Record<Language, string>>;
   state: PieceState;
+  /** Photo pieces: the one language Instagram gets (see ONE_LANGUAGE_PLATFORMS). */
+  onlyLang?: Language;
   /** Why something was held back, in plain words. */
   notes: string[];
   startedAt: string;
@@ -237,8 +260,9 @@ export function assignTimes(pieces: { id: string; topic: Topic | null; media: st
 }
 
 /** Platforms a piece can still use that day without going over the safe daily number. */
-export function platformsWithin(wanted: Platform[], used: Map<Platform, number>, caps: Partial<Record<Platform, number>>, perPiece = 2): Platform[] {
-  return wanted.filter((p) => caps[p] === undefined || (used.get(p) ?? 0) + perPiece <= caps[p]!);
+export function platformsWithin(wanted: Platform[], used: Map<Platform, number>, caps: Partial<Record<Platform, number>>, perPiece: number | ((p: Platform) => number) = 2): Platform[] {
+  const n = (p: Platform) => (typeof perPiece === "number" ? perPiece : perPiece(p));
+  return wanted.filter((p) => caps[p] === undefined || (used.get(p) ?? 0) + n(p) <= caps[p]!);
 }
 
 /** One sentence that steers Claude's writing for a roof system. */

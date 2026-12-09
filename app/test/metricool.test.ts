@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MemoryRepository } from "../src/db/repository.ts";
 import { Studio } from "../src/domain/studio.ts";
-import { buildPayload, MetricoolClient, MetricoolError, sendApproved, syncStatuses, toLocalDateTime, youtubeTitle } from "../src/integrations/metricool.ts";
+import { buildPayload, isTrialReel, MetricoolClient, MetricoolError, networksOf, sendApproved, trialLanguage, syncStatuses, toLocalDateTime, youtubeTitle } from "../src/integrations/metricool.ts";
 
 const now = new Date("2026-12-04T12:00:00Z");
 
@@ -82,4 +82,75 @@ test("status sync records published posts", async () => {
   await sendApproved({ ...a, metricool: { createPost: async () => "55" } }, a.post.id);
   await syncStatuses({ ...a, metricool: { getStatus: async () => "PUBLISHED" } });
   assert.equal((await a.repo.getPost(a.post.id))!.status, "published");
+});
+
+test("Instagram: connected accounts are read from Metricool's brand, in either shape", () => {
+  assert.deepEqual(networksOf({ id: 7510156, networksData: { facebookData: "1077", instagramData: "marvaroofing", gbpData: "accounts/1" } }), ["facebook", "instagram", "gmb"]);
+  assert.deepEqual(networksOf({ id: 7510156, facebook: "1077", instagram: "", tiktok: "marvaroofing" }), ["facebook", "tiktok"]);
+});
+
+test("Instagram payloads: photo POST, reel REEL on the feed with the AI-voice label", async () => {
+  const { studio } = await approvedPost();
+  const m = await studio.registerMedia({ driveFileId: "p", name: "p.jpg", mimeType: "image/jpeg" });
+  await studio.startAnalysis(m.id);
+  await studio.finishAnalysis(m.id, { keep: true, score: 90, description: "Shingle roof", roofSystem: "shingles", reason: null });
+  for (const [platform, ref, want] of [
+    ["instagram_post", "source:abcdefghijklmnop", { type: "POST", isAiGenerated: false }],
+    ["instagram_reel", "job:abcdefghijklmnop", { type: "REEL", showReelOnFeed: true, isAiGenerated: true }],
+  ] as const) {
+    let p = await studio.createPost({ mediaIds: [m.id], platform, language: "en" });
+    p = await studio.applyDraft(p.id, { body: "Hail can crack shingles you can't see from the street. Ask for a close look after every storm.", topicTag: "HailDamage" });
+    p = await studio.setMediaRef(p.id, ref);
+    p.mediaUrl = "https://video.marvaroofing.com/out/x";
+    const payload = buildPayload(p, now);
+    assert.deepEqual(payload.providers, [{ network: "instagram" }]);
+    assert.deepEqual(payload.instagramData, want);
+    assert.match(String(payload.text), /Send us a DM for a free inspection\./);
+    assert.match(String(payload.text), /#MarvaRoofing #RGV #956 #RioGrandeValley #HailDamage$/);
+  }
+});
+
+test("Instagram Trial Reels: one language a day goes to non-followers first; drafts are never trials", async () => {
+  assert.equal(trialLanguage("2026-12-09"), "en");
+  assert.equal(trialLanguage("2026-12-10"), "es");
+  const { post } = await approvedPost();
+  const reel = (lang: "en" | "es", at: string | null) => ({ ...post, platform: "instagram_reel" as const, language: lang, scheduledFor: at });
+  assert.equal(isTrialReel(reel("en", "2026-12-09T15:00:00Z")), true);
+  assert.equal(isTrialReel(reel("es", "2026-12-09T16:30:00Z")), false);
+  assert.equal(isTrialReel(reel("en", null)), false);
+});
+
+test("Instagram carousel: every picked photo goes, cropped for Instagram, each with alt text", async () => {
+  const repo = new MemoryRepository();
+  const studio = new Studio(repo, () => now);
+  const ids: string[] = [];
+  for (const [i, d] of ["New architectural shingles on a two-story home in McAllen", "Ridge vent installed along the peak", "Drip edge and synthetic underlayment at the eave of a home in Edinburg, seen up close before the new shingles go on top of it"].entries()) {
+    const m = await studio.registerMedia({ driveFileId: `p${i}`, name: `p${i}.jpg`, mimeType: "image/jpeg" });
+    await studio.startAnalysis(m.id);
+    await studio.setMediaSource(m.id, `photosource${i}abcdefghij`, 0);
+    await studio.finishAnalysis(m.id, { keep: true, score: 90, description: d, roofSystem: "shingles", reason: null });
+    ids.push(m.id);
+  }
+  const sent: Record<string, any>[] = [];
+  const published: string[] = [];
+  for (const platform of ["instagram_post", "gbp_post"] as const) {
+    let p = await studio.createPost({ mediaIds: ids, platform, language: "en" });
+    p = await studio.applyDraft(p.id, { body: "A new shingle roof starts with the edges. Ask your roofer how they finish the eaves.", topicTag: "NewRoof" });
+    await studio.setMediaRef(p.id, "source:photosource0abcdefghij");
+    await studio.approve(p.id, "george", "2026-12-09T15:00:00Z");
+    const done = await sendApproved({
+      studio, repo, now: () => now,
+      metricool: { createPost: async (x) => (sent.push(x), "9") },
+      publishMedia: async (ref, plat) => (published.push(`${ref} ${plat}`), `https://video.marvaroofing.com/out/${ref.slice(7, 19)}.jpg`),
+    }, p.id);
+    assert.equal(done.status, "scheduled", done.error ?? "");
+  }
+  const [ig, gbp] = sent;
+  assert.equal(ig!.media.length, 3);
+  assert.ok(published.slice(0, 3).every((x) => x.endsWith("instagram_post")));
+  assert.equal(ig!.mediaAltText[0], "New architectural shingles on a two-story home in McAllen");
+  assert.ok(ig!.mediaAltText[2].length <= 100 && ig!.mediaAltText[2].endsWith("…"));
+  // Google Business keeps one photo and no alt text.
+  assert.equal(gbp!.media.length, 1);
+  assert.equal(gbp!.mediaAltText, undefined);
 });

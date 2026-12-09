@@ -48,8 +48,18 @@ Metricool. A post that breaks a rule can't be approved or sent.
 - No AI disclosure needed: AI captions, titles, color grading and narration over real job footage are exempt under YouTube's rules.
 - Metricool allows 20 uploads a day; we stop at 8.
 
-## Instagram (off for now)
+## Instagram (back Dec 8 2026)
+- On only while Metricool shows an Instagram account connected to the brand (checked at start and every tick; /health shows it).
 - Max 5 hashtags (since Dec 2025), caption 2,200, Reels 3 s-15 min. Links in captions aren't clickable.
+- Same 5 tags as TikTok: #MarvaRoofing #RGV #956 #RioGrandeValley + one topic tag.
+- Caption call to action: "Send us a DM for a free inspection." (Meta's comment-bait rule; nothing answers comments automatically). The video itself keeps its "Comment ROOF" end card.
+- Photo posts share the Facebook photo caption; reels share the reel caption. Photos are centre-cropped to Instagram's allowed shapes (4:5 tall to 1.91:1 wide); a phone's 3:4 photo is otherwise refused.
+- Reels carry Meta's "AI info" label (isAiGenerated) because of the AI voiceover.
+- Trial Reels: one language a day (English on odd dates, Spanish on even) goes out as TRIAL_REEL, shown to non-followers first. Metricool drafts are never trials.
+- Carousels: a photo post sends every photo picked (up to 10) on Instagram and Facebook; Autopilot picks 4 photos when a roof system has 8 or more fresh ones, else 1. Google Business keeps one photo.
+- Alt text on every Instagram photo, from what the AI saw in it (up to 100 characters).
+- George approved this plan Dec 8 2026 ("Yes, the full plan").
+- Autopilot: reels in English and Spanish (2 reels = 4 posts a day); photo posts in ONE language each, alternating, at most 2 a day, so the grid never shows the same photo twice.
 
 ## Sources
 - Google: support.google.com/business/answer/7213077 and /7342169

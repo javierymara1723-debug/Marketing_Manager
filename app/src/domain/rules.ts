@@ -10,6 +10,7 @@ export const PLATFORMS = [
   "facebook_post",
   "facebook_reel",
   "facebook_story",
+  "instagram_post",
   "instagram_reel",
   "tiktok_video",
   "youtube_short",
@@ -182,8 +183,9 @@ export function composePost({ platform, language, body, topicTag, sitePath }: Co
     return parts.join("\n\n");
   }
   parts.push(`${BRAND_LINE}\n${SIGNOFF[language].call} ${PHONE} | marvaroofing.com`);
-  if (platform === "tiktok_video")
-    // George's TikTok set (Dec 4): the tags on Marva's best TikToks, plus one topic tag. TikTok allows 5.
+  if (platform === "tiktok_video" || platform === "instagram_post" || platform === "instagram_reel")
+    // George's TikTok set (Dec 4): the tags on Marva's best TikToks, plus one topic tag. TikTok and
+    // Instagram both allow 5; Instagram reads them for search, so the same local set is used there.
     parts.push(["#MarvaRoofing", "#RGV", "#956", "#RioGrandeValley", topic].filter(Boolean).join(" "));
   else if (rule.hashtags.use > 0) parts.push([FIXED_TAGS[0], topic, FIXED_TAGS[1], FIXED_TAGS[2]].filter(Boolean).join(" "));
   const text = parts.join("\n\n");

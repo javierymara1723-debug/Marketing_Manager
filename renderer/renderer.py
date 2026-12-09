@@ -770,8 +770,12 @@ class Renderer:
             "publicUrl": f"{self.cfg.public_base}/out/{token}.mp4" if token else None,
         }
 
-    def publish_photo(self, sid: str) -> str:
-        """After approval: a clean JPEG copy (resized, no EXIF/GPS) at a random public URL."""
+    def publish_photo(self, sid: str, fit: str | None = None) -> str:
+        """After approval: a clean JPEG copy (resized, no EXIF/GPS) at a random public URL.
+
+        fit="instagram" centre-crops to the shapes Instagram's API accepts (4:5 tall to 1.91:1 wide);
+        a phone's 3:4 photo is otherwise refused.
+        """
         info = self.source_info(sid)
         if not info or not info.get("isImage"):
             raise PlanError("Only a photo source can be published this way.")
@@ -779,7 +783,8 @@ class Renderer:
         dest = self.cfg.data / "out" / f"{token}.jpg"
         res = subprocess.run(
             ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(self.source_path(sid)),
-             "-vf", "scale='min(2048,iw)':-2", "-map_metadata", "-1", "-q:v", "3", "-frames:v", "1", str(dest)],
+             "-vf", ("crop=w='min(iw,trunc(ih*1.91))':h='min(ih,trunc(iw*5/4))'," if fit == "instagram" else "")
+             + "scale='min(2048,iw)':-2", "-map_metadata", "-1", "-q:v", "3", "-frames:v", "1", str(dest)],
             capture_output=True, text=True, timeout=120,
         )
         if res.returncode != 0 or not dest.exists():
@@ -979,7 +984,8 @@ def make_handler(r: Renderer, nonces: NonceCache):
                     return self.send_json(200, {"publicUrl": r.publish(m.group(1))})
                 m = re.fullmatch(r"/sources/([A-Za-z0-9_-]{16,64})/publish", self.path)
                 if m:
-                    return self.send_json(200, {"publicUrl": r.publish_photo(m.group(1))})
+                    fit = data.get("fit") if isinstance(data, dict) else None
+                    return self.send_json(200, {"publicUrl": r.publish_photo(m.group(1), fit if fit == "instagram" else None)})
                 self.send_json(404, {"error": "not found"})
             except (PlanError, json.JSONDecodeError) as e:
                 self.send_json(422, {"error": str(e)})
