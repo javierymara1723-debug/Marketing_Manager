@@ -6,7 +6,7 @@ import { buildPayload } from "../src/integrations/metricool.ts";
 import type { Post } from "../src/domain/types.ts";
 
 const rules = (v: { rule: string }[]) => v.map((x) => x.rule);
-const body = "Hail can bruise shingles without breaking them. Ask your roofer to show you photos of each spot.";
+const body = "Hail in the Valley can bruise shingles without breaking them. Ask your roofer to show you photos of each spot.";
 
 test("every platform's composed post passes its own rules", () => {
   for (const platform of Object.keys(PLATFORM_RULES) as Platform[])
