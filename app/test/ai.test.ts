@@ -87,3 +87,28 @@ test("the Claude adapter sends the right request and handles refusals", async ()
   reply = { stop_reason: "refusal", parsed_output: null };
   await assert.rejects(writer.write(req), /declined/);
 });
+
+test("the writer is shown recent posts on the same roof system and told to say something different", async () => {
+  const { batchPrompt, recentOnSameSystem } = await import("../src/ai/drafts.ts");
+  const { MemoryRepository } = await import("../src/db/repository.ts");
+  const { Studio } = await import("../src/domain/studio.ts");
+  const p = batchPrompt({ kinds: ["reel"], languages: ["en"], mediaFacts: ["Metal panels"], angle: null, guide: null, sitePages: ["/"], recent: ["Underlayment goes on first, then the metal."] });
+  assert.match(p, /DIFFERENT main point/);
+  assert.match(p, /Underlayment goes on first/);
+  assert.doesNotMatch(batchPrompt({ kinds: ["reel"], languages: ["en"], mediaFacts: ["x"], angle: null, guide: null, sitePages: ["/"] }), /DIFFERENT/);
+  const repo = new MemoryRepository();
+  const studio = new Studio(repo);
+  const media = async (sys: string, i: number) => {
+    const m = await studio.registerMedia({ driveFileId: `d${i}`, name: `${i}.mp4`, mimeType: "video/mp4" });
+    await studio.startAnalysis(m.id);
+    await studio.finishAnalysis(m.id, { keep: true, score: 80, description: sys, roofSystem: sys, reason: null });
+    return m.id;
+  };
+  const metal = await media("metal", 1), shingles = await media("shingles", 2);
+  for (const [id, lang, body] of [[metal, "en", "Underlayment goes on first, then the metal panels. Ask your roofer."], [metal, "es", "Primero el papel sintético."], [shingles, "en", "Shingles fade in the sun."]] as const) {
+    const post = await studio.createPost({ mediaIds: [id], platform: "tiktok_video", language: lang });
+    await studio.applyDraft(post.id, { body, topicTag: "Roof" });
+  }
+  assert.deepEqual(await recentOnSameSystem(repo, "metal", new Set()), ["Underlayment goes on first, then the metal panels. Ask your roofer."]);
+  assert.deepEqual(await recentOnSameSystem(repo, null, new Set()), []);
+});

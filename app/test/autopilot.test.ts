@@ -260,3 +260,12 @@ test("a short day is topped up later with newly sorted files, around the times a
   const times = d.pieces.filter((p) => p.state !== "held").flatMap((p) => [p.at.en, p.at.es]);
   assert.equal(new Set(times).size, times.length, "no two pieces share a time");
 });
+
+test("talking points rotate per roof system, so metal reels don't all teach install order", async () => {
+  const { angleFor, ANGLES } = await import("../src/domain/autopilot.ts");
+  const seen = new Set(Array.from({ length: ANGLES.metal.length }, (_, i) => angleFor("metal", "reel", i)));
+  assert.equal(seen.size, ANGLES.metal.length);
+  assert.match(angleFor("metal", "reel", 0), /hail/);
+  assert.equal(angleFor("metal", "reel", ANGLES.metal.length), angleFor("metal", "reel", 0));
+  for (const t of Object.keys(ANGLES) as Topic[]) assert.ok(angleFor(t, "photo", 3).length <= 300);
+});

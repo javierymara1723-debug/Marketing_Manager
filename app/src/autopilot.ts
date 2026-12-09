@@ -186,6 +186,9 @@ export class Autopilot {
       const dropped = plan.pop()!;
       skipped.push({ topic: dropped.topic, why: "No room left on the day that keeps the posting rules." });
     }
+    // How many pieces each system has had, so its talking points rotate.
+    const made: Partial<Record<Topic, number>> = {};
+    for (const d of Object.values(days)) for (const x of d.pieces) made[x.topic] = (made[x.topic] ?? 0) + 1;
     const record: AutoDay = have
       ? { ...have, toppedAt: new Date(now).toISOString(), skipped }
       : { day, builtAt: new Date(now).toISOString(), pieces: [], skipped, how: scores ? "results" : "rotation" };
@@ -195,7 +198,7 @@ export class Autopilot {
         const skip = p.onlyLang
           ? p.platforms.filter((x) => ONE_LANGUAGE_PLATFORMS.includes(x)).map((platform) => ({ platform, language: (p.onlyLang === "en" ? "es" : "en") as Language }))
           : undefined;
-        const posts = await this.d.pipeline.startPosts({ mediaIds: p.media, platforms: p.platforms, languages: LANGS, angle: angleFor(p.topic, p.kind), skip });
+        const posts = await this.d.pipeline.startPosts({ mediaIds: p.media, platforms: p.platforms, languages: LANGS, angle: angleFor(p.topic, p.kind, made[p.topic] ?? 0), skip });
         record.pieces.push({
           topic: p.topic, kind: p.kind, mediaIds: p.media, postIds: posts.map((x) => x.id), ...(p.onlyLang ? { onlyLang: p.onlyLang } : {}),
           at: { en: new Date(t.en).toISOString(), es: new Date(t.es).toISOString() }, state: "making", notes: [], startedAt: new Date(this.now()).toISOString(),

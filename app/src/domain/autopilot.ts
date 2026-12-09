@@ -265,8 +265,80 @@ export function platformsWithin(wanted: Platform[], used: Map<Platform, number>,
   return wanted.filter((p) => caps[p] === undefined || (used.get(p) ?? 0) + n(p) <= caps[p]!);
 }
 
-/** One sentence that steers Claude's writing for a roof system. */
-export function angleFor(topic: Topic, kind: "reel" | "photo"): string {
+/**
+ * Talking points per roof system, used in turn so back-to-back pieces on one system don't all
+ * teach the same thing (George, Dec 8: "they all say underlayment goes first, then the metal").
+ * Each one still has to match what the footage shows; Claude picks another point if it doesn't.
+ */
+export const ANGLES: Record<Topic, string[]> = {
+  metal: [
+    "how metal holds up to Valley hail and high wind",
+    "why metal keeps a house cooler in South Texas heat (reflective finishes, energy use)",
+    "how long a metal roof lasts compared with shingles",
+    "standing seam vs exposed-fastener panels: what the difference means for the owner",
+    "the trim, flashing and ridge details that keep a metal roof from leaking",
+    "colors and curb appeal: how a metal roof changes the look of a home",
+    "the myth that metal roofs are loud in the rain",
+    "what to check on a metal roof once a year (fasteners, sealant, debris)",
+  ],
+  shingles: [
+    "signs a shingle roof is due for replacement",
+    "what Valley sun and heat do to shingles over the years",
+    "ridge vents and attic ventilation",
+    "starter strips and drip edge at the roof edges",
+    "how a crew protects the yard and cleans up nails",
+    "choosing a shingle color for a Valley home",
+    "what wind does to loose or lifted shingles",
+    "how long a shingle replacement takes, day by day",
+  ],
+  stone_coated: [
+    "the tile look without the weight of tile",
+    "how stone coated steel handles hail and wind",
+    "battens and why the panels sit on them",
+    "colors and profiles to choose from",
+    "how long stone coated steel lasts",
+    "walking on and maintaining a stone coated roof",
+  ],
+  flat: [
+    "why flat roofs hold water and where ponding starts",
+    "parapet walls and edges, where leaks often begin",
+    "roof coatings and what they add",
+    "what a commercial roof inspection looks at",
+    "drains and scuppers kept clear",
+    "repair or replace: how to tell on a flat roof",
+  ],
+  tpo: [
+    "why TPO is white and what that does in Valley heat",
+    "how TPO seams are welded with hot air",
+    "TPO around rooftop units, pipes and curbs",
+    "how long a TPO roof lasts and what wears it out",
+    "TPO over an old roof vs tearing off",
+  ],
+  tile: [
+    "cracked or slipped tiles and what they let in",
+    "what lies under the tiles and wears out first",
+    "walking on tile roofs the right way",
+    "matching replacement tiles",
+  ],
+  gutters: [
+    "where water goes when gutters overflow (fascia, foundation, landscaping)",
+    "seamless gutters vs sectional",
+    "downspout placement and splash blocks",
+    "gutter guards: when they help",
+    "cleaning gutters before the rainy season",
+  ],
+  tips: [
+    "what to look for after a storm",
+    "how to read a roofing estimate",
+    "questions to ask before hiring a roofer",
+    "attic signs of a roof problem",
+    "why a free inspection is worth it",
+  ],
+  other: ["one useful thing about this roofing job"],
+};
+
+/** One sentence that steers Claude's writing for a roof system; n rotates through its talking points. */
+export function angleFor(topic: Topic, kind: "reel" | "photo", n = 0): string {
   const what: Record<Topic, string> = {
     shingles: "asphalt shingle roofs",
     metal: "metal roofs",
@@ -279,5 +351,7 @@ export function angleFor(topic: Topic, kind: "reel" | "photo"): string {
     other: "roofing",
   };
   const lead = kind === "reel" ? "A short reel" : "A photo post";
-  return `${lead} about ${what[topic]}: teach homeowners in the Rio Grande Valley one useful thing, based only on what the photos or video show.`.slice(0, 300);
+  const list = ANGLES[topic];
+  const point = list[((n % list.length) + list.length) % list.length];
+  return `${lead} about ${what[topic]}. Main point: ${point}. Tie it to what the photos or video show; if they don't fit, pick another point (not install order).`.slice(0, 300);
 }

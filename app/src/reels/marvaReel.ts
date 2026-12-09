@@ -61,7 +61,7 @@ export type Script = z.infer<typeof ScriptSchema>;
 export interface ScriptRequest { language: Language; facts: string[]; caption: string; hook: string; guide: string }
 
 export const SCRIPT_SYSTEM = `You write 15 to 20 second voiceovers for Marva Roofing reels (Rio Grande Valley, Texas). A real crew-member voice reads them over job footage.
-Structure: line 1 says what the viewer is watching ("This is how..."), 2 to 3 lines explain what the crew does and why it matters, then one line on what the homeowner should ask their roofer, then the call to action, exactly: "Comment ROOF for a free inspection." (English) or "Comenta TECHO para una inspección gratis." (Spanish).
+Structure: line 1 is a hook built on the caption's main point (vary it: a question, a surprising fact, a common mistake, or what the viewer is watching), 2 to 3 lines explain what the crew does and why it matters, then one line on what the homeowner should ask their roofer, then the call to action, exactly: "Comment ROOF for a free inspection." (English) or "Comenta TECHO para una inspección gratis." (Spanish).
 Plain spoken words only: no hashtags, emoji, phone numbers, websites, brand sign-off or stage directions. Spanish is natural Valley Spanish with "tú", written fresh, not translated.
 Describe only what the footage shows. Never name insurance companies, never promise insurance pays, never say Marva files or handles claims or covers deductibles.
 ${SPANISH_GLOSSARY}`;
@@ -72,7 +72,7 @@ export function scriptPrompt(r: ScriptRequest): string {
     `Language: ${r.language === "en" ? "English" : "Spanish"}.`,
     "What the footage shows (use only these facts):",
     ...r.facts.map((f, i) => `${i + 1}. ${f}`),
-    r.caption ? `The post caption, for the angle: """${r.caption}"""` : "",
+    r.caption ? `The post caption. Its main point is the reel's main point, so the voice doesn't just walk through install steps: """${r.caption}"""` : "",
     r.hook ? `On-screen hook idea: """${r.hook}"""` : "",
   ].filter(Boolean).join("\n");
 }
