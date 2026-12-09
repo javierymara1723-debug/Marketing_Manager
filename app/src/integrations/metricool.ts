@@ -59,6 +59,8 @@ const NETWORK: Record<Platform, (p: Post) => Record<string, unknown>> = {
   }),
   // "publication" = a Business Profile update. The page URL alone on the last line becomes Learn more.
   gbp_post: () => ({ gmbData: { type: "publication" } }),
+  // Marva's LinkedIn company page. No link preview: the text carries no links anyway.
+  linkedin_post: () => ({ linkedinData: { type: "post", previewIncluded: false } }),
 };
 
 /** The language that goes out as an Instagram Trial Reel on a day: English on odd days, Spanish on even. */

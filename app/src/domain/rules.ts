@@ -15,6 +15,7 @@ export const PLATFORMS = [
   "tiktok_video",
   "youtube_short",
   "gbp_post",
+  "linkedin_post",
 ] as const;
 export type Platform = (typeof PLATFORMS)[number];
 
@@ -150,6 +151,11 @@ const SIGNOFF = {
   es: { call: "Llama al", ytPhone: "📞 Llama a Marva Roofing: 956-217-9989", ytTagline: "El techero de confianza del Valle" },
 } as const;
 
+const LINKEDIN_BRAND = {
+  en: "Marva Roofing | Commercial and residential roofing across the Rio Grande Valley",
+  es: "Marva Roofing | Techos comerciales y residenciales en todo el Valle",
+} as const;
+
 /**
  * Tracking tags on the Learn more link, so Google Analytics can tell visits (and calls or forms
  * that follow) from Studio's Google Business posts apart from other Google traffic (George, Dec 6).
@@ -173,6 +179,15 @@ export function composePost({ platform, language, body, topicTag, sitePath }: Co
     // The page link must be alone on the last line: Metricool turns it into Google's Learn more button.
     parts.push(BRAND_LINE);
     parts.push(`${SITE}${sitePath && sitePath.startsWith("/") ? sitePath : "/"}${gbpTracking(language)}`);
+    return parts.join("\n\n");
+  }
+  if (platform === "linkedin_post") {
+    // LinkedIn (George, Dec 9): no links at all (LinkedIn cuts reach for outside links, also in the
+    // first comment), the phone instead, and 3 hashtags led by #CommercialRoofing.
+    parts.push(`${LINKEDIN_BRAND[language]}\n${SIGNOFF[language].call} ${PHONE}`);
+    const fixed = language === "es" ? ["#TechosComerciales", "#RGV"] : ["#CommercialRoofing", "#RGV"];
+    const pick = fixed.map((t) => t.toLowerCase()).includes(topic.toLowerCase()) ? (language === "es" ? "#Techos" : "#Roofing") : topic;
+    parts.push([fixed[0], pick, fixed[1]].join(" "));
     return parts.join("\n\n");
   }
   if (platform === "youtube_short") {

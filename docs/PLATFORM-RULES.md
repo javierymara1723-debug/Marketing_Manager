@@ -61,7 +61,17 @@ Metricool. A post that breaks a rule can't be approved or sent.
 - George approved this plan Dec 8 2026 ("Yes, the full plan").
 - Autopilot: reels in English and Spanish (2 reels = 4 posts a day); photo posts in ONE language each, alternating, at most 2 a day, so the grid never shows the same photo twice.
 
+## LinkedIn company page (off until George approves the LinkedIn plan, Dec 9 2026)
+- Audience: property and facility managers, building owners, general contractors, future sales hires. The ask is a free commercial roof assessment with a photo report.
+- **No links** anywhere in the post: one outside link cuts reach about 19% (van der Blom, 1.3M posts), and the link-in-first-comment trick was penalized from early 2026. Phone number instead; the page's Contact us button carries the tracked link.
+- 3 hashtags: #CommercialRoofing (#TechosComerciales in Spanish) + topic + #RGV. Body up to ~1,000 characters, 3 to 8 short lines, first line a hook (it shows before "see more"). LinkedIn's limit is 3,000.
+- Photos only for now (reels carry the on-screen "Comment ROOF" call). One post a day at most; the plan is Tue-Fri 11 AM Central (Metricool best-time data for Marva's page).
+- Banned: engagement pods, comments posted by tools, any software that automates invites, messages, profile visits or scraping. Invites and messages to buyers are sent by a person.
+- Metricool: provider `linkedin` (company page urn:li:organization:67328938), `linkedinData: { type: "post", previewIncluded: false }`.
+- Turn on by setting LINKEDIN_APPROVED = true in app/src/domain/enabled.ts (through a PR) once George approves.
+
 ## Sources
+- LinkedIn: news.linkedin.com/2026/authentic-content-and-conversations (Mar 2026); agilitypr.com "The LinkedIn link tax" (Aug 2026); socialinsider.io LinkedIn best practices 2026; news.designrush.com LinkedIn connection request limits
 - Google: support.google.com/business/answer/7213077 and /7342169
 - Meta: developers.facebook.com/docs/video-api/guides/reels-publishing, developers.facebook.com/documentation/video-api/page-stories-api, creators.facebook.com/blog/combating-unoriginal-content (Jul 2025), Meta engagement-bait guidelines (transparency.meta.com), TechCrunch Apr 24 2025 on Meta spam rules
 - TikTok: developers.tiktok.com/doc/content-posting-api-reference-direct-post and /content-sharing-guidelines (Nov 2026), support.tiktok.com AI-generated content, ads.tiktok.com Commercial Music Library

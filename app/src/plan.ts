@@ -72,7 +72,7 @@ export function pieceResolver(posts: Post[], recorded: Record<string, string>): 
 function platformOf(r: MetricoolScheduled, network: string): Platform | null {
   if (network === "facebook") return r.facebookType === "REEL" ? "facebook_reel" : r.facebookType === "STORY" ? "facebook_story" : "facebook_post";
   if (network === "instagram") return r.instagramType === "REEL" || r.instagramType === "TRIAL_REEL" ? "instagram_reel" : r.instagramType === "STORY" ? null : "instagram_post";
-  return ({ gmb: "gbp_post", tiktok: "tiktok_video", youtube: "youtube_short" } as Record<string, Platform>)[network] ?? null;
+  return ({ gmb: "gbp_post", tiktok: "tiktok_video", youtube: "youtube_short", linkedin: "linkedin_post" } as Record<string, Platform>)[network] ?? null;
 }
 
 type External = PlanEntry & { text: string; draft: boolean; mcIds: string[] };
