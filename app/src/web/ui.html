@@ -363,7 +363,7 @@ async function autopilotView() {
 // office can see what to make more and less of. 1.0x = typical.
 async function resultsView() {
   S.resDays = S.resDays || 28;
-  const r = await api("GET", `/api/results?days=${S.resDays}`);
+  const [r, L] = await Promise.all([api("GET", `/api/results?days=${S.resDays}`), api("GET", `/api/leads?days=${S.resDays}`).catch(() => null)]);
   const x = (n) => (n >= 1 ? `${Math.round(n * 10) / 10}×` : `${Math.round(n * 100)}%`);
   const refresh = async (e) => {
     e.target.disabled = true;
@@ -390,6 +390,7 @@ async function resultsView() {
       $("button", { class: "btn small", onclick: refresh }, "Get the newest numbers")),
     $("p", { class: "muted small" }, `Numbers from Metricool for Facebook, TikTok and YouTube. Each post is compared with a typical post on the same platform: 1× is typical, 2× is twice the views. Posts younger than 3 days are still growing and aren't compared yet. ${r.lastRun?.at ? `Last read ${fmtWhen(r.lastRun.at)}.` : "Not read yet."}`),
     r.lastRun?.errors?.length ? $("p", { class: "error small" }, `Couldn't read: ${r.lastRun.errors.join(" · ")}`) : null,
+    leadsCard(L),
     $("div", { class: "card" }, $("h3", {}, "What to do"),
       r.findings.map((f) => $("div", { class: "finding" }, $("span", { class: "tag " + (f.kind === "more" ? "ok" : f.kind === "less" ? "warn" : "") }, f.kind === "more" ? "More" : f.kind === "less" ? "Less" : "Note"), $("span", {}, f.text)))),
     t && $("div", { class: "card" }, $("h3", {}, `The ${t.label} test (${t.start} to ${t.end})`),
@@ -410,7 +411,29 @@ async function resultsView() {
     bars("Studio posts or posts made elsewhere", r.groups.source),
     list("Best posts", r.top),
     list("Weakest posts", r.bottom),
-    $("p", { class: "muted small" }, "Calls and form sends from the website will be added here once website tracking is on."));
+    $("p", { class: "muted small" }, "Leads come from Marva CRM: every new contact with a lead source, no names or phone numbers."));
+}
+
+// Leads from Marva CRM per platform and roof system. Leads beat views: Autopilot moves roof systems that bring leads up.
+function leadsCard(L) {
+  if (!L) return null;
+  if (!L.connected) {
+    const box = $("input", { type: "password", placeholder: "Paste the secret from Marva CRM", style: "width:100%;max-width:420px" });
+    const save = async (e) => {
+      e.target.disabled = true;
+      try { await api("POST", "/api/leads/connect", { secret: box.value }); toast("Connected to Marva CRM."); show(true); } catch (err) { toast(err.message); e.target.disabled = false; }
+    };
+    return $("div", { class: "card" }, $("h3", {}, "Leads from Marva CRM"),
+      $("p", { class: "muted small" }, "Not connected yet. In Marva CRM, add an event receiver for lead.created that sends to https://studio-staging.marvaroofing.com/hooks/crm-events, then paste the secret it shows here."),
+      $("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, box, $("button", { class: "btn small", onclick: save }, "Connect")));
+  }
+  const rows = (items) => $("table", {}, $("tr", {}, $("th", {}, ""), $("th", { class: "n" }, "Leads")),
+    items.map((i) => $("tr", {}, $("td", {}, i.label, i.social === false ? $("span", { class: "muted small" }, " · not social") : null), $("td", { class: "n" }, i.leads))));
+  return $("div", { class: "card" }, $("h3", {}, `Leads from Marva CRM: ${L.total} in ${L.days} days`, $("span", { class: "muted small" }, ` · ${L.social} from social`)),
+    L.total ? rows(L.bySource) : $("p", { class: "muted" }, "No new leads in this period yet."),
+    L.byTopic.length ? [$("h3", { style: "margin-top:12px" }, "Leads by roof system"), rows(L.byTopic),
+      $("p", { class: "muted small" }, "From people who clicked a Studio link. Autopilot puts these roof systems first: one lead counts as much as a typical post's views.")] : null,
+    $("p", { class: "muted small" }, "Phone calls that don't say where they saw us are counted under the receptionist or the office, not a platform."));
 }
 
 // ---------------------------------------------------------------- shared bits

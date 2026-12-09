@@ -14,6 +14,7 @@ import { Planner } from "./plan.ts";
 import { parseUsers } from "./web/auth.ts";
 import { buildApp } from "./web/app.ts";
 import { ShortsFinisher } from "./shortsFinisher.ts";
+import { Leads } from "./leads.ts";
 import { Performance } from "./performance.ts";
 import { Autopilot } from "./autopilot.ts";
 import { LinkedInAutopilot } from "./linkedin.ts";
@@ -130,9 +131,11 @@ export async function start() {
     : null;
   const finisher = new ShortsFinisher({ repo, oauth, secret: need("SESSION_SECRET"), log: (m) => console.log(`[youtube] ${m}`) });
   const performance = new Performance({ repo, metricool, log: (m) => console.log(`[results] ${m}`) });
+  const leads = new Leads({ repo, envSecret: e.CRM_EVENTS_SECRET, log: (m) => console.log(`[leads] ${m}`) });
   const autopilot = new Autopilot({
     repo, pipeline, planner,
     results: () => performance.view(28).then((r) => r.groups.topic),
+    leadsByTopic: () => leads.byTopic(28),
     log: (m) => console.log(`[autopilot] ${m}`),
   });
   const linkedin = new LinkedInAutopilot({ repo, pipeline, studio, planner, log: (m) => console.log(`[linkedin] ${m}`) });
@@ -145,7 +148,7 @@ export async function start() {
   const users = parseUsers(need("APP_USERS"));
   if (users.size === 0) throw new Error("APP_USERS has no users");
   const app = buildApp({
-    studio, repo, pipeline, users, planner, performance, autopilot, linkedin, refreshNetworks,
+    studio, repo, pipeline, users, planner, performance, autopilot, linkedin, refreshNetworks, leads,
     youtube: { oauth, finisher },
     preview: (ref) => renderer.previewRequest(ref),
     sessionSecret: need("SESSION_SECRET"),
