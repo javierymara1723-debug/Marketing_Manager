@@ -243,7 +243,7 @@ function show(quiet = false) {
   const main = document.getElementById("main");
   // A background refresh swaps in the new content only once it is ready: no "Loading..." flash.
   if (quiet && main && S.user) {
-    const views = { home: homeView, wizard: wizardView, library: libraryView, rules: rulesView, plan: planView, results: resultsView, autopilot: autopilotView, neighbors: neighborsView };
+    const views = { home: homeView, wizard: wizardView, library: libraryView, rules: rulesView, plan: planView, results: resultsView, autopilot: autopilotView, neighbors: neighborsView, storage: storageView };
     const y = window.scrollY;
     return Promise.resolve(views[S.view]()).then((v) => { main.replaceChildren(...[v].flat(3).filter(Boolean)); window.scrollTo(0, y); }).catch((e) => toast(e.message));
   }
@@ -260,9 +260,10 @@ function show(quiet = false) {
       S.view !== "results" && $("button", { class: "link", onclick: () => go("results") }, "What's working"),
       S.view !== "library" && $("button", { class: "link", onclick: () => go("library") }, "Photo library"),
       S.view !== "rules" && $("button", { class: "link", onclick: () => go("rules") }, "Reel rules"),
+      S.view !== "storage" && $("button", { class: "link", onclick: () => go("storage") }, "Video storage"),
       $("button", { class: "link", onclick: async () => { await api("POST", "/logout"); S.user = null; show(); } }, `Sign out (${S.user})`)),
     $("main", { id: "main" }, $("p", { class: "muted" }, "Loading...")));
-  const views = { home: homeView, wizard: wizardView, library: libraryView, rules: rulesView, plan: planView, results: resultsView, autopilot: autopilotView, neighbors: neighborsView };
+  const views = { home: homeView, wizard: wizardView, library: libraryView, rules: rulesView, plan: planView, results: resultsView, autopilot: autopilotView, neighbors: neighborsView, storage: storageView };
   Promise.resolve(views[S.view]()).then((v) => document.getElementById("main").replaceChildren(...[v].flat(3).filter(Boolean))).catch((e) => toast(e.message));
 }
 const go = (view) => { S.view = view; S.pickup = null; window.scrollTo(0, 0); show(); };
@@ -378,6 +379,38 @@ async function autopilotView() {
       d.skipped.length ? $("p", { class: "muted small" }, "Left out: " + d.skipped.map((x) => `${x.label} (${x.why})`).join(" · ")) : null))
       : $("div", { class: "card empty" }, s.on ? "Tomorrow's posts are being made. Check back in a few minutes." : "Nothing yet. Click Start autopilot."),
     $("p", { class: "muted small" }, "To take back one post that's already in Metricool, delete it in Metricool's calendar."));
+}
+
+// ---------------------------------------------------------------- video storage
+// The video server's disk (George, Dec 10): how full it is, the line where cleanup starts, what was cleared.
+async function storageView() {
+  const v = await api("GET", "/api/storage");
+  const d = v.disk;
+  const setLimit = async (e) => {
+    try { await api("PUT", "/api/storage", { limitPercent: Number(e.target.value) }); toast("Saved. The next check uses the new line."); } catch (err) { toast(err.message); }
+    show(true);
+  };
+  return $("div", { class: "res" },
+    $("h2", {}, "Video storage"),
+    $("p", { class: "muted small" }, "The video server keeps copies of your Drive footage and every reel it makes. The Studio checks its disk every 10 minutes. When it gets too full, it deletes the oldest files that are safe to lose, until it's a little under the line."),
+    $("div", { class: "card" }, $("h3", {}, "How full it is"),
+      d ? [
+        $("div", { class: "bar" }, $("span", {}, "Video server disk"),
+          $("div", { class: "track" }, $("div", { class: "fill" + (d.percent > v.settings.limitPercent ? " low" : ""), style: `width:${Math.min(100, d.percent)}%` })),
+          $("b", { class: "n" }, `${d.percent}%`)),
+        $("p", { class: "small" }, `${d.usedGb} GB used of ${d.totalGb} GB (${d.freeGb} GB free). Drive footage copies: ${d.rawGb} GB. Finished reels: ${d.reels} (${d.reelsGb} GB).`),
+        v.restorable ? $("p", { class: "muted small" }, `${v.restorable} raw footage copies were cleared. They come back from Drive by themselves when a post needs them.`) : null,
+      ] : $("p", { class: "error small" }, "The video server didn't answer, or it hasn't been updated with disk checks yet.")),
+    $("div", { class: "card" }, $("h3", {}, "When to clean up"),
+      $("label", {}, "Start cleaning up when the disk is more than ",
+        $("select", { onchange: setLimit }, v.choices.map((n) => $("option", { value: n, selected: n === v.settings.limitPercent }, `${n}%`))), " full"),
+      $("p", { class: "muted small" }, "It deletes in this order, oldest first: public copies of videos that already posted, reels no post used, copies of files the Studio skipped, then copies of raw Drive footage (Drive still has the original). Posted reels are kept, so they can be reused later. Nothing a waiting post needs is ever deleted."),
+      $("p", { class: "muted small" }, `If the disk passes ${v.alarmPercent}% and nothing is safe to delete, the cleanup stops and reports it here.`)),
+    $("div", { class: "card" }, $("h3", {}, "Last cleanups"),
+      v.runs.length ? $("table", {}, $("tr", {}, $("th", {}, "When"), $("th", { class: "n" }, "Before"), $("th", { class: "n" }, "After"), $("th", {}, "What was cleared")),
+        v.runs.map((r) => $("tr", {}, $("td", {}, fmtWhen(r.at)), $("td", { class: "n" }, `${r.percentBefore}%`), $("td", { class: "n" }, `${r.percentAfter}%`),
+          $("td", { class: "small" + (r.error ? " error" : "") }, r.error ? `Didn't finish: ${r.error}` : `${(r.freed / 1e9).toFixed(1)} GB: ${r.summary}${r.short ? ". Nothing more was safe to delete." : ""}`))))
+        : $("p", { class: "muted" }, "No cleanup yet.")));
 }
 
 // ---------------------------------------------------------------- neighbors

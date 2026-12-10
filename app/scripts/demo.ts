@@ -9,6 +9,7 @@ import { MemoryRepository } from "../src/db/repository.ts";
 import { Studio } from "../src/domain/studio.ts";
 import { Pipeline } from "../src/pipeline.ts";
 import { buildApp } from "../src/web/app.ts";
+import { EVICTED_KEY, Storage, STORAGE_LOG_KEY } from "../src/storage.ts";
 import { hashPassword } from "../src/web/auth.ts";
 import type { DraftRequest } from "../src/ai/drafts.ts";
 import { Performance } from "../src/performance.ts";
@@ -120,8 +121,19 @@ const planner = new Planner({
     moveScheduled: async (id: string, at: string) => { const e = elsewhere.find((x) => x.id === id); if (e) e.at = at; return id; },
   },
 });
+// Video storage page: a disk like the real one on Dec 10 (75% full), with one cleanup done.
+const GB = 1e9;
+const storage = new Storage({
+  repo,
+  renderer: {
+    storage: async () => ({ total: 214.7 * GB, used: 139 * GB, free: 75.7 * GB, percent: 64.7, dirs: { sources: 88 * GB, renders: 3.1 * GB, out: 1.2 * GB, tmp: 0 }, sources: [], renders: [{ id: "r1", bytes: 35e6, created: 0, status: "done", published: true, outBytes: 0 }] }),
+    deleteFiles: async (l) => ({ ...l, kept: [], freed: 0, percent: 64.7 }),
+  },
+});
+await repo.setSetting(STORAGE_LOG_KEY, [{ at: new Date().toISOString(), percentBefore: 75.3, percentAfter: 64.7, freed: 22.8 * GB, summary: "41 public copies of videos already posted (1.4 GB); 12 copies of files the Studio skipped (2.1 GB); 37 copies of raw Drive footage (they come back from Drive when needed) (19.3 GB)", short: false }]);
+await repo.setSetting(EVICTED_KEY, Object.fromEntries(Array.from({ length: 37 }, (_, i) => [`s${i}`, `m${i}`])));
 const app = buildApp({
-  performance, planner,
+  performance, planner, storage,
   studio, repo, pipeline, users: new Map([["demo", hashPassword("demo-password-123")]]),
   preview: (ref) => ({ url: `http://127.0.0.1:3999/${ref}`, headers: {} }), sessionSecret: "demo".repeat(8), secureCookies: false,
 });
