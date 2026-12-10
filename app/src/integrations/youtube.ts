@@ -38,12 +38,12 @@ export function openToken(sealed: string, secret: string): string {
   return Buffer.concat([d.update(body!), d.final()]).toString("utf8");
 }
 
-export function authUrl(app: OAuthApp, state: string): string {
+export function authUrl(app: OAuthApp, state: string, scope = YOUTUBE_SCOPE): string {
   return "https://accounts.google.com/o/oauth2/v2/auth?" + new URLSearchParams({
     client_id: app.clientId,
     redirect_uri: app.redirectUri,
     response_type: "code",
-    scope: YOUTUBE_SCOPE,
+    scope,
     access_type: "offline",
     prompt: "consent",
     include_granted_scopes: "true",

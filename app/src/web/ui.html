@@ -235,6 +235,7 @@ let poller = null;
 
 async function boot() {
   try { S.meta = await api("GET", "/api/me"); S.user = S.meta.user; } catch { S.user = null; }
+  if (location.hash.startsWith("#drive-")) S.view = "storage"; // back from Google's sign-in for backups
   show();
 }
 
@@ -260,7 +261,7 @@ function show(quiet = false) {
       S.view !== "results" && $("button", { class: "link", onclick: () => go("results") }, "What's working"),
       S.view !== "library" && $("button", { class: "link", onclick: () => go("library") }, "Photo library"),
       S.view !== "rules" && $("button", { class: "link", onclick: () => go("rules") }, "Reel rules"),
-      S.view !== "storage" && $("button", { class: "link", onclick: () => go("storage") }, "Video storage"),
+      S.view !== "storage" && $("button", { class: "link", onclick: () => go("storage") }, "Alerts & storage"),
       $("button", { class: "link", onclick: async () => { await api("POST", "/logout"); S.user = null; show(); } }, `Sign out (${S.user})`)),
     $("main", { id: "main" }, $("p", { class: "muted" }, "Loading...")));
   const views = { home: homeView, wizard: wizardView, library: libraryView, rules: rulesView, plan: planView, results: resultsView, autopilot: autopilotView, neighbors: neighborsView, storage: storageView };
@@ -384,14 +385,20 @@ async function autopilotView() {
 // ---------------------------------------------------------------- video storage
 // The video server's disk (George, Dec 10): how full it is, the line where cleanup starts, what was cleared.
 async function storageView() {
-  const v = await api("GET", "/api/storage");
+  if (location.hash === "#drive-connected" || location.hash === "#drive-cancelled") {
+    toast(location.hash === "#drive-connected" ? "Google Drive connected. Reels start copying within 10 minutes." : "Google Drive wasn't connected.");
+    history.replaceState(null, "", "/");
+  }
+  const [v, b, al] = await Promise.all([api("GET", "/api/storage"), api("GET", "/api/backup").catch(() => null), api("GET", "/api/alerts").catch(() => null)]);
   const d = v.disk;
   const setLimit = async (e) => {
     try { await api("PUT", "/api/storage", { limitPercent: Number(e.target.value) }); toast("Saved. The next check uses the new line."); } catch (err) { toast(err.message); }
     show(true);
   };
   return $("div", { class: "res" },
-    $("h2", {}, "Video storage"),
+    $("h2", {}, "Alerts & storage"),
+    alertsCard(al),
+    $("h3", {}, "Video storage"),
     $("p", { class: "muted small" }, "The video server keeps copies of your Drive footage and every reel it makes. The Studio checks its disk every 10 minutes. When it gets too full, it deletes the oldest files that are safe to lose, until it's a little under the line."),
     $("div", { class: "card" }, $("h3", {}, "How full it is"),
       d ? [
@@ -401,6 +408,7 @@ async function storageView() {
         $("p", { class: "small" }, `${d.usedGb} GB used of ${d.totalGb} GB (${d.freeGb} GB free). Drive footage copies: ${d.rawGb} GB. Finished reels: ${d.reels} (${d.reelsGb} GB).`),
         v.restorable ? $("p", { class: "muted small" }, `${v.restorable} raw footage copies were cleared. They come back from Drive by themselves when a post needs them.`) : null,
       ] : $("p", { class: "error small" }, "The video server didn't answer, or it hasn't been updated with disk checks yet.")),
+    backupCard(b),
     $("div", { class: "card" }, $("h3", {}, "When to clean up"),
       $("label", {}, "Start cleaning up when the disk is more than ",
         $("select", { onchange: setLimit }, v.choices.map((n) => $("option", { value: n, selected: n === v.settings.limitPercent }, `${n}%`))), " full"),
@@ -411,6 +419,53 @@ async function storageView() {
         v.runs.map((r) => $("tr", {}, $("td", {}, fmtWhen(r.at)), $("td", { class: "n" }, `${r.percentBefore}%`), $("td", { class: "n" }, `${r.percentAfter}%`),
           $("td", { class: "small" + (r.error ? " error" : "") }, r.error ? `Didn't finish: ${r.error}` : `${(r.freed / 1e9).toFixed(1)} GB: ${r.summary}${r.short ? ". Nothing more was safe to delete." : ""}`))))
         : $("p", { class: "muted" }, "No cleanup yet.")));
+}
+
+function alertsCard(a) {
+  if (!a) return null;
+  const to = $("input", { class: "wide", type: "text", placeholder: "you@example.com", value: a.to.join(", "), "aria-label": "Send alerts to" });
+  const from = $("input", { class: "wide", type: "text", placeholder: "studio@marvaroofing.com", value: a.from, "aria-label": "Send from mailbox" });
+  const pw = $("input", { class: "wide", type: "password", placeholder: a.hasPassword ? "saved (type a new one to change it)" : "mailbox password", "aria-label": "Mailbox password", autocomplete: "new-password" });
+  const save = async (e) => {
+    e.target.disabled = true;
+    const body = { to: to.value.split(/[,\s;]+/).filter(Boolean), from: from.value.trim() };
+    if (pw.value) body.password = pw.value;
+    try { await api("PUT", "/api/alerts", body); toast("Saved."); } catch (err) { toast(err.message); }
+    show(true);
+  };
+  const ready = Boolean(a.to.length && a.from && a.hasPassword);
+  return $("div", { class: "card" }, $("h3", {}, "Alert emails"),
+    $("p", { class: "small" }, "The Studio emails you right away when something needs a person (posts that didn't send, YouTube or Google Drive signed out, the video disk full, vidIQ credits low), and sends a short summary every morning at 7 AM: what went out yesterday, what's planned today, which roof systems are running out of footage."),
+    $("label", {}, "Send alerts to (up to 5, separated by commas)", to),
+    $("label", {}, "Send from this Marva mailbox", from),
+    $("label", {}, "That mailbox's password", pw),
+    $("div", { style: "display:flex;gap:8px;flex-wrap:wrap;margin-top:8px" },
+      $("button", { class: "btn primary", onclick: save }, "Save"),
+      ready && $("button", { class: "btn", onclick: async (e) => { e.target.disabled = true; try { await api("POST", "/api/alerts/test"); toast("Test email sent. Check the inbox (and spam)."); } catch (err) { toast(err.message); } e.target.disabled = false; } }, "Send a test email")),
+    ready && $("label", {}, $("input", { type: "checkbox", checked: a.on, onchange: async (e) => { await api("PUT", "/api/alerts", { on: e.target.checked }).catch((err) => toast(err.message)); show(true); } }), " Send alerts"),
+    ready && $("label", {}, $("input", { type: "checkbox", checked: a.summary, onchange: async (e) => { await api("PUT", "/api/alerts", { summary: e.target.checked }).catch((err) => toast(err.message)); show(true); } }), " Send the morning summary"),
+    a.lastError && $("p", { class: "error small" }, `Last email failed ${fmtWhen(a.lastErrorAt)}: ${a.lastError}`),
+    a.lastSummary && $("p", { class: "muted small" }, `Last morning summary: ${a.lastSummary}.`));
+}
+
+function backupCard(b) {
+  if (!b || !b.configured) return null;
+  const set = (change) => async () => { try { await api("PUT", "/api/backup", change); toast("Saved."); } catch (err) { toast(err.message); } show(true); };
+  if (!b.connected) return $("div", { class: "card" }, $("h3", {}, "Backups in Google Drive"),
+    $("p", { class: "small" }, "Every reel that goes out gets copied into a folder in your Google Drive, with its captions. Once a reel is safely in Drive, the cleanup may delete the video server's copy when space runs low, and old reels can still be reused later."),
+    $("p", { class: "muted small" }, "Sign in with the Google account that should hold the backups. The Studio can only see the folder it makes there, nothing else in that Drive."),
+    $("a", { class: "btn primary", href: "/drive/connect" }, "Connect Google Drive"));
+  const L = b.last;
+  return $("div", { class: "card" }, $("h3", {}, "Backups in Google Drive"),
+    $("p", { class: "small" }, `${b.reels} reels saved${b.settings.what === "all" ? ` and ${b.photoPosts} photo posts` : ""}. ${b.waiting ? `${b.waiting} waiting (a few are copied every 10 minutes).` : "Everything that went out is saved."}`),
+    b.folderLink && $("p", {}, $("a", { href: b.folderLink, target: "_blank", rel: "noopener" }, "Open the backup folder in Google Drive")),
+    L?.error && $("p", { class: "error small" }, `Last try ${fmtWhen(L.at)}: ${L.error}`),
+    L?.error && /sign-in/i.test(L.error) && $("a", { class: "btn primary small", href: "/drive/connect" }, "Reconnect Google Drive"),
+    $("label", {}, $("input", { type: "checkbox", checked: b.settings.on, onchange: (e) => set({ on: e.target.checked })() }), " Copy reels to Google Drive"),
+    $("br"),
+    $("label", {}, $("input", { type: "checkbox", checked: b.settings.what === "all", onchange: (e) => set({ what: e.target.checked ? "all" : "reels" })() }), " Also save photo post captions (the photos themselves are already in Drive)"),
+    $("p", { class: "muted small" }, "You can move or rename the backup folder in Drive; the Studio keeps finding it."),
+    $("button", { class: "link small", onclick: async () => { if (!confirm("Stop backups and disconnect Google Drive? Files already in Drive stay there.")) return; await api("POST", "/api/backup/disconnect"); show(true); } }, "Disconnect Google Drive"));
 }
 
 // ---------------------------------------------------------------- neighbors

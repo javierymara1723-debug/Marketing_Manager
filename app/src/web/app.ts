@@ -1,4 +1,7 @@
 import type { Storage } from "../storage.ts";
+import type { Backup } from "../backup.ts";
+import type { Alerts } from "../alerts.ts";
+import { DRIVE_FILE_SCOPE } from "../integrations/driveBackup.ts";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { DEPLOY_MARKER } from "../version.ts";
 import { readFile } from "node:fs/promises";
@@ -30,6 +33,9 @@ const CRON_KEY_SHA256 = "c50ec41852a65342622a70284281ab6079428227be5f6c467acd762
 const INSTALL_KEY_SHA256 = "c8d2e9ba10756d6a301f8514b0f4b4ffb23f1f04f08a08ec97e9df1850a5d74c";
 const INSTALL_UNTIL = Date.parse("2026-12-14T00:00:00Z");
 
+/** When the VPS last woke the Studio (GET /cron/tick). */
+export const LAST_TICK_KEY = "last_tick";
+
 export interface AppDeps {
   studio: Studio;
   repo: Repository;
@@ -60,6 +66,10 @@ export interface AppDeps {
   neighbors?: Pick<Neighbors, "view" | "addGroup" | "removeGroup" | "addFeed" | "removeFeed" | "scan" | "draft" | "posted" | "mark" | "stormDraft">;
   /** Video server disk: check, cleanup at the line George sets (Dec 10). Optional. */
   storage?: Pick<Storage, "run" | "view" | "set">;
+  /** Google Drive backup of reels that went out (Dec 10). Optional. */
+  backup?: Pick<Backup, "run" | "view" | "set" | "saveToken" | "disconnect">;
+  /** Alert emails and the morning summary (Dec 10). Optional. */
+  alerts?: Pick<Alerts, "run" | "view" | "set" | "test">;
   /** YouTube finishing step (Private Shorts -> fixed settings -> Public). Optional. */
   youtube?: { oauth: OAuthApp | null; finisher: Pick<ShortsFinisher, "status" | "run" | "saveToken" | "disconnect"> & Partial<Pick<ShortsFinisher, "replaceText" | "applySettings">> };
 }
@@ -106,7 +116,12 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     if (req.method !== "GET" && req.headers["x-requested-with"] !== "ss2") return reply.code(403).send({ error: "Bad request origin." });
   });
 
-  app.get("/health", async () => ({ ok: true, build: DEPLOY_MARKER }));
+  // Public: the outside watchdog (GitHub Actions, hourly) checks the VPS still wakes the Studio every 10 minutes.
+  app.get("/health", async () => {
+    const last = await deps.repo.getSetting(LAST_TICK_KEY).catch(() => null);
+    const tickMinutesAgo = typeof last === "string" ? Math.round((Date.now() - Date.parse(last)) / 60e3) : null;
+    return { ok: true, build: DEPLOY_MARKER, tickMinutesAgo };
+  });
 
   // One-time VPS install for renderer v2 (Dec 2026). The script carries RENDERER_SECRET from this
   // app's own settings, so it is only served for the right key and only until the cutoff date.
@@ -443,6 +458,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const key = String((req.query as { key?: string }).key ?? "");
     if (createHash("sha256").update(key).digest("hex") !== CRON_KEY_SHA256) return reply.code(403).send({ error: "bad key" });
     await deps.refreshNetworks?.().catch(() => {});
+    await deps.repo.setSetting(LAST_TICK_KEY, new Date().toISOString(), "cron").catch(() => {});
     // Autopilot runs beside the library work, not after it: that work can outlast the app's idle timeout.
     const [youtube, results, , autopilot, linkedin, neighbors, inquiries, storage] = await Promise.all([
       deps.youtube?.finisher.run().catch((err: Error) => ({ error: err.message })) ?? null,
@@ -452,7 +468,12 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       deps.linkedin?.run().catch((err: Error) => ({ error: err.message })) ?? null,
       deps.neighbors?.scan().catch((err: Error) => ({ error: err.message })) ?? null,
       deps.inquiries?.run().catch((err: Error) => ({ error: err.message })) ?? null,
-      deps.storage?.run().catch((err: Error) => ({ error: err.message })) ?? null,
+      // The backup runs first, so the cleanup sees which reels are already safe in Drive.
+      (async () => ({
+        backup: await (deps.backup?.run().catch((err: Error) => ({ error: err.message })) ?? null),
+        disk: await (deps.storage?.run().catch((err: Error) => ({ error: err.message })) ?? null),
+        alerts: await (deps.alerts?.run().catch((err: Error) => ({ error: err.message })) ?? null),
+      }))(),
     ]);
     return { ok: true, at: new Date().toISOString(), youtube, results, autopilot, linkedin, neighbors, inquiries, storage };
   });
@@ -464,6 +485,34 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const settings = await deps.storage.set(change, userOf(req)!);
     void deps.storage.run();
     return settings;
+  });
+
+  app.get("/api/alerts", async (_req, reply) => (deps.alerts ? deps.alerts.view() : reply.code(404).send({ error: "Alerts aren't set up." })));
+  app.put("/api/alerts", async (req, reply) => {
+    if (!deps.alerts) return reply.code(404).send({ error: "Alerts aren't set up." });
+    const email = z.string().trim().email().max(200);
+    const change = z.object({
+      to: z.array(email).max(5).optional(), from: email.optional(), password: z.string().min(1).max(200).optional(),
+      on: z.boolean().optional(), summary: z.boolean().optional(),
+    }).parse(req.body);
+    return deps.alerts.set(change, userOf(req)!);
+  });
+  app.post("/api/alerts/test", async (_req, reply) => {
+    if (!deps.alerts) return reply.code(404).send({ error: "Alerts aren't set up." });
+    try { return await deps.alerts.test(); } catch (err) { return reply.code(502).send({ error: `The email didn't send: ${(err as Error).message}` }); }
+  });
+
+  app.get("/api/backup", async () => (deps.backup ? deps.backup.view() : { configured: false, connected: false }));
+  app.put("/api/backup", async (req, reply) => {
+    if (!deps.backup) return reply.code(404).send({ error: "Backups aren't set up." });
+    const change = z.object({ on: z.boolean().optional(), what: z.enum(["reels", "all"]).optional() }).parse(req.body);
+    const settings = await deps.backup.set(change, userOf(req)!);
+    void deps.backup.run();
+    return settings;
+  });
+  app.post("/api/backup/disconnect", async (req) => {
+    await deps.backup?.disconnect(userOf(req)!);
+    return { ok: true };
   });
 
   app.get("/api/linkedin", async (_req, reply) => (deps.linkedin ? deps.linkedin.view() : reply.code(404).send({ error: "LinkedIn isn't set up." })));
@@ -523,8 +572,24 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     if (!yt?.oauth) return reply.code(409).type("text/plain").send("YouTube is not set up yet: YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET are missing.");
     return reply.redirect(authUrl(yt.oauth, makeSession(user, ytSecret)));
   });
+  // Google Drive backup: same Google sign-in app and the same return address as YouTube (already allowed in
+  // Google Cloud), told apart by how the state is signed. Scope drive.file: only files the Studio makes.
+  const driveSecret = `${deps.sessionSecret}:drive-state`;
+  app.get("/drive/connect", async (req, reply) => {
+    const user = userOf(req);
+    if (!user) return reply.redirect("/");
+    if (!yt?.oauth || !deps.backup) return reply.code(409).type("text/plain").send("Google sign-in is not set up yet: YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET are missing.");
+    return reply.redirect(authUrl(yt.oauth, makeSession(user, driveSecret), DRIVE_FILE_SCOPE));
+  });
   app.get("/youtube/callback", async (req, reply) => {
     const q = req.query as { code?: string; state?: string; error?: string };
+    const driveUser = deps.backup ? readSession(`${COOKIE}=${q.state ?? ""}`, driveSecret) : null;
+    if (driveUser && yt?.oauth) {
+      if (q.error || !q.code) return reply.redirect("/#drive-cancelled");
+      await deps.backup!.saveToken(await exchangeCode(yt.oauth, q.code, deps.fetch), driveUser);
+      void deps.backup!.run();
+      return reply.redirect("/#drive-connected");
+    }
     const user = readSession(`${COOKIE}=${q.state ?? ""}`, ytSecret);
     if (!yt?.oauth || !user) return reply.code(400).type("text/plain").send("This sign-in link expired. Go back to the Studio and click Connect YouTube again.");
     if (q.error || !q.code) return reply.redirect("/#youtube-cancelled");

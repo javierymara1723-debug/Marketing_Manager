@@ -64,6 +64,20 @@ export class VidiqClient {
   }
 }
 
+/** Credits left on the vidIQ account (no credits used), or null if it can't be read. */
+export async function vidiqCredits(key: string | undefined, f: typeof fetch = fetch): Promise<number | null> {
+  if (!key) return null;
+  try {
+    const c = new VidiqClient(key, f);
+    await c.connect();
+    const b = await c.call("vidiq_balance", {});
+    const n = Number(b?.balance ?? b?.credits ?? b?.remaining);
+    return Number.isFinite(n) ? n : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Health line: does the key work, and can it reach the tools reels need? No credits used. */
 export async function vidiqHealth(key: string | undefined, f: typeof fetch = fetch): Promise<{ ok: boolean; detail: string }> {
   if (!key) return { ok: false, detail: "VIDIQ_API_KEY not set in hPanel" };

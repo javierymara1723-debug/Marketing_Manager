@@ -1,0 +1,28 @@
+name: Studio watchdog
+# Outside check, independent of the Studio and the VPS (George, Dec 10, 2026): every hour, is the Studio up and
+# is the VPS still waking it every 10 minutes? If not, this run fails and GitHub emails the repository owner.
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Studio answers and was woken in the last 30 minutes
+        run: |
+          set -euo pipefail
+          body=$(curl -fsS --max-time 60 --retry 3 --retry-delay 20 "https://studio-staging.marvaroofing.com/health?x=$(date +%s)") || {
+            echo "::error::The Studio (studio-staging.marvaroofing.com) is not answering."; exit 1; }
+          echo "$body"
+          ago=$(echo "$body" | jq -r '.tickMinutesAgo // "null"')
+          if [ "$ago" = "null" ]; then echo "No wake-up recorded yet (new build)."; exit 0; fi
+          if [ "$ago" -gt 30 ]; then
+            echo "::error::The VPS hasn't woken the Studio for $ago minutes: posting, YouTube finishing and alerts are paused. Check the VPS in Hostinger (is it running?) and its crontab."
+            exit 1
+          fi
+      - name: Video server answers
+        run: |
+          curl -fsS --max-time 60 --retry 3 --retry-delay 20 https://video.marvaroofing.com/v2/health || {
+            echo "::error::The video server (video.marvaroofing.com) is not answering: no reels or photos can be prepared."; exit 1; }
