@@ -2,6 +2,7 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import type { ImageInput } from "../ai/claude.ts";
 import type { Inspection } from "../domain/mediaQuality.ts";
+import type { StorageReport } from "../domain/storage.ts";
 
 export interface RendererConfig {
   baseUrl: string;
@@ -129,6 +130,20 @@ export class RendererClient {
     const [kind, id] = mediaRef.split(":");
     const path = kind === "job" ? `/jobs/${id}/publish` : `/sources/${id}/publish`;
     return this.call<{ publicUrl: string }>("POST", path, fit && kind !== "job" ? { fit } : {}, 120_000).then((d) => d.publicUrl);
+  }
+
+  /** Disk use and every file the video server holds (Dec 10, 2026). Null when the video server predates it. */
+  async storage(): Promise<StorageReport | null> {
+    try {
+      return await this.call<StorageReport>("GET", "/storage", undefined, 120_000);
+    } catch (err) {
+      if (err instanceof RendererError && err.message === "not found") return null;
+      throw err;
+    }
+  }
+  /** Deletes what the Studio says may go; files a waiting render needs are kept. */
+  deleteFiles(lists: { sources: string[]; renders: string[]; outs: string[] }) {
+    return this.call<{ sources: string[]; renders: string[]; outs: string[]; kept: string[]; freed: number; percent: number }>("POST", "/storage/delete", lists, 10 * 60_000);
   }
 
   /** Signed request for streaming the private preview through the app. */

@@ -136,6 +136,40 @@ class RendererTest(unittest.TestCase):
         with urllib.request.urlopen(self.c.base + token_path) as res:
             self.assertEqual(res.headers["Content-Type"], "video/mp4")
 
+    def test_storage_report_and_cleanup(self):
+        v1, v2, _ = self.media
+        a = self.c.upload(v1)[1]["sourceId"]
+        b = self.c.upload(v2)[1]["sourceId"]
+        status, st = self.c.req("GET", "/storage")
+        self.assertEqual(status, 200)
+        self.assertTrue(0 < st["percent"] <= 100)
+        row = next(x for x in st["sources"] if x["id"] == a)
+        self.assertGreater(row["bytes"], 0)
+        # A finished, published render: its public copy can go and comes back on the next publish.
+        jid = self.c.req("POST", "/jobs", json.dumps({"clips": [{"sourceId": a, "start": 0, "end": 2}], "captions": []}).encode())[1]["jobId"]
+        while self.r.run_one():
+            pass
+        url = self.c.req("POST", f"/jobs/{jid}/publish", b"")[1]["publicUrl"]
+        out = self.r.cfg.data / "out" / url.rsplit("/", 1)[1]
+        status, done = self.c.req("POST", "/storage/delete", json.dumps({"outs": [jid]}).encode())
+        self.assertEqual((status, done["outs"]), (200, [jid]))
+        self.assertFalse(out.exists())
+        self.assertEqual(self.c.req("POST", f"/jobs/{jid}/publish", b"")[1]["publicUrl"], url)
+        self.assertTrue(out.exists())
+        # A source a waiting render needs is kept; the other one goes.
+        queued = self.c.req("POST", "/jobs", json.dumps({"clips": [{"sourceId": b, "start": 0, "end": 1}], "captions": []}).encode())[1]["jobId"]
+        done = self.c.req("POST", "/storage/delete", json.dumps({"sources": [a, b], "renders": [jid]}).encode())[1]
+        self.assertEqual((done["sources"], done["renders"]), ([a], [jid]))
+        self.assertIn(b, done["kept"])
+        self.assertIsNone(self.r.source_info(a))
+        self.assertFalse(self.r.render_path(jid).exists())
+        self.assertEqual(self.c.req("GET", f"/jobs/{jid}")[1]["status"], "deleted")
+        self.assertEqual(self.c.req("POST", f"/jobs/{jid}/publish", b"")[0], 422)
+        self.assertNotIn(jid, [x["id"] for x in self.c.req("GET", "/storage")[1]["renders"]])
+        while self.r.run_one():
+            pass
+        self.assertEqual(self.c.req("GET", f"/jobs/{queued}")[1]["status"], "done")
+
     def test_photo_publish_strips_metadata(self):
         _, _, img = self.media
         status, data = self.c.upload(img)

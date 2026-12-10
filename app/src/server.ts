@@ -23,6 +23,7 @@ import { Autopilot } from "./autopilot.ts";
 import { LinkedInAutopilot } from "./linkedin.ts";
 import { Neighbors, claudeReplyWriter } from "./neighbors.ts";
 import { NWS_ALERTS_URL } from "./domain/storm.ts";
+import { Storage } from "./storage.ts";
 import { connectedNetworks, setConnectedNetworks } from "./domain/enabled.ts";
 
 function need(name: string): string {
@@ -154,6 +155,7 @@ export async function start() {
     log: (m) => console.log(`[autopilot] ${m}`),
   });
   const neighbors = new Neighbors({ repo, writer: claudeReplyWriter(claude), log: (m) => console.log(`[neighbors] ${m}`) });
+  const storage = new Storage({ repo, renderer, log: (m) => console.log(`[storage] ${m}`) });
   const linkedin = new LinkedInAutopilot({ repo, pipeline, studio, planner, log: (m) => console.log(`[linkedin] ${m}`) });
   // Instagram is offered only while Metricool shows it connected; read at start and on every tick.
   const refreshNetworks = () => metricool.connectedNetworks().then(
@@ -164,7 +166,7 @@ export async function start() {
   const users = parseUsers(need("APP_USERS"));
   if (users.size === 0) throw new Error("APP_USERS has no users");
   const app = buildApp({
-    studio, repo, pipeline, users, planner, performance, autopilot, linkedin, refreshNetworks, leads, neighbors, inquiries,
+    studio, repo, pipeline, users, planner, performance, autopilot, linkedin, refreshNetworks, leads, neighbors, inquiries, storage,
     youtube: { oauth, finisher },
     preview: (ref) => renderer.previewRequest(ref),
     sessionSecret: need("SESSION_SECRET"),
@@ -175,6 +177,7 @@ export async function start() {
       const r = await fetch(`${need("RENDERER_URL").replace(/\/$/, "")}/health`, { signal: AbortSignal.timeout(10_000) })
         .then((x) => x.json() as Promise<{ version?: number; features?: string[] }>)
         .then((j) => (j.version !== 2 ? { ok: false, detail: "old renderer answering; v2 not installed yet" }
+          : j.features?.includes("storage") ? { ok: true, detail: "renderer v2 with quality checks and disk cleanup" }
           : j.features?.includes("inspect") ? { ok: true, detail: "renderer v2 with quality checks" }
           : { ok: true, detail: "renderer v2; quality checks need the Dec 6 update (run the install command again)" }))
         .catch((err) => ({ ok: false, detail: String(err.message) }));
@@ -202,7 +205,7 @@ export async function start() {
   await app.listen({ port, host: "0.0.0.0" });
   console.log(`Marva Social Studio 2 on :${port}`);
   const minutes = Number(process.env.TICK_MINUTES ?? 5);
-  if (minutes > 0) setInterval(() => { void refreshNetworks(); void pipeline.tick(); void autopilot.run(); void linkedin.run(); void neighbors.scan().catch(() => {}); }, minutes * 60e3).unref();
+  if (minutes > 0) setInterval(() => { void refreshNetworks(); void pipeline.tick(); void autopilot.run(); void linkedin.run(); void neighbors.scan().catch(() => {}); void storage.run().catch((err) => console.log(`[storage] ${(err as Error).message}`)); }, minutes * 60e3).unref();
   void pipeline.tick();
   void pipeline.footageReport().catch((err) => console.log(`[pipeline] footage report: ${(err as Error).message}`));
   const ytMinutes = Number(process.env.YOUTUBE_FINISH_MINUTES ?? 30);

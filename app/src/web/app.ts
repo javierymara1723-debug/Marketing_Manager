@@ -1,3 +1,4 @@
+import type { Storage } from "../storage.ts";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { DEPLOY_MARKER } from "../version.ts";
 import { readFile } from "node:fs/promises";
@@ -57,6 +58,8 @@ export interface AppDeps {
   inquiries?: Pick<SocialInquiries, "run" | "view">;
   /** Neighbors page: finds local roof conversations and writes replies a person posts. Optional. */
   neighbors?: Pick<Neighbors, "view" | "addGroup" | "removeGroup" | "addFeed" | "removeFeed" | "scan" | "draft" | "posted" | "mark" | "stormDraft">;
+  /** Video server disk: check, cleanup at the line George sets (Dec 10). Optional. */
+  storage?: Pick<Storage, "run" | "view" | "set">;
   /** YouTube finishing step (Private Shorts -> fixed settings -> Public). Optional. */
   youtube?: { oauth: OAuthApp | null; finisher: Pick<ShortsFinisher, "status" | "run" | "saveToken" | "disconnect"> & Partial<Pick<ShortsFinisher, "replaceText" | "applySettings">> };
 }
@@ -441,7 +444,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     if (createHash("sha256").update(key).digest("hex") !== CRON_KEY_SHA256) return reply.code(403).send({ error: "bad key" });
     await deps.refreshNetworks?.().catch(() => {});
     // Autopilot runs beside the library work, not after it: that work can outlast the app's idle timeout.
-    const [youtube, results, , autopilot, linkedin, neighbors, inquiries] = await Promise.all([
+    const [youtube, results, , autopilot, linkedin, neighbors, inquiries, storage] = await Promise.all([
       deps.youtube?.finisher.run().catch((err: Error) => ({ error: err.message })) ?? null,
       deps.performance?.collect().catch((err: Error) => ({ error: err.message })) ?? null,
       deps.pipeline.tick().catch(() => {}),
@@ -449,8 +452,18 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       deps.linkedin?.run().catch((err: Error) => ({ error: err.message })) ?? null,
       deps.neighbors?.scan().catch((err: Error) => ({ error: err.message })) ?? null,
       deps.inquiries?.run().catch((err: Error) => ({ error: err.message })) ?? null,
+      deps.storage?.run().catch((err: Error) => ({ error: err.message })) ?? null,
     ]);
-    return { ok: true, at: new Date().toISOString(), youtube, results, autopilot, linkedin, neighbors, inquiries };
+    return { ok: true, at: new Date().toISOString(), youtube, results, autopilot, linkedin, neighbors, inquiries, storage };
+  });
+
+  app.get("/api/storage", async (_req, reply) => (deps.storage ? deps.storage.view() : reply.code(404).send({ error: "Storage isn't set up." })));
+  app.put("/api/storage", async (req, reply) => {
+    if (!deps.storage) return reply.code(404).send({ error: "Storage isn't set up." });
+    const change = z.object({ limitPercent: z.number().int().min(50).max(90) }).parse(req.body);
+    const settings = await deps.storage.set(change, userOf(req)!);
+    void deps.storage.run();
+    return settings;
   });
 
   app.get("/api/linkedin", async (_req, reply) => (deps.linkedin ? deps.linkedin.view() : reply.code(404).send({ error: "LinkedIn isn't set up." })));

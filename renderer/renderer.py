@@ -694,6 +694,9 @@ class Store:
             "CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, plan TEXT NOT NULL, status TEXT NOT NULL,"
             " error TEXT, public_token TEXT, created REAL NOT NULL, updated REAL NOT NULL)"
         )
+        # When a source was last read (frames, inspect, a render): the app frees the least recently used first.
+        if "used" not in [r[1] for r in self.db.execute("PRAGMA table_info(sources)").fetchall()]:
+            self.db.execute("ALTER TABLE sources ADD COLUMN used REAL")
         # A restart mid-render leaves "rendering" jobs; put them back in the queue.
         self.db.execute("UPDATE jobs SET status='queued' WHERE status='rendering'")
 
@@ -715,13 +718,104 @@ class Renderer:
         rows = self.store.q("SELECT info FROM sources WHERE id=?", (sid,))
         return json.loads(rows[0][0]) if rows else None
 
+    def touch(self, *sids: str) -> None:
+        now = time.time()
+        for sid in sids:
+            if isinstance(sid, str):
+                self.store.q("UPDATE sources SET used=? WHERE id=?", (now, sid))
+
+    # ------------------------------------------------------------ storage (Dec 10, 2026)
+    # The app decides what may go (it knows which posts are live and what Drive holds);
+    # the video server reports what it has and deletes only what is safe on its side.
+
+    def storage(self) -> dict:
+        du = shutil.disk_usage(self.cfg.data)
+        size = lambda p: p.stat().st_size if p.is_file() else 0  # noqa: E731
+        sources = [
+            {"id": sid, "bytes": size(self.source_path(sid)), "created": created, "used": used or created,
+             "isImage": bool(json.loads(info).get("isImage")), "isAudio": bool(json.loads(info).get("isAudio"))}
+            for sid, info, created, used in self.store.q("SELECT id, info, created, used FROM sources")
+        ]
+        renders = [
+            {"id": jid, "bytes": size(self.render_path(jid)), "created": created, "status": status,
+             "published": bool(token), "outBytes": size(self.cfg.data / "out" / f"{token}.mp4") if token else 0}
+            for jid, status, token, created in self.store.q("SELECT id, status, public_token, created FROM jobs")
+            if status != "deleted"
+        ]
+        dirs = {d: sum(size(f) for f in (self.cfg.data / d).iterdir()) for d in ("sources", "renders", "out", "tmp")}
+        return {"total": du.total, "used": du.used, "free": du.free, "percent": round(du.used / du.total * 100, 1),
+                "dirs": dirs, "sources": sources, "renders": renders}
+
+    def busy_sources(self) -> set[str]:
+        """Sources a queued or running render still needs."""
+        busy: set[str] = set()
+        for (plan,) in self.store.q("SELECT plan FROM jobs WHERE status IN ('queued','rendering')"):
+            p = json.loads(plan)
+            busy.update(v for k, v in p.items() if k.endswith("SourceId") and isinstance(v, str))
+            busy.update(x.get("sourceId") for x in p.get("shots", []) + p.get("clips", []))
+        return busy
+
+    def clean_tmp(self, older_than: float = 6 * 3600) -> int:
+        """Work files left behind by a crash or restart."""
+        freed, cutoff = 0, time.time() - older_than
+        for f in (self.cfg.data / "tmp").iterdir():
+            try:
+                if f.stat().st_mtime < cutoff:
+                    n = sum(x.stat().st_size for x in f.rglob("*") if x.is_file()) if f.is_dir() else f.stat().st_size
+                    shutil.rmtree(f) if f.is_dir() else f.unlink()
+                    freed += n
+            except OSError:
+                pass
+        return freed
+
+    def delete(self, sources=(), renders=(), outs=()) -> dict:
+        """Frees space. A source a render is waiting for is kept; a public link is remade on the next publish."""
+        busy = self.busy_sources()
+        freed, done = self.clean_tmp(), {"sources": [], "renders": [], "outs": [], "kept": []}
+        for sid in sources:
+            if not (isinstance(sid, str) and ID_RE.match(sid)) or sid in busy:
+                done["kept"].append(sid)
+                continue
+            f = self.source_path(sid)
+            freed += f.stat().st_size if f.is_file() else 0
+            f.unlink(missing_ok=True)
+            self.store.q("DELETE FROM sources WHERE id=?", (sid,))
+            done["sources"].append(sid)
+        for jid in list(renders) + list(outs):
+            if not (isinstance(jid, str) and ID_RE.match(jid)):
+                continue
+            rows = self.store.q("SELECT status, public_token FROM jobs WHERE id=?", (jid,))
+            if not rows or rows[0][0] in ("queued", "rendering"):
+                done["kept"].append(jid)
+                continue
+            token = rows[0][1]
+            out = self.cfg.data / "out" / f"{token}.mp4" if token else None
+            if out and out.is_file():
+                freed += out.stat().st_size
+                out.unlink()
+            if jid in renders:
+                f = self.render_path(jid)
+                freed += f.stat().st_size if f.is_file() else 0
+                f.unlink(missing_ok=True)
+                self.store.q("UPDATE jobs SET status='deleted', updated=? WHERE id=?", (time.time(), jid))
+                done["renders"].append(jid)
+            else:
+                done["outs"].append(jid)
+        done["freed"] = freed
+        done["percent"] = self.storage_percent()
+        return done
+
+    def storage_percent(self) -> float:
+        du = shutil.disk_usage(self.cfg.data)
+        return round(du.used / du.total * 100, 1)
+
     def add_source(self, tmp_file: Path) -> dict:
         info = probe(tmp_file)
         if info.get("isAudio") and info["duration"] >= 8:
             info.update(beat_grid(tmp_file))
         sid = secrets.token_urlsafe(18)
         shutil.move(str(tmp_file), self.source_path(sid))
-        self.store.q("INSERT INTO sources VALUES (?,?,?)", (sid, json.dumps(info), time.time()))
+        self.store.q("INSERT INTO sources (id, info, created) VALUES (?,?,?)", (sid, json.dumps(info), time.time()))
         return {"sourceId": sid, **info}
 
     def inspect(self, sid: str, crop: bool = True) -> dict:
@@ -741,6 +835,7 @@ class Renderer:
     def submit(self, plan: dict) -> str:
         if plan.get("kind") == "marva_reel":
             clean = validate_reel(plan, self.source_info)
+            self.touch(*[v for k, v in clean.items() if k.endswith("SourceId")], *[x["sourceId"] for x in clean.get("shots", [])])
             jid = secrets.token_urlsafe(18)
             now = time.time()
             self.store.q("INSERT INTO jobs VALUES (?,?,?,?,?,?,?)", (jid, json.dumps(clean), "queued", None, None, now, now))
@@ -751,6 +846,7 @@ class Renderer:
             info = self.source_info(c["sourceId"])
             if not info.get("isImage") and c["end"] > info["duration"] + 0.05:
                 raise PlanError("A clip runs past the end of its video.")
+        self.touch(*[c["sourceId"] for c in clean["clips"]])
         jid = secrets.token_urlsafe(18)
         now = time.time()
         self.store.q("INSERT INTO jobs VALUES (?,?,?,?,?,?,?)", (jid, json.dumps(clean), "queued", None, None, now, now))
@@ -779,6 +875,7 @@ class Renderer:
         info = self.source_info(sid)
         if not info or not info.get("isImage"):
             raise PlanError("Only a photo source can be published this way.")
+        self.touch(sid)
         token = secrets.token_hex(16)
         dest = self.cfg.data / "out" / f"{token}.jpg"
         res = subprocess.run(
@@ -797,8 +894,11 @@ class Renderer:
     def publish(self, jid: str) -> str:
         j = self.job(jid)
         if not j or j["status"] != "done":
-            raise PlanError("Only a finished video can be published.")
+            raise PlanError("This video was cleaned up from the video server." if j and j["status"] == "deleted" else "Only a finished video can be published.")
         if j["publicUrl"]:
+            out = self.cfg.data / "out" / f"{j['publicUrl'].rsplit('/', 1)[1]}"
+            if not out.is_file():  # its public copy was cleaned up after posting: same link again
+                shutil.copyfile(self.render_path(jid), out)
             return j["publicUrl"]
         token = secrets.token_hex(16)  # 128 bits
         shutil.copyfile(self.render_path(jid), self.cfg.data / "out" / f"{token}.mp4")
@@ -907,12 +1007,14 @@ def make_handler(r: Renderer, nonces: NonceCache):
         def do_GET(self):
             path = self.path.split("?")[0]
             if path == "/health":
-                return self.send_json(200, {"ok": True, "version": 2, "features": ["inspect"], "commit": deployed_commit()})
+                return self.send_json(200, {"ok": True, "version": 2, "features": ["inspect", "storage"], "commit": deployed_commit()})
             m = re.fullmatch(r"/out/([0-9a-f]{32})\.(mp4|jpg)", path)
             if m:
                 return self.send_file(r.cfg.data / "out" / f"{m.group(1)}.{m.group(2)}")
             if not self.authed(b""):
                 return
+            if path == "/storage":
+                return self.send_json(200, r.storage())
             m = re.fullmatch(r"/jobs/([A-Za-z0-9_-]{16,64})", path)
             if m:
                 j = r.job(m.group(1))
@@ -968,6 +1070,7 @@ def make_handler(r: Renderer, nonces: NonceCache):
                     info = r.source_info(sid) if ID_RE.match(sid) else None
                     if not info:
                         return self.send_json(404, {"error": "no such source"})
+                    r.touch(sid)
                     with tempfile.TemporaryDirectory(dir=r.cfg.data / "tmp") as td:
                         frames = extract_frames(r.source_path(sid), info["duration"], int(data.get("count", 8)), Path(td))
                     return self.send_json(200, {"frames": frames})
@@ -976,7 +1079,11 @@ def make_handler(r: Renderer, nonces: NonceCache):
                     info = r.source_info(sid) if ID_RE.match(sid) else None
                     if not info:
                         return self.send_json(404, {"error": "no such source"})
+                    r.touch(sid)
                     return self.send_json(200, r.inspect(sid, bool(data.get("crop", True))))
+                if self.path == "/storage/delete":
+                    lists = {k: [x for x in data.get(k, []) if isinstance(x, str)][:5000] for k in ("sources", "renders", "outs")}
+                    return self.send_json(200, r.delete(**lists))
                 if self.path == "/jobs":
                     return self.send_json(202, {"jobId": r.submit(data)})
                 m = re.fullmatch(r"/jobs/([A-Za-z0-9_-]{16,64})/publish", self.path)

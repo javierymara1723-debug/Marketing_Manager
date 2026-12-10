@@ -18,6 +18,7 @@ import type { DriveFile } from "./integrations/drive.ts";
 import type { ClipPlan, RenderJob, SourceInfo } from "./integrations/renderer.ts";
 import type { ImageInput } from "./ai/claude.ts";
 import { sendApproved, syncStatuses, type MetricoolClient } from "./integrations/metricool.ts";
+import { EVICTED_KEY } from "./storage.ts";
 
 export const MAX_SOURCE_BYTES = 1024 ** 3;
 export const MAX_REEL_SECONDS = 45;
@@ -137,6 +138,47 @@ export class Pipeline {
   }
   private log(msg: string) {
     this.d.log?.(msg);
+  }
+
+  /** Restores running at the moment, per media id, so two posts needing the same clip upload it once. */
+  private restoring = new Map<string, Promise<MediaItem>>();
+
+  /**
+   * The media item with its file on the video server. A raw footage copy the disk cleanup deleted
+   * (storage.ts) is downloaded from Drive and uploaded again first (Dec 10, 2026).
+   */
+  async live(m: MediaItem): Promise<MediaItem> {
+    if (!m.sourceId) return m;
+    const gone = ((await this.d.repo.getSetting(EVICTED_KEY).catch(() => null)) ?? {}) as Record<string, string>;
+    if (!gone[m.sourceId]) return m;
+    let p = this.restoring.get(m.id);
+    if (!p) {
+      p = this.restore(m).finally(() => this.restoring.delete(m.id));
+      this.restoring.set(m.id, p);
+    }
+    return p;
+  }
+
+  private async restore(m: MediaItem): Promise<MediaItem> {
+    const fresh = (await this.d.repo.getMedia(m.id)) ?? m;
+    const old = fresh.sourceId;
+    const gone = ((await this.d.repo.getSetting(EVICTED_KEY).catch(() => null)) ?? {}) as Record<string, string>;
+    if (!old || !gone[old]) return fresh;
+    if (fresh.driveFileId.startsWith("upload:")) throw new Error(`"${fresh.name}" is no longer on the video server. Upload it again.`);
+    const src = await this.d.renderer.upload(await this.d.drive.download(fresh.driveFileId));
+    const next: MediaItem = { ...fresh, sourceId: src.sourceId };
+    if (!(await this.d.repo.updateMedia(next, fresh.status))) throw new Error(`"${fresh.name}" changed while it came back from Drive. Try again.`);
+    const now = ((await this.d.repo.getSetting(EVICTED_KEY).catch(() => null)) ?? {}) as Record<string, string>;
+    delete now[old];
+    await this.d.repo.setSetting(EVICTED_KEY, now, "system");
+    this.log(`[storage] brought "${fresh.name}" back from Drive`);
+    return next;
+  }
+
+  /** Frames of a media item's file, bringing it back from Drive first if the cleanup deleted it. */
+  private async framesOf(m: MediaItem, count: number): Promise<ImageInput[]> {
+    const x = await this.live(m);
+    return this.d.renderer.frames(x.sourceId!, count);
   }
 
   /** New files in the Drive folder become media items (once each). */
@@ -323,7 +365,7 @@ export class Pipeline {
     if (!kept.includes(mediaId)) await this.d.repo.setSetting(KEPT_BY_PERSON_KEY, [...kept, mediaId], actor);
     if (item.description || !item.sourceId) return item;
     try {
-      const images = await this.d.renderer.frames(item.sourceId, item.kind === "video" ? VIDEO_FRAMES : 1);
+      const images = await this.framesOf(item, item.kind === "video" ? VIDEO_FRAMES : 1);
       const v = await this.d.judge.judge({ item, images });
       return await this.d.studio.describeMedia(mediaId, { score: v.score, description: v.description, roofSystem: v.roofSystem === "unknown" ? null : v.roofSystem });
     } catch (err) {
@@ -352,7 +394,8 @@ export class Pipeline {
           done.add(m.id);
           continue;
         }
-        const report = await this.d.renderer.inspect(m.sourceId!);
+        const lm = await this.live(m);
+        const report = await this.d.renderer.inspect(lm.sourceId!);
         if (report === null) break; // older video server: try again after it is updated
         this.log(`[media] recheck ${m.name}: ${describeInspection(report)}`);
         const verdict = judgeInspection(report);
@@ -360,7 +403,7 @@ export class Pipeline {
         else {
           const prints = await this.prints();
           if (!prints[m.id]) {
-            const reason = await this.recordPrints(m, await this.d.renderer.frames(m.sourceId!, m.kind === "video" ? VIDEO_FRAMES : 1), report);
+            const reason = await this.recordPrints(lm, await this.framesOf(lm, lm.kind === "video" ? VIDEO_FRAMES : 1), report);
             if (reason) await this.d.studio.overrideMedia(m.id, false, "system", reason);
           } else {
             const reason = await this.settleDuplicate(m, prints[m.id]!, prints);
@@ -445,7 +488,7 @@ export class Pipeline {
       .slice(0, limit);
     for (const m of todo) {
       try {
-        const system = await this.d.judge.system(await this.d.renderer.frames(m.sourceId!, m.kind === "video" ? 3 : 1));
+        const system = await this.d.judge.system(await this.framesOf(m, m.kind === "video" ? 3 : 1));
         if (system !== m.roofSystem) await this.d.studio.setRoofSystem(m.id, system);
         done.add(m.id);
       } catch (err) {
@@ -467,7 +510,7 @@ export class Pipeline {
       try {
         let edited = isEditedName(m.name);
         if (!edited && this.d.judge.edited && m.sourceId)
-          edited = await this.d.judge.edited(await this.d.renderer.frames(m.sourceId, m.kind === "video" ? 4 : 1));
+          edited = await this.d.judge.edited(await this.framesOf(m, m.kind === "video" ? 4 : 1));
         if (edited) await this.d.studio.overrideMedia(m.id, false, "ai", EDITED_REASON);
         done.add(m.id);
       } catch (err) {
@@ -573,7 +616,7 @@ export class Pipeline {
     if (cached) return cached;
     const m = await this.d.repo.getMedia(mediaId);
     if (!m?.sourceId) return null;
-    const [frame] = await this.d.renderer.frames(m.sourceId, 1);
+    const [frame] = await this.framesOf(m, 1);
     if (!frame) return null;
     const jpeg = Buffer.from(frame.base64, "base64");
     await this.d.repo.setThumb(mediaId, jpeg);
@@ -589,9 +632,16 @@ export class Pipeline {
   /** Gives a drafted post its finished media: a rendered reel, or the photo itself. */
   async prepareMedia(post: Post): Promise<Post> {
     if (post.mediaRef || !["needs_fix", "ready_for_review"].includes(post.status)) return post;
-    const media = (await Promise.all(post.mediaIds.map((id) => this.d.repo.getMedia(id)))).filter(
-      (m): m is MediaItem => !!m?.sourceId,
-    );
+    let media: MediaItem[];
+    try {
+      // Footage the disk cleanup deleted comes back from Drive before the reel is made.
+      media = (await Promise.all(post.mediaIds.map(async (id) => { const m = await this.d.repo.getMedia(id); return m ? this.live(m) : null; }))).filter(
+        (m): m is MediaItem => !!m?.sourceId,
+      );
+    } catch (err) {
+      this.log(`media for post ${post.id}: ${(err as Error).message}`);
+      return post;
+    }
     try {
       const needsReel = needsReelFor(post, media);
       if (!needsReel) {
