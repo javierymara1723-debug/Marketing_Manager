@@ -1,4 +1,6 @@
 import type { Storage } from "../storage.ts";
+import type { Backup } from "../backup.ts";
+import { DRIVE_FILE_SCOPE } from "../integrations/driveBackup.ts";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { DEPLOY_MARKER } from "../version.ts";
 import { readFile } from "node:fs/promises";
@@ -60,6 +62,8 @@ export interface AppDeps {
   neighbors?: Pick<Neighbors, "view" | "addGroup" | "removeGroup" | "addFeed" | "removeFeed" | "scan" | "draft" | "posted" | "mark" | "stormDraft">;
   /** Video server disk: check, cleanup at the line George sets (Dec 10). Optional. */
   storage?: Pick<Storage, "run" | "view" | "set">;
+  /** Google Drive backup of reels that went out (Dec 10). Optional. */
+  backup?: Pick<Backup, "run" | "view" | "set" | "saveToken" | "disconnect">;
   /** YouTube finishing step (Private Shorts -> fixed settings -> Public). Optional. */
   youtube?: { oauth: OAuthApp | null; finisher: Pick<ShortsFinisher, "status" | "run" | "saveToken" | "disconnect"> & Partial<Pick<ShortsFinisher, "replaceText" | "applySettings">> };
 }
@@ -452,7 +456,11 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       deps.linkedin?.run().catch((err: Error) => ({ error: err.message })) ?? null,
       deps.neighbors?.scan().catch((err: Error) => ({ error: err.message })) ?? null,
       deps.inquiries?.run().catch((err: Error) => ({ error: err.message })) ?? null,
-      deps.storage?.run().catch((err: Error) => ({ error: err.message })) ?? null,
+      // The backup runs first, so the cleanup sees which reels are already safe in Drive.
+      (async () => ({
+        backup: await (deps.backup?.run().catch((err: Error) => ({ error: err.message })) ?? null),
+        disk: await (deps.storage?.run().catch((err: Error) => ({ error: err.message })) ?? null),
+      }))(),
     ]);
     return { ok: true, at: new Date().toISOString(), youtube, results, autopilot, linkedin, neighbors, inquiries, storage };
   });
@@ -464,6 +472,19 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const settings = await deps.storage.set(change, userOf(req)!);
     void deps.storage.run();
     return settings;
+  });
+
+  app.get("/api/backup", async () => (deps.backup ? deps.backup.view() : { configured: false, connected: false }));
+  app.put("/api/backup", async (req, reply) => {
+    if (!deps.backup) return reply.code(404).send({ error: "Backups aren't set up." });
+    const change = z.object({ on: z.boolean().optional(), what: z.enum(["reels", "all"]).optional() }).parse(req.body);
+    const settings = await deps.backup.set(change, userOf(req)!);
+    void deps.backup.run();
+    return settings;
+  });
+  app.post("/api/backup/disconnect", async (req) => {
+    await deps.backup?.disconnect(userOf(req)!);
+    return { ok: true };
   });
 
   app.get("/api/linkedin", async (_req, reply) => (deps.linkedin ? deps.linkedin.view() : reply.code(404).send({ error: "LinkedIn isn't set up." })));
@@ -523,8 +544,24 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     if (!yt?.oauth) return reply.code(409).type("text/plain").send("YouTube is not set up yet: YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET are missing.");
     return reply.redirect(authUrl(yt.oauth, makeSession(user, ytSecret)));
   });
+  // Google Drive backup: same Google sign-in app and the same return address as YouTube (already allowed in
+  // Google Cloud), told apart by how the state is signed. Scope drive.file: only files the Studio makes.
+  const driveSecret = `${deps.sessionSecret}:drive-state`;
+  app.get("/drive/connect", async (req, reply) => {
+    const user = userOf(req);
+    if (!user) return reply.redirect("/");
+    if (!yt?.oauth || !deps.backup) return reply.code(409).type("text/plain").send("Google sign-in is not set up yet: YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET are missing.");
+    return reply.redirect(authUrl(yt.oauth, makeSession(user, driveSecret), DRIVE_FILE_SCOPE));
+  });
   app.get("/youtube/callback", async (req, reply) => {
     const q = req.query as { code?: string; state?: string; error?: string };
+    const driveUser = deps.backup ? readSession(`${COOKIE}=${q.state ?? ""}`, driveSecret) : null;
+    if (driveUser && yt?.oauth) {
+      if (q.error || !q.code) return reply.redirect("/#drive-cancelled");
+      await deps.backup!.saveToken(await exchangeCode(yt.oauth, q.code, deps.fetch), driveUser);
+      void deps.backup!.run();
+      return reply.redirect("/#drive-connected");
+    }
     const user = readSession(`${COOKIE}=${q.state ?? ""}`, ytSecret);
     if (!yt?.oauth || !user) return reply.code(400).type("text/plain").send("This sign-in link expired. Go back to the Studio and click Connect YouTube again.");
     if (q.error || !q.code) return reply.redirect("/#youtube-cancelled");

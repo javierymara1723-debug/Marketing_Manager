@@ -24,6 +24,7 @@ import { LinkedInAutopilot } from "./linkedin.ts";
 import { Neighbors, claudeReplyWriter } from "./neighbors.ts";
 import { NWS_ALERTS_URL } from "./domain/storm.ts";
 import { Storage } from "./storage.ts";
+import { Backup } from "./backup.ts";
 import { connectedNetworks, setConnectedNetworks } from "./domain/enabled.ts";
 
 function need(name: string): string {
@@ -155,6 +156,17 @@ export async function start() {
     log: (m) => console.log(`[autopilot] ${m}`),
   });
   const neighbors = new Neighbors({ repo, writer: claudeReplyWriter(claude), log: (m) => console.log(`[neighbors] ${m}`) });
+  const backup = new Backup({
+    repo, oauth, secret: need("SESSION_SECRET"),
+    video: async (ref) => {
+      const { url, headers } = renderer.previewRequest(ref);
+      const res = await fetch(url, { headers, signal: AbortSignal.timeout(5 * 60_000) });
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error(`video server ${res.status}`);
+      return Buffer.from(await res.arrayBuffer());
+    },
+    log: (m) => console.log(`[backup] ${m}`),
+  });
   const storage = new Storage({ repo, renderer, log: (m) => console.log(`[storage] ${m}`) });
   const linkedin = new LinkedInAutopilot({ repo, pipeline, studio, planner, log: (m) => console.log(`[linkedin] ${m}`) });
   // Instagram is offered only while Metricool shows it connected; read at start and on every tick.
@@ -166,7 +178,7 @@ export async function start() {
   const users = parseUsers(need("APP_USERS"));
   if (users.size === 0) throw new Error("APP_USERS has no users");
   const app = buildApp({
-    studio, repo, pipeline, users, planner, performance, autopilot, linkedin, refreshNetworks, leads, neighbors, inquiries, storage,
+    studio, repo, pipeline, users, planner, performance, autopilot, linkedin, refreshNetworks, leads, neighbors, inquiries, storage, backup,
     youtube: { oauth, finisher },
     preview: (ref) => renderer.previewRequest(ref),
     sessionSecret: need("SESSION_SECRET"),
@@ -205,7 +217,7 @@ export async function start() {
   await app.listen({ port, host: "0.0.0.0" });
   console.log(`Marva Social Studio 2 on :${port}`);
   const minutes = Number(process.env.TICK_MINUTES ?? 5);
-  if (minutes > 0) setInterval(() => { void refreshNetworks(); void pipeline.tick(); void autopilot.run(); void linkedin.run(); void neighbors.scan().catch(() => {}); void storage.run().catch((err) => console.log(`[storage] ${(err as Error).message}`)); }, minutes * 60e3).unref();
+  if (minutes > 0) setInterval(() => { void refreshNetworks(); void pipeline.tick(); void autopilot.run(); void linkedin.run(); void neighbors.scan().catch(() => {}); void backup.run().then(() => storage.run()).catch((err) => console.log(`[storage] ${(err as Error).message}`)); }, minutes * 60e3).unref();
   void pipeline.tick();
   void pipeline.footageReport().catch((err) => console.log(`[pipeline] footage report: ${(err as Error).message}`));
   const ytMinutes = Number(process.env.YOUTUBE_FINISH_MINUTES ?? 30);
