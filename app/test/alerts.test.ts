@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MemoryRepository } from "../src/db/repository.ts";
-import { Alerts, ALERTS_KEY } from "../src/alerts.ts";
+import { Alerts, ALERTS_KEY, graphMailer } from "../src/alerts.ts";
 import { instantAlerts, morningSummary, type AlertSnapshot } from "../src/domain/alerts.ts";
 import type { Post } from "../src/domain/types.ts";
 
@@ -58,7 +58,7 @@ test("emails each problem once and the summary once a day, after 7 AM Central", 
   let s = snap();
   const alerts = new Alerts({ repo, secret: SECRET, now: () => now, snapshot: async () => ({ ...s, now }), mailer: async (m) => void mails.push(m) });
   assert.deepEqual(await alerts.run(), { skipped: "not set up" });
-  await alerts.set({ to: ["owner@example.com"], from: "studio@marvaroofing.com", password: "pw-123" }, "george");
+  await alerts.set({ via: "hostinger", to: ["owner@example.com"], from: "studio@marvaroofing.com", password: "pw-123" }, "george");
   assert.notEqual(((await repo.getSetting(ALERTS_KEY)) as { password: string }).password, "pw-123"); // stored sealed
   await alerts.run();
   assert.deepEqual(mails.map((m) => m.subject), ["Marva Studio: 1 post didn't send"]);
@@ -85,10 +85,54 @@ test("a failed email is shown on the page and tried again next time", async () =
   const repo = new MemoryRepository();
   let fail = true;
   const alerts = new Alerts({ repo, secret: SECRET, now: () => NOW, snapshot: async () => snap(), mailer: async () => { if (fail) throw new Error("535 authentication failed"); } });
-  await alerts.set({ to: ["owner@example.com"], from: "studio@marvaroofing.com", password: "wrong" }, "george");
+  await alerts.set({ via: "hostinger", to: ["owner@example.com"], from: "studio@marvaroofing.com", password: "wrong" }, "george");
   await alerts.run();
   assert.match((await alerts.view()).lastError!, /535/);
   fail = false;
   await alerts.run();
   assert.equal((await alerts.view()).lastError, null);
+});
+
+test("Office 365: needs tenant + client id + secret, then sends through Microsoft Graph", async () => {
+  const repo = new MemoryRepository();
+  const mails: { via: string; tenantId: string; clientId: string; password: string }[] = [];
+  const alerts = new Alerts({ repo, secret: SECRET, now: () => NOW, snapshot: async () => snap(), mailer: async (m) => void mails.push(m) });
+  const T = "11111111-2222-4333-8444-555555555555", C = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  await alerts.set({ to: ["owner@example.com"], from: "alerts@marvaroofing.com", password: "sec~ret" }, "george");
+  let v = await alerts.view();
+  assert.equal(v.via, "office365"); // the default
+  assert.equal(v.ready, false); // ids still missing
+  await assert.rejects(alerts.test(), /aren't set up/);
+  await alerts.set({ tenantId: T, clientId: C.toUpperCase() }, "george");
+  v = await alerts.view();
+  assert.equal(v.ready, true);
+  assert.equal(v.clientId, C);
+  await alerts.test();
+  assert.deepEqual(mails[0], { ...mails[0], via: "office365", tenantId: T, clientId: C, password: "sec~ret" });
+});
+
+test("graphMailer gets an app token, then calls sendMail for the mailbox", async () => {
+  const calls: { url: string; body: string; auth?: string }[] = [];
+  const fake = (async (url: string, init: RequestInit) => {
+    calls.push({ url, body: String(init.body), auth: (init.headers as Record<string, string>).authorization });
+    if (url.includes("login.microsoftonline.com")) return new Response(JSON.stringify({ access_token: "tok" }), { status: 200 });
+    return new Response(null, { status: 202 });
+  }) as unknown as typeof fetch;
+  await graphMailer(fake)({ via: "office365", tenantId: "t-id", clientId: "c-id", password: "s3cret", from: "alerts@marvaroofing.com", to: ["a@x.com", "b@x.com"], subject: "Hi", text: "Body" });
+  assert.match(calls[0]!.url, /\/t-id\/oauth2\/v2\.0\/token$/);
+  assert.match(calls[0]!.body, /grant_type=client_credentials/);
+  assert.match(calls[0]!.body, /client_secret=s3cret/);
+  assert.match(calls[0]!.body, /scope=https%3A%2F%2Fgraph\.microsoft\.com%2F\.default/);
+  assert.equal(calls[1]!.url, "https://graph.microsoft.com/v1.0/users/alerts%40marvaroofing.com/sendMail");
+  assert.equal(calls[1]!.auth, "Bearer tok");
+  const msg = JSON.parse(calls[1]!.body);
+  assert.deepEqual(msg.message.toRecipients.map((r: { emailAddress: { address: string } }) => r.emailAddress.address), ["a@x.com", "b@x.com"]);
+  assert.equal(msg.message.body.contentType, "Text");
+
+  // Plain-English errors.
+  const bad = (status: number, body: object) => (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;
+  await assert.rejects(graphMailer(bad(401, { error: "invalid_client", error_description: "AADSTS7000215: Invalid client secret provided." }))({ via: "office365", tenantId: "t", clientId: "c", password: "x", from: "a@b.co", to: ["c@d.co"], subject: "s", text: "t" }), /client secret/);
+  let n = 0;
+  const denied = (async () => (n++ === 0 ? new Response(JSON.stringify({ access_token: "tok" }), { status: 200 }) : new Response(JSON.stringify({ error: { code: "ErrorAccessDenied", message: "Access is denied." } }), { status: 403 }))) as unknown as typeof fetch;
+  await assert.rejects(graphMailer(denied)({ via: "office365", tenantId: "t", clientId: "c", password: "x", from: "a@b.co", to: ["c@d.co"], subject: "s", text: "t" }), /Mail\.Send/);
 });

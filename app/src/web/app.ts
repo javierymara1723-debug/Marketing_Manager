@@ -494,6 +494,9 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const change = z.object({
       to: z.array(email).max(5).optional(), from: email.optional(), password: z.string().min(1).max(200).optional(),
       on: z.boolean().optional(), summary: z.boolean().optional(),
+      via: z.enum(["hostinger", "office365"]).optional(),
+      tenantId: z.string().trim().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, "That doesn't look like a Directory (tenant) ID.").optional(),
+      clientId: z.string().trim().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, "That doesn't look like an Application (client) ID.").optional(),
     }).parse(req.body);
     return deps.alerts.set(change, userOf(req)!);
   });
