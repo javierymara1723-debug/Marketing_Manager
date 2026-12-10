@@ -423,22 +423,42 @@ async function storageView() {
 
 function alertsCard(a) {
   if (!a) return null;
+  const o365 = a.via === "office365";
   const to = $("input", { class: "wide", type: "text", placeholder: "you@example.com", value: a.to.join(", "), "aria-label": "Send alerts to" });
-  const from = $("input", { class: "wide", type: "text", placeholder: "studio@marvaroofing.com", value: a.from, "aria-label": "Send from mailbox" });
-  const pw = $("input", { class: "wide", type: "password", placeholder: a.hasPassword ? "saved (type a new one to change it)" : "mailbox password", "aria-label": "Mailbox password", autocomplete: "new-password" });
+  const from = $("input", { class: "wide", type: "text", placeholder: o365 ? "alerts@marvaroofing.com" : "studio@marvaroofing.com", value: a.from, "aria-label": "Send from mailbox" });
+  const tenant = $("input", { class: "wide", type: "text", placeholder: "Directory (tenant) ID", value: a.tenantId || "", "aria-label": "Directory (tenant) ID" });
+  const client = $("input", { class: "wide", type: "text", placeholder: "Application (client) ID", value: a.clientId || "", "aria-label": "Application (client) ID" });
+  const pw = $("input", { class: "wide", type: "password", placeholder: a.hasPassword ? "saved (paste a new one to change it)" : (o365 ? "client secret Value" : "mailbox password"), "aria-label": o365 ? "Client secret" : "Mailbox password", autocomplete: "new-password" });
   const save = async (e) => {
     e.target.disabled = true;
     const body = { to: to.value.split(/[,\s;]+/).filter(Boolean), from: from.value.trim() };
-    if (pw.value) body.password = pw.value;
+    if (o365) { if (tenant.value.trim()) body.tenantId = tenant.value.trim(); if (client.value.trim()) body.clientId = client.value.trim(); }
+    if (pw.value) body.password = pw.value.trim();
     try { await api("PUT", "/api/alerts", body); toast("Saved."); } catch (err) { toast(err.message); }
     show(true);
   };
-  const ready = Boolean(a.to.length && a.from && a.hasPassword);
+  const pick = async (via) => { await api("PUT", "/api/alerts", { via }).catch((err) => toast(err.message)); show(true); };
+  const ready = Boolean(a.ready);
+  const steps = o365 && $("details", { class: "small" }, $("summary", {}, "How to get these three from Microsoft (about 5 minutes, needs an Office 365 admin)"),
+    $("ol", {},
+      $("li", {}, "Go to entra.microsoft.com and sign in as an Office 365 admin."),
+      $("li", {}, "Left menu: Applications, then App registrations, then New registration. Name: Marva Social Studio. Leave the rest as it is and click Register."),
+      $("li", {}, "On the page that opens, copy Directory (tenant) ID and Application (client) ID into the boxes here."),
+      $("li", {}, "Left menu: Certificates & secrets, then New client secret. Description: Studio alerts. Expires: 24 months. Click Add and copy the Value right away (it is shown only once). Paste it in the secret box here."),
+      $("li", {}, "Left menu: API permissions, then Add a permission, Microsoft Graph, Application permissions. Search Mail.Send, tick it, click Add permissions. Then click Grant admin consent for your company and Yes."),
+      $("li", {}, "Send from: any mailbox in your Office 365. A free shared mailbox such as alerts@ works (Microsoft 365 admin center, Teams & groups, Shared mailboxes, Add a shared mailbox)."),
+      $("li", {}, "Click Save here, then Send a test email.")));
   return $("div", { class: "card" }, $("h3", {}, "Alert emails"),
     $("p", { class: "small" }, "The Studio emails you right away when something needs a person (posts that didn't send, YouTube or Google Drive signed out, the video disk full, vidIQ credits low), and sends a short summary every morning at 7 AM: what went out yesterday, what's planned today, which roof systems are running out of footage."),
     $("label", {}, "Send alerts to (up to 5, separated by commas)", to),
-    $("label", {}, "Send from this Marva mailbox", from),
-    $("label", {}, "That mailbox's password", pw),
+    $("div", { style: "display:flex;gap:16px;flex-wrap:wrap;margin:8px 0" },
+      $("label", {}, $("input", { type: "radio", name: "via", checked: o365, onchange: () => pick("office365") }), " Send through Office 365"),
+      $("label", {}, $("input", { type: "radio", name: "via", checked: !o365, onchange: () => pick("hostinger") }), " Send through Hostinger email")),
+    steps,
+    o365 && $("label", {}, "Directory (tenant) ID", tenant),
+    o365 && $("label", {}, "Application (client) ID", client),
+    $("label", {}, o365 ? "Send from this Office 365 mailbox" : "Send from this Marva mailbox", from),
+    $("label", {}, o365 ? "Client secret (the Value, not the Secret ID)" : "That mailbox's password", pw),
     $("div", { style: "display:flex;gap:8px;flex-wrap:wrap;margin-top:8px" },
       $("button", { class: "btn primary", onclick: save }, "Save"),
       ready && $("button", { class: "btn", onclick: async (e) => { e.target.disabled = true; try { await api("POST", "/api/alerts/test"); toast("Test email sent. Check the inbox (and spam)."); } catch (err) { toast(err.message); } e.target.disabled = false; } }, "Send a test email")),
