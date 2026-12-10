@@ -1,6 +1,6 @@
 // Production wiring. All secrets come from Hostinger environment variables.
 import { ClaudeClient } from "./ai/claude.ts";
-import { vidiqHealth, VidiqClient, VidiqTitles, VidiqVoice } from "./integrations/vidiq.ts";
+import { vidiqCredits, vidiqHealth, VidiqClient, VidiqTitles, VidiqVoice } from "./integrations/vidiq.ts";
 import { KIT_FILES, ReelMaker } from "./reels/marvaReel.ts";
 import { ClaudeDraftWriter, ClaudeScriptWriter } from "./ai/drafts.ts";
 import { ClaudeMediaJudge } from "./ai/selection.ts";
@@ -25,6 +25,8 @@ import { Neighbors, claudeReplyWriter } from "./neighbors.ts";
 import { NWS_ALERTS_URL } from "./domain/storm.ts";
 import { Storage } from "./storage.ts";
 import { Backup } from "./backup.ts";
+import { Alerts } from "./alerts.ts";
+import { ALARM_PERCENT } from "./domain/storage.ts";
 import { connectedNetworks, setConnectedNetworks } from "./domain/enabled.ts";
 
 function need(name: string): string {
@@ -168,6 +170,31 @@ export async function start() {
     log: (m) => console.log(`[backup] ${m}`),
   });
   const storage = new Storage({ repo, renderer, log: (m) => console.log(`[storage] ${m}`) });
+  // vidIQ balance read at most every 6 hours for the alerts.
+  let credits = { at: 0, n: null as number | null };
+  const alerts = new Alerts({
+    repo, secret: need("SESSION_SECRET"),
+    log: (m) => console.log(`[alerts] ${m}`),
+    snapshot: async () => {
+      if (Date.now() - credits.at > 6 * 3600e3) credits = { at: Date.now(), n: await vidiqCredits(e.VIDIQ_API_KEY) };
+      const [posts, ap, yts, bk, disk, ld] = await Promise.all([
+        repo.listPosts(),
+        autopilot.view().catch(() => null),
+        finisher.status().catch(() => null),
+        backup.view().catch(() => null),
+        storage.view().catch(() => null),
+        leads.view(1).catch(() => null),
+      ]);
+      return {
+        now: Date.now(), posts, credits: credits.n,
+        autopilot: ap ? { on: ap.settings.on, days: ap.days, stock: ap.stock } : null,
+        youtube: yts && yts.configured ? { connected: yts.connected, lastRun: yts.lastRun } : null,
+        backup: bk && bk.configured ? { connected: bk.connected, waiting: bk.waiting, last: bk.last } : null,
+        disk: disk?.disk ? { percent: disk.disk.percent, limitPercent: disk.settings.limitPercent, alarmPercent: ALARM_PERCENT } : null,
+        leads: ld ? { total: ld.total, bySource: ld.bySource } : null,
+      };
+    },
+  });
   const linkedin = new LinkedInAutopilot({ repo, pipeline, studio, planner, log: (m) => console.log(`[linkedin] ${m}`) });
   // Instagram is offered only while Metricool shows it connected; read at start and on every tick.
   const refreshNetworks = () => metricool.connectedNetworks().then(
@@ -178,7 +205,7 @@ export async function start() {
   const users = parseUsers(need("APP_USERS"));
   if (users.size === 0) throw new Error("APP_USERS has no users");
   const app = buildApp({
-    studio, repo, pipeline, users, planner, performance, autopilot, linkedin, refreshNetworks, leads, neighbors, inquiries, storage, backup,
+    studio, repo, pipeline, users, planner, performance, autopilot, linkedin, refreshNetworks, leads, neighbors, inquiries, storage, backup, alerts,
     youtube: { oauth, finisher },
     preview: (ref) => renderer.previewRequest(ref),
     sessionSecret: need("SESSION_SECRET"),
@@ -217,7 +244,7 @@ export async function start() {
   await app.listen({ port, host: "0.0.0.0" });
   console.log(`Marva Social Studio 2 on :${port}`);
   const minutes = Number(process.env.TICK_MINUTES ?? 5);
-  if (minutes > 0) setInterval(() => { void refreshNetworks(); void pipeline.tick(); void autopilot.run(); void linkedin.run(); void neighbors.scan().catch(() => {}); void backup.run().then(() => storage.run()).catch((err) => console.log(`[storage] ${(err as Error).message}`)); }, minutes * 60e3).unref();
+  if (minutes > 0) setInterval(() => { void refreshNetworks(); void pipeline.tick(); void autopilot.run(); void linkedin.run(); void neighbors.scan().catch(() => {}); void backup.run().then(() => storage.run()).catch((err) => console.log(`[storage] ${(err as Error).message}`)); void alerts.run().catch(() => {}); }, minutes * 60e3).unref();
   void pipeline.tick();
   void pipeline.footageReport().catch((err) => console.log(`[pipeline] footage report: ${(err as Error).message}`));
   const ytMinutes = Number(process.env.YOUTUBE_FINISH_MINUTES ?? 30);

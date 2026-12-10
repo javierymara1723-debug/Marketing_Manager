@@ -10,6 +10,8 @@ import { Studio } from "../src/domain/studio.ts";
 import { Pipeline } from "../src/pipeline.ts";
 import { buildApp } from "../src/web/app.ts";
 import { EVICTED_KEY, Storage, STORAGE_LOG_KEY } from "../src/storage.ts";
+import { Alerts } from "../src/alerts.ts";
+import { Backup } from "../src/backup.ts";
 import { hashPassword } from "../src/web/auth.ts";
 import type { DraftRequest } from "../src/ai/drafts.ts";
 import { Performance } from "../src/performance.ts";
@@ -132,8 +134,12 @@ const storage = new Storage({
 });
 await repo.setSetting(STORAGE_LOG_KEY, [{ at: new Date().toISOString(), percentBefore: 75.3, percentAfter: 64.7, freed: 22.8 * GB, summary: "41 public copies of videos already posted (1.4 GB); 12 copies of files the Studio skipped (2.1 GB); 37 copies of raw Drive footage (they come back from Drive when needed) (19.3 GB)", short: false }]);
 await repo.setSetting(EVICTED_KEY, Object.fromEntries(Array.from({ length: 37 }, (_, i) => [`s${i}`, `m${i}`])));
+// Alerts (emails only go to the log here) and the Drive backup card (not connected).
+const alerts = new Alerts({ repo, secret: "demo".repeat(10), snapshot: async () => { throw new Error("demo"); }, mailer: async (m) => console.log(`[demo mail] ${m.subject}`) });
+const demoOauth = { clientId: "demo", clientSecret: "demo", redirectUri: "http://localhost/youtube/callback" };
+const backup = new Backup({ repo, oauth: demoOauth, secret: "demo".repeat(10), video: async () => null });
 const app = buildApp({
-  performance, planner, storage,
+  performance, planner, storage, alerts, backup,
   studio, repo, pipeline, users: new Map([["demo", hashPassword("demo-password-123")]]),
   preview: (ref) => ({ url: `http://127.0.0.1:3999/${ref}`, headers: {} }), sessionSecret: "demo".repeat(8), secureCookies: false,
 });
