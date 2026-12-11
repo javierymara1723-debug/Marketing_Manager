@@ -25,6 +25,7 @@ import type { LinkedInAutopilot } from "../linkedin.ts";
 import type { Leads } from "../leads.ts";
 import type { SocialInquiries } from "../socialInquiries.ts";
 import type { Neighbors } from "../neighbors.ts";
+import type { NextdoorPoster } from "../nextdoor.ts";
 import { CHANNELS } from "../domain/neighbors.ts";
 import { enabledPlatforms } from "../domain/enabled.ts";
 
@@ -63,6 +64,8 @@ export interface AppDeps {
   leads?: Pick<Leads, "receive" | "connect" | "view">;
   inquiries?: Pick<SocialInquiries, "run" | "view">;
   /** Neighbors page: finds local roof conversations and writes replies a person posts. Optional. */
+  /** Nextdoor Business Page posts through Nextdoor's Publish API (or text to paste by hand). Optional. */
+  nextdoor?: Pick<NextdoorPoster, "view" | "saveApp" | "connectUrl" | "finishConnect" | "set" | "disconnect" | "postedByHand" | "run">;
   neighbors?: Pick<Neighbors, "view" | "addGroup" | "removeGroup" | "addFeed" | "removeFeed" | "scan" | "draft" | "posted" | "mark" | "stormDraft">;
   /** Video server disk: check, cleanup at the line George sets (Dec 10). Optional. */
   storage?: Pick<Storage, "run" | "view" | "set">;
@@ -450,6 +453,39 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const input = z.object({ channel: z.enum(CHANNELS), url: z.string().max(500).nullable().optional(), foundId: z.string().max(40).nullable().optional() }).parse(req.body);
     return nb().posted(input, userOf(req)!);
   });
+  // Nextdoor. The return address (/nextdoor/callback) is typed into Nextdoor's application form; opened by
+  // hand it only explains itself. The sign-in cookie is SameSite=Strict, so it isn't sent on Nextdoor's
+  // redirect: the page finishes with a same-site call from the browser instead.
+  const nd = () => { if (!deps.nextdoor) throw new RuleError("Nextdoor isn't set up."); return deps.nextdoor; };
+  app.get("/api/nextdoor", async () => nd().view());
+  app.post("/api/nextdoor/app", async (req) => {
+    const { clientId, clientSecret } = z.object({ clientId: z.string().min(1).max(300), clientSecret: z.string().min(1).max(400) }).parse(req.body);
+    await asRule(() => nd().saveApp(clientId, clientSecret, userOf(req)!));
+    return nd().view();
+  });
+  app.put("/api/nextdoor", async (req) => nd().set(z.object({ on: z.boolean() }).parse(req.body).on, userOf(req)!));
+  app.post("/api/nextdoor/disconnect", async (req) => nd().disconnect(userOf(req)!));
+  app.post("/api/nextdoor/posted", async (req) => nd().postedByHand(z.object({ postId: z.string().max(60) }).parse(req.body).postId, userOf(req)!));
+  app.post("/api/nextdoor/finish", async (req) => {
+    const { code } = z.object({ code: z.string().regex(/^[\w.\-~]{4,500}$/) }).parse(req.body);
+    const name = await asRule(() => nd().finishConnect(code, userOf(req)!));
+    void nd().run().catch(() => {});
+    return { ok: true, profile: name };
+  });
+  app.get("/nextdoor/connect", async (req, reply) => {
+    if (!userOf(req)) return reply.redirect("/");
+    try { return reply.redirect(await nd().connectUrl()); } catch (err) { return reply.code(409).type("text/plain").send((err as Error).message); }
+  });
+  app.get("/nextdoor/callback", async (req, reply) => {
+    const q = req.query as { code?: string; error?: string };
+    const page = (title: string, body: string, script = "") => reply.type("text/html").send(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>body{font-family:system-ui,sans-serif;max-width:560px;margin:60px auto;padding:0 20px;line-height:1.5}a{color:#b3261e}</style></head><body><h2>${title}</h2><p id="m">${body}</p><p><a href="/">Back to the Studio</a></p>${script}</body></html>`);
+    if (q.error) return page("Nextdoor wasn't connected", "Nextdoor sign-in was cancelled. Go back to the Studio and click Connect Nextdoor to try again.");
+    if (!q.code || !/^[\w.\-~]{4,500}$/.test(q.code))
+      return page("Nextdoor return address", "This is the address Nextdoor sends you back to after you connect it in the Studio. You don't need to open it yourself. Paste it into Nextdoor's form as the Redirect URI.");
+    const script = `<script>fetch("/api/nextdoor/finish",{method:"POST",headers:{"Content-Type":"application/json","X-Requested-With":"ss2"},body:JSON.stringify({code:${JSON.stringify(q.code)}})}).then(r=>r.json().then(j=>{document.getElementById("m").textContent=r.ok?"Nextdoor is connected"+(j.profile?" as "+j.profile:"")+". Posts go out Tuesday, Thursday and Saturday from 10 AM.":(r.status===401?"Sign in to the Studio in this browser first, then click Connect Nextdoor again.":(j.error||"Something went wrong."));}))</script>`;
+    return page("Connecting Nextdoor...", "One moment.", script);
+  });
+
   app.post("/api/neighbors/skip", async (req) => nb().mark(z.object({ id: z.string().max(40) }).parse(req.body).id, "skipped", userOf(req)!));
 
   // Hostinger stops the app after a few idle minutes, so timers alone don't run overnight.
@@ -460,13 +496,14 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     await deps.refreshNetworks?.().catch(() => {});
     await deps.repo.setSetting(LAST_TICK_KEY, new Date().toISOString(), "cron").catch(() => {});
     // Autopilot runs beside the library work, not after it: that work can outlast the app's idle timeout.
-    const [youtube, results, , autopilot, linkedin, neighbors, inquiries, storage] = await Promise.all([
+    const [youtube, results, , autopilot, linkedin, neighbors, nextdoor, inquiries, storage] = await Promise.all([
       deps.youtube?.finisher.run().catch((err: Error) => ({ error: err.message })) ?? null,
       deps.performance?.collect().catch((err: Error) => ({ error: err.message })) ?? null,
       deps.pipeline.tick().catch(() => {}),
       deps.autopilot?.run().catch((err: Error) => ({ error: err.message })) ?? null,
       deps.linkedin?.run().catch((err: Error) => ({ error: err.message })) ?? null,
       deps.neighbors?.scan().catch((err: Error) => ({ error: err.message })) ?? null,
+      deps.nextdoor?.run().catch((err: Error) => ({ error: err.message })) ?? null,
       deps.inquiries?.run().catch((err: Error) => ({ error: err.message })) ?? null,
       // The backup runs first, so the cleanup sees which reels are already safe in Drive.
       (async () => ({
@@ -475,7 +512,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
         alerts: await (deps.alerts?.run().catch((err: Error) => ({ error: err.message })) ?? null),
       }))(),
     ]);
-    return { ok: true, at: new Date().toISOString(), youtube, results, autopilot, linkedin, neighbors, inquiries, storage };
+    return { ok: true, at: new Date().toISOString(), youtube, results, autopilot, linkedin, neighbors, nextdoor, inquiries, storage };
   });
 
   app.get("/api/storage", async (_req, reply) => (deps.storage ? deps.storage.view() : reply.code(404).send({ error: "Storage isn't set up." })));

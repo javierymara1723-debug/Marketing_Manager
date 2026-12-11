@@ -22,6 +22,7 @@ import { Performance } from "./performance.ts";
 import { Autopilot } from "./autopilot.ts";
 import { LinkedInAutopilot } from "./linkedin.ts";
 import { Neighbors, claudeReplyWriter } from "./neighbors.ts";
+import { NextdoorPoster } from "./nextdoor.ts";
 import { NWS_ALERTS_URL } from "./domain/storm.ts";
 import { Storage } from "./storage.ts";
 import { Backup } from "./backup.ts";
@@ -157,6 +158,11 @@ export async function start() {
       .then((r) => { if (!r.ok) throw new Error(`weather.gov ${r.status}`); return r.json(); }),
     log: (m) => console.log(`[autopilot] ${m}`),
   });
+  const nextdoor = new NextdoorPoster({
+    repo, publish: (ref) => renderer.publishRef(ref),
+    redirectUri: `${(process.env.PUBLIC_URL ?? "https://studio-staging.marvaroofing.com").replace(/\/$/, "")}/nextdoor/callback`,
+    log: (m) => console.log(`[nextdoor] ${m}`),
+  });
   const neighbors = new Neighbors({ repo, writer: claudeReplyWriter(claude), log: (m) => console.log(`[neighbors] ${m}`) });
   const backup = new Backup({
     repo, oauth, secret: need("SESSION_SECRET"),
@@ -205,7 +211,7 @@ export async function start() {
   const users = parseUsers(need("APP_USERS"));
   if (users.size === 0) throw new Error("APP_USERS has no users");
   const app = buildApp({
-    studio, repo, pipeline, users, planner, performance, autopilot, linkedin, refreshNetworks, leads, neighbors, inquiries, storage, backup, alerts,
+    studio, repo, pipeline, users, planner, performance, autopilot, linkedin, refreshNetworks, leads, neighbors, nextdoor, inquiries, storage, backup, alerts,
     youtube: { oauth, finisher },
     preview: (ref) => renderer.previewRequest(ref),
     sessionSecret: need("SESSION_SECRET"),
@@ -244,7 +250,7 @@ export async function start() {
   await app.listen({ port, host: "0.0.0.0" });
   console.log(`Marva Social Studio 2 on :${port}`);
   const minutes = Number(process.env.TICK_MINUTES ?? 5);
-  if (minutes > 0) setInterval(() => { void refreshNetworks(); void pipeline.tick(); void autopilot.run(); void linkedin.run(); void neighbors.scan().catch(() => {}); void backup.run().then(() => storage.run()).catch((err) => console.log(`[storage] ${(err as Error).message}`)); void alerts.run().catch(() => {}); }, minutes * 60e3).unref();
+  if (minutes > 0) setInterval(() => { void refreshNetworks(); void pipeline.tick(); void autopilot.run(); void linkedin.run(); void neighbors.scan().catch(() => {}); void nextdoor.run().catch(() => {}); void backup.run().then(() => storage.run()).catch((err) => console.log(`[storage] ${(err as Error).message}`)); void alerts.run().catch(() => {}); }, minutes * 60e3).unref();
   void pipeline.tick();
   void pipeline.footageReport().catch((err) => console.log(`[pipeline] footage report: ${(err as Error).message}`));
   const ytMinutes = Number(process.env.YOUTUBE_FINISH_MINUTES ?? 30);
