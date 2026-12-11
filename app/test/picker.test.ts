@@ -32,11 +32,10 @@ test("fingerprints: the same shot twice is close, different shots are far apart"
   assert.ok(distance(a, c) > 10, `a-c ${distance(a, c)}`);
 });
 
-function harness(names: string[], judgeEdited = (_: number) => false) {
+function harness(names: string[]) {
   const repo = new MemoryRepository();
   const studio = new Studio(repo, () => new Date("2026-12-03T12:00:00Z"));
   const pics = new Map<string, Buffer>();
-  let looked = 0;
   const pipeline = new Pipeline({
     studio, repo, folderId: "f",
     drive: { listMedia: async () => names.map((name, i) => ({ id: `d${i}`, name, mimeType: "image/jpeg", size: 10, createdTime: "" })), download: async (id) => Buffer.from(id) },
@@ -50,12 +49,11 @@ function harness(names: string[], judgeEdited = (_: number) => false) {
     },
     judge: {
       judge: async ({ item }) => ({ keep: true, score: item.name.includes("best") ? 95 : 80, description: item.name, roofSystem: "shingles", reason: null, privacyConcern: false, bakedInEdits: false }),
-      edited: async () => judgeEdited(looked++),
     },
     writer: { write: async () => ({ body: "", topicTag: "", sitePath: null, title: "" }), writeBatch: async () => ({}) as never },
     metricool: { createPost: async () => "", getStatus: async () => "PENDING" },
   });
-  return { repo, studio, pipeline, looked: () => looked };
+  return { repo, studio, pipeline };
 }
 
 test("step 1 shows one of each look-alike group, the best one, with a count", async () => {
@@ -70,17 +68,19 @@ test("step 1 shows one of each look-alike group, the best one, with a count", as
 });
 
 test("edited files are skipped: by export name at once, and by a second look for older picks", async () => {
-  const h = harness(["CapCut_2024.mp4.jpg", "roof.jpg", "sign.jpg"], (i) => i === 1);
+  const h = harness(["CapCut_2024.mp4.jpg", "roof.jpg"]);
   await h.pipeline.intake();
   await h.pipeline.analyzePending(10);
   const capcut = (await h.repo.listMedia()).find((m) => m.name.startsWith("CapCut"))!;
   assert.equal(capcut.status, "rejected");
   assert.match(capcut.rejectReason!, /Already edited/);
-  // The other two were picked before the edit rule (clock is Dec 3); the second look skips "sign.jpg".
+  const legacy = await h.studio.registerMedia({ driveFileId: "previous", name: "Roof_CapCut.jpg", mimeType: "image/jpeg" });
+  await h.studio.startAnalysis(legacy.id);
+  await h.studio.finishAnalysis(legacy.id, { keep: true, score: 90, description: "Roof", roofSystem: "metal", reason: null });
+  // The other two were picked before the edit rule (clock is Dec 3).
   assert.equal(await h.pipeline.recheckEdits(), 2);
   assert.equal(await h.pipeline.recheckEdits(), 0, "each file gets one second look");
-  const sign = (await h.repo.listMedia()).find((m) => m.name === "sign.jpg")!;
-  assert.equal(sign.status, "rejected");
+  assert.equal((await h.repo.getMedia(legacy.id))!.status, "rejected");
   assert.equal((await h.repo.listMedia("selected")).length, 1);
 });
 

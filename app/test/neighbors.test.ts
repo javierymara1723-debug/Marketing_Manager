@@ -139,3 +139,20 @@ test("a post not worth answering gets no reply text", async () => {
   assert.equal(r.json().reply, "");
   assert.equal(r.json().worthReplying, false);
 });
+
+test("the Studio drafts bilingual Neighbors replies without a connected provider", async () => {
+  const { app, headers } = await setup();
+  const request = (text: string, note?: string) => app.inject({
+    method: "POST", url: "/api/neighbors/draft", headers, payload: { text, channel: "facebook_group", note },
+  });
+  const english = await request("Does anyone recommend a roofer to inspect my roof after the hail?");
+  assert.equal(english.statusCode, 200);
+  assert.match(english.json().reply, /From the ground.*Marva Roofing.*free inspection/);
+  assert.deepEqual(english.json().problems.filter((p: { severity: string }) => p.severity === "block"), []);
+  const spanish = await request("Busco un techero porque tengo goteras en mi techo.");
+  assert.equal(spanish.json().language, "es");
+  assert.match(spanish.json().reply, /desde adentro.*inspección gratis/);
+  const removed = await request("Does anyone recommend a roofer after the hail?", "No business replies");
+  assert.equal(removed.json().worthReplying, false);
+  assert.equal(removed.json().reply, "");
+});

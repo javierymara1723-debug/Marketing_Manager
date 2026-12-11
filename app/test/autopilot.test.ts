@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  angleFor, assignTimes, AUTOPILOT_SLOTS, chooseTopics, cityFor, looksFinished, pickShowcase, readSettings, showcaseKind, showcaseLanguage, scoresFromGroups, stockBySystem, type Stock,
+  angleFor, assignTimes, AUTOPILOT_SLOTS, chooseTopics, cityFor, freshReelBatches, looksFinished, pickShowcase, readSettings, showcaseKind, showcaseLanguage, scoresFromGroups, stockBySystem, type Stock,
 } from "../src/domain/autopilot.ts";
 import { dayOf, dayProblems, slotTimes, topicFromText, type PlanEntry, type Topic } from "../src/domain/planner.ts";
 import { MemoryRepository } from "../src/db/repository.ts";
@@ -30,6 +30,15 @@ test("new roof systems are recognized in words: stone coated, TPO and gutters", 
   assert.equal(topicFromText("Seamless gutters and downspouts"), "gutters");
   assert.equal(topicFromText("Canaletas nuevas"), "gutters");
   assert.equal(topicFromText("Modified bitumen on a commercial roof"), "flat");
+});
+
+test("fresh reel coverage follows the 30-second test on each batch of at most four files", () => {
+  const s = stock({ shingles: { v: 3 }, metal: { v: 7 }, flat: { v: 6 }, tile: { v: 1 } });
+  s.get("tile")!.videos[0]!.seconds = 120;
+  assert.equal(freshReelBatches(s.get("shingles")!), 1);
+  assert.equal(freshReelBatches(s.get("metal")!), 2);
+  assert.equal(freshReelBatches(s.get("flat")!), 1);
+  assert.equal(freshReelBatches(s.get("tile")!), 1);
 });
 
 test("rotation: 5 systems a day, reels only where there's 30 s of fresh video, empty systems skipped", () => {

@@ -12,9 +12,10 @@ import { ConflictError, NotFoundError, RuleError, type Studio } from "../domain/
 import { TransitionError, MEDIA_STATUSES, POST_STATUSES, POST_STATUS_LABEL } from "../domain/status.ts";
 import { LANGUAGES, PLATFORMS, PLATFORM_INFO, type Platform } from "../domain/rules.ts";
 import { ANALYZE_CHOICES, ANALYZE_PER_DAY_KEY, MAX_UPLOAD_BYTES, type Pipeline } from "../pipeline.ts";
+import { ROOF_SYSTEMS } from "../ai/selection.ts";
 import { DEFAULT_REEL_RULES, REEL_RULES_KEY, ReelRulesSchema } from "../domain/reelRules.ts";
 import type { Planner } from "../plan.ts";
-import { TOPICS } from "../domain/planner.ts";
+import { TOPICS, TOPIC_LABEL } from "../domain/planner.ts";
 import { checkPassword, makeSession, readSession, sessionCookie, COOKIE } from "./auth.ts";
 import { authUrl, exchangeCode, type OAuthApp } from "../integrations/youtube.ts";
 import { MARVA_SSO_START, MARVA_SSO_CALLBACK, studioName, type MarvaSsoClient } from "./marvaSso.ts";
@@ -225,7 +226,10 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   });
   // Step 1's list: good files, one per group of look-alikes.
   app.get("/api/media/pickable", async () => deps.pipeline.pickable());
-  app.get("/api/library", async () => deps.pipeline.library());
+  app.get("/api/library", async () => ({
+    ...await deps.pipeline.library(),
+    roofSystems: ROOF_SYSTEMS.map((id) => ({ id, label: TOPIC_LABEL[id] })),
+  }));
   app.put("/api/settings/analyze-per-day", async (req) => {
     const { perDay } = z.object({ perDay: z.number().refine((n) => (ANALYZE_CHOICES as readonly number[]).includes(n)) }).parse(req.body);
     await deps.repo.setSetting(ANALYZE_PER_DAY_KEY, perDay, userOf(req)!);
@@ -237,13 +241,18 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     if (keep) return deps.pipeline.useAnyway(id, userOf(req)!);
     return deps.studio.overrideMedia(id, keep, userOf(req)!, reason ?? null);
   });
+  app.put("/api/media/:id/roof-system", async (req) => {
+    const { id } = req.params as { id: string };
+    const { roofSystem } = z.object({ roofSystem: z.enum(ROOF_SYSTEMS).nullable() }).parse(req.body);
+    return deps.studio.setRoofSystem(id, roofSystem, userOf(req)!);
+  });
   // Many files at once: "Don't use" (with a reason) or "Use it anyway". Files already in that state are skipped.
   app.post("/api/media/bulk", async (req) => {
     const { ids, keep, reason } = z.object({ ids: z.array(z.string()).min(1).max(500), keep: z.boolean(), reason: z.string().max(200).optional() }).parse(req.body);
     let changed = 0;
     for (const id of ids) {
       try {
-        if (keep) await deps.pipeline.useAnyway(id, userOf(req)!);
+        if (keep) await deps.pipeline.useAnyway(id, userOf(req)!, false);
         else await deps.studio.overrideMedia(id, keep, userOf(req)!, reason ?? null);
         changed++;
       } catch {

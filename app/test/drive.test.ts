@@ -30,6 +30,7 @@ test("listMedia walks subfolders and returns media oldest first", async () => {
   }) as typeof fetch;
   const files = await new DriveClient(sa, fake).listMedia("root");
   assert.deepEqual(files.map((f) => f.id), ["b", "c", "a", "d"]);
+  assert.deepEqual(files.map((f) => f.folders), [["Jobs"], ["Drone"], [], ["Jobs", "Deeper"]]);
   assert.equal(files[1]!.size, null);
   const shallow = await new DriveClient(sa, fake).listMedia("root", 1);
   assert.deepEqual(shallow.map((f) => f.id), ["b", "c", "a"]);

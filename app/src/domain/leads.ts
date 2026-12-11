@@ -20,6 +20,8 @@ export interface Lead {
   utmSource: string;
   utmMedium: string;
   utmCampaign: string;
+  /** Studio post confirmed from the tracking campaign. Older leads may have only a topic. */
+  postId?: string | null;
 }
 
 /** Same signature as the CRM's lib/events.mjs signEvent. */
@@ -63,11 +65,23 @@ export const SOCIAL_SOURCES: Record<string, string> = {
   instagram: "Instagram", facebook: "Facebook", tiktok: "TikTok", youtube: "YouTube", linkedin: "LinkedIn", google_business_profile: "Google Business",
 };
 
-/** Studio links carry utm_campaign=studio_<topic>; the topic a lead came from, when known. */
-export function topicOfLead(l: Lead): Topic | null {
-  const m = /^studio_([a-z_]+)$/.exec(l.utmCampaign);
-  return m && (TOPICS as readonly string[]).includes(m[1]!) ? (m[1] as Topic) : null;
+// The CRM already relays utmCampaign. A new reel campaign carries its post id in that same field.
+function studioCampaign(value: string): { topic: Topic | null; postId: string | null } {
+  const match = /^studio_([a-z_]+?)(?:_reel_([0-9a-f-]{36}))?$/.exec(value);
+  const name = match?.[1];
+  const topic = (TOPICS as readonly string[]).includes(name ?? "") ? name as Topic : null;
+  const id = match?.[2];
+  return {
+    topic,
+    postId: (topic || name === "other") && id && UUID.test(id) ? id.toLowerCase() : null,
+  };
 }
+
+export function topicOfLead(l: Lead): Topic | null {
+  return studioCampaign(l.utmCampaign).topic;
+}
+
+export const reelPostOfCampaign = (campaign: string) => studioCampaign(campaign).postId;
 
 export interface LeadSummary {
   days: number;
@@ -126,17 +140,18 @@ export function leadsByTopic(leads: Lead[], now: number, days: number): Partial<
   return out;
 }
 
-/** Tracking tags for a Studio link: the platform and the roof system, so leads can be credited. */
+/** Tracking tags for a Studio link: the platform, roof system, and, where possible, the reel. */
 export const STUDIO_UTM_SOURCE: Record<string, string> = {
   facebook: "facebook", instagram: "instagram", tiktok: "tiktok", youtube: "youtube", linkedin: "linkedin", gbp: "google",
 };
-export function studioUtm(network: keyof typeof STUDIO_UTM_SOURCE, topic: Topic | null): string {
+export function studioUtm(network: keyof typeof STUDIO_UTM_SOURCE, topic: Topic | null, postId?: string | null): string {
   const medium = network === "gbp" ? "organic" : "social";
-  const q = new URLSearchParams({ utm_source: STUDIO_UTM_SOURCE[network]!, utm_medium: medium, utm_campaign: `studio_${topic ?? "other"}` });
+  const reel = postId && UUID.test(postId) ? `_reel_${postId.toLowerCase()}` : "";
+  const q = new URLSearchParams({ utm_source: STUDIO_UTM_SOURCE[network]!, utm_medium: medium, utm_campaign: `studio_${topic ?? "other"}${reel}` });
   return `?${q.toString()}`;
 }
 
 /** A marvaroofing.com link that tells Marva CRM which platform and roof system sent the visitor (George, Dec 9). */
-export function studioLink(network: keyof typeof STUDIO_UTM_SOURCE, topic: Topic | null): string {
-  return `https://marvaroofing.com/${studioUtm(network, topic)}`;
+export function studioLink(network: keyof typeof STUDIO_UTM_SOURCE, topic: Topic | null, postId?: string | null): string {
+  return `https://marvaroofing.com/${studioUtm(network, topic, postId)}`;
 }

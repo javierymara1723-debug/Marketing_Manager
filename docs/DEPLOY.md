@@ -30,7 +30,6 @@ Nothing here touches the live site until the owner says so. Order:
 |---|---|
 | `DB_HOST`, `DB_PORT` | `127.0.0.1`, `3306` |
 | `DB_USER`, `DB_PASSWORD`, `DB_NAME` | A new MariaDB database for Studio 2 (tables are prefixed `ss2_`) |
-| `ANTHROPIC_API_KEY` | Claude API key |
 | `RENDERER_URL` | `https://video.marvaroofing.com` |
 | `RENDERER_SECRET` | Same 32+ character secret as on the VPS |
 | `DRIVE_FOLDER_ID` | The "Marketing Inbox" folder id |
@@ -39,7 +38,11 @@ Nothing here touches the live site until the owner says so. Order:
 | `APP_USERS` | `george:scrypt$...` lines from `node scripts/hash-password.ts george` |
 | `SESSION_SECRET` | 32+ random characters |
 | `TICK_MINUTES` | How often to check Drive (default 5) |
-| `ANALYZE_PER_DAY` | Most Drive files Claude judges per day, newest first (default 30) |
+| `ANALYZE_PER_DAY` | Most Drive files the Studio checks per day, newest first (default 30) |
+
+The Studio applies its own rules for footage review, captions, reels, posting, and performance.
+The rules run on the Studio and renderer. They require no Claude or vidIQ account.
+Share the recorded intro and outro, logo, and music folder with the Drive service account for branded reels.
 
 ## Local checks
 

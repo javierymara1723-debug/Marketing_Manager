@@ -1,11 +1,11 @@
-// Reads new comments on Marva's YouTube videos, asks Claude which ones ask Marva for work, and sends those to
+// Reads new comments on Marva's YouTube videos and uses Studio rules to find requests for work to send to
 // Marva CRM as leads (POST /api/integrations/social/inquiry, signed with the Studio's CRM receiver id and secret).
 // It never replies or posts anything: the office answers on YouTube. The CRM's lead.created then comes back to
 // "What's working" as a YouTube lead, credited to the video's roof system.
 // Facebook, Instagram and TikTok comments and messages need those platforms' approval first (see the page).
 import { randomBytes } from "node:crypto";
 import type { Repository } from "./db/repository.ts";
-import { CRM_INQUIRY_URL, INQUIRY_SYSTEM, InquiryVerdict, inquiryPayload, inquiryPrompt, mightAskForWork, signCrmRequest, type SocialComment } from "./domain/socialInquiry.ts";
+import { CRM_INQUIRY_URL, INQUIRY_SYSTEM, classifyInquiry, inquiryPayload, inquiryPrompt, mightAskForWork, signCrmRequest, type InquiryVerdict, type SocialComment } from "./domain/socialInquiry.ts";
 import { openToken, YoutubeClient, type OAuthApp } from "./integrations/youtube.ts";
 import { YT_TOKEN_KEY } from "./shortsFinisher.ts";
 
@@ -23,7 +23,7 @@ export interface InquiryDeps {
   oauth: OAuthApp | null;
   secret: string;
   credentials: () => Promise<{ subscriberId: string; secret: string } | null>;
-  classify: (system: string, prompt: string) => Promise<InquiryVerdict>;
+  classify?: (system: string, prompt: string) => Promise<InquiryVerdict>;
   log?: (m: string) => void;
   fetch?: typeof fetch;
   now?: () => number;
@@ -67,7 +67,13 @@ export class SocialInquiries {
         seen.add(c.id);
         if (!mightAskForWork(comment.text)) continue;
         let verdict: InquiryVerdict;
-        try { verdict = await this.d.classify(INQUIRY_SYSTEM, inquiryPrompt(comment)); } catch (err) { seen.delete(c.id); this.d.log?.(`classify failed: ${(err as Error).message}`); continue; }
+        try {
+          verdict = this.d.classify ? await this.d.classify(INQUIRY_SYSTEM, inquiryPrompt(comment)) : classifyInquiry(comment.text);
+        } catch (err) {
+          seen.delete(c.id);
+          this.d.log?.(`classify failed: ${(err as Error).message}`);
+          continue;
+        }
         if (!verdict.asksForWork) continue;
         const payload = inquiryPayload(comment, verdict);
         const entry: SentInquiry = { id: payload.requestId, at: startedAt, platform: "youtube", author: payload.name, text: payload.text.slice(0, 300), postUrl: payload.postUrl, reason: payload.reason, outcome: "sent" };

@@ -1,10 +1,7 @@
-// Post and reel performance, read from Metricool's analytics (it already collects Facebook, TikTok
-// and YouTube numbers for Marva's brand, so no extra connection is needed).
-// Endpoints and field names follow Metricool's public API as used by the Airbyte Metricool connector:
-//   /v2/analytics/reels/facebook, /stats/facebook/posts, /v2/analytics/posts/tiktok, /v2/analytics/posts/youtube
+// Metricool post analytics: https://app.metricool.com/api/swagger.json
 import { localToIso, TIMEZONE } from "./metricool.ts";
 
-export type StatNetwork = "facebook" | "tiktok" | "youtube";
+export type StatNetwork = "facebook" | "instagram" | "tiktok" | "youtube";
 export type StatKind = "reel" | "post" | "video";
 
 /** One published item on one network, as last measured. */
@@ -24,15 +21,23 @@ export interface StatRow {
   /** Link clicks (Facebook posts only). */
   clicks: number | null;
   avgWatchSeconds: number | null;
+  /** Watch time divided by duration, capped at one so replays do not add extra credit. */
+  watchRatio?: number | null;
+  /** Some platforms only provide the combined count of comments and shares. */
+  socialActions?: number | null;
   /** The Studio post this row was matched to (null = made elsewhere or not matched yet). */
   postId: string | null;
   fetchedAt: string;
 }
 
 const num = (v: unknown): number | null => {
-  const n = typeof v === "string" ? Number(v) : v;
-  return typeof n === "number" && Number.isFinite(n) ? n : null;
+  const n = typeof v === "string" && v.trim() ? Number(v) : v;
+  return typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : null;
 };
+
+export function watchRatio(watch: number | null, duration: number | null): number | null {
+  return watch !== null && duration !== null && duration > 0 ? Math.min(1, watch / duration) : null;
+}
 
 /** Metricool dates come as {dateTime, timezone}, local strings, epoch seconds or epoch ms. */
 export function statDate(v: unknown): string | null {
@@ -43,10 +48,14 @@ export function statDate(v: unknown): string | null {
   }
   if (typeof v === "number" || /^\d+$/.test(String(v))) {
     const n = Number(v);
-    return new Date(n < 1e12 ? n * 1000 : n).toISOString();
+    const date = new Date(n < 1e12 ? n * 1000 : n);
+    return Number.isFinite(date.getTime()) ? date.toISOString() : null;
   }
   const s = String(v);
-  if (/[zZ]|[+-]\d{2}:?\d{2}$/.test(s)) return new Date(s).toISOString();
+  if (/[zZ]|[+-]\d{2}:?\d{2}$/.test(s)) {
+    const date = new Date(s);
+    return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+  }
   return localToIso(s.replace(" ", "T"), TIMEZONE) || null;
 }
 
@@ -58,7 +67,8 @@ export function facebookReels(data: unknown, fetchedAt: string): StatRow[] {
     text: String(r.description ?? ""), url: r.reelUrl ?? null,
     views: num(r.blueReelsPlayCount), reach: num(r.postImpressionsUnique), likes: num(r.postVideoReactions),
     comments: null, shares: null, clicks: null, avgWatchSeconds: num(r.postVideoAvgTimeWatchedSeconds),
-    postId: null, fetchedAt,
+    watchRatio: watchRatio(num(r.postVideoAvgTimeWatchedSeconds), num(r.length)),
+    socialActions: num(r.postVideoSocialActions), postId: null, fetchedAt,
   }));
 }
 
@@ -75,33 +85,63 @@ export function facebookPosts(data: unknown, fetchedAt: string): StatRow[] {
   });
 }
 
-export function tiktokVideos(data: unknown, fetchedAt: string): StatRow[] {
-  return rowsOf(data).filter((r) => r?.videoId).map((r) => ({
-    network: "tiktok", kind: "video", networkId: String(r.videoId), publishedAt: statDate(r.createTime),
-    text: String(r.videoDescription ?? r.title ?? ""), url: r.shareUrl ?? null,
-    views: num(r.viewCount), reach: num(r.reach), likes: num(r.likeCount), comments: num(r.commentCount),
-    shares: num(r.shareCount), clicks: null, avgWatchSeconds: num(r.averageTimeWatched), postId: null, fetchedAt,
+export function instagramReels(data: unknown, fetchedAt: string): StatRow[] {
+  return rowsOf(data).filter((r) => r?.reelId).map((r) => {
+    const seconds = num(r.averageWatchTime);
+    return {
+      network: "instagram", kind: "reel", networkId: String(r.reelId), publishedAt: statDate(r.publishedAt),
+      text: String(r.content ?? ""), url: r.url ?? null, views: num(r.views), reach: num(r.reach),
+      likes: num(r.likes), comments: num(r.comments), shares: num(r.shares), clicks: null, avgWatchSeconds: seconds,
+      watchRatio: watchRatio(seconds, num(r.durationSeconds)), postId: null, fetchedAt,
+    } satisfies StatRow;
+  });
+}
+
+export function instagramPosts(data: unknown, fetchedAt: string): StatRow[] {
+  return rowsOf(data).filter((r) => r?.postId).map((r) => ({
+    network: "instagram", kind: "post", networkId: String(r.postId), publishedAt: statDate(r.publishedAt),
+    text: String(r.content ?? ""), url: r.url ?? null, views: num(r.views) ?? num(r.reach), reach: num(r.reach),
+    likes: num(r.likes), comments: num(r.comments), shares: num(r.shares), clicks: null, avgWatchSeconds: null,
+    postId: null, fetchedAt,
   }));
+}
+
+export function tiktokVideos(data: unknown, fetchedAt: string): StatRow[] {
+  return rowsOf(data).filter((r) => r?.videoId).map((r) => {
+    const views = num(r.viewCount);
+    const total = num(r.totalTimeWatched);
+    const seconds = num(r.averageTimeWatched) ?? (total !== null && views ? total / views : null);
+    return {
+      network: "tiktok", kind: "video", networkId: String(r.videoId), publishedAt: statDate(r.createTime),
+      text: String(r.videoDescription ?? r.title ?? ""), url: r.shareUrl ?? null,
+      views, reach: num(r.reach), likes: num(r.likeCount), comments: num(r.commentCount),
+      shares: num(r.shareCount), clicks: null, avgWatchSeconds: seconds,
+      watchRatio: watchRatio(seconds, num(r.duration)), postId: null, fetchedAt,
+    } satisfies StatRow;
+  });
 }
 
 export function youtubeVideos(data: unknown, fetchedAt: string): StatRow[] {
   return rowsOf(data).filter((r) => r?.videoId).map((r) => ({
     network: "youtube", kind: "video", networkId: String(r.videoId), publishedAt: statDate(r.publishedAt),
-    text: String(r.title ?? ""), url: r.watchUrl ?? null,
+    text: [String(r.title ?? ""), String(r.description ?? "")].filter(Boolean).join("\n"), url: r.watchUrl ?? null,
     views: num(r.views), reach: null, likes: num(r.likes), comments: num(r.comments), shares: num(r.shares),
-    clicks: null, avgWatchSeconds: num(r.averageViewDuration), postId: null, fetchedAt,
+    clicks: null, avgWatchSeconds: num(r.averageViewDuration),
+    watchRatio: watchRatio(num(r.averageViewDuration), num(r.durationSeconds)), postId: null, fetchedAt,
   }));
 }
 
 const ymd = (iso: string) => iso.slice(0, 10).replaceAll("-", "");
 const local = (iso: string) => `${iso.slice(0, 10)}T00:00:00`;
 
-/** The four reads, each one on its own so one failing network doesn't hide the others. */
+/** Read each feed independently so other platforms keep reporting when one fails. */
 export function statRequests(fromIso: string, toIso: string) {
   const range = new URLSearchParams({ from: local(fromIso), to: local(toIso), timezone: TIMEZONE });
   return [
     { name: "Facebook reels", path: `/v2/analytics/reels/facebook?${range}`, parse: facebookReels },
     { name: "Facebook posts", path: `/stats/facebook/posts?${new URLSearchParams({ start: ymd(fromIso), end: ymd(toIso) })}`, parse: facebookPosts },
+    { name: "Instagram reels", path: `/v2/analytics/reels/instagram?${range}`, parse: instagramReels },
+    { name: "Instagram posts", path: `/v2/analytics/posts/instagram?${range}`, parse: instagramPosts },
     { name: "TikTok", path: `/v2/analytics/posts/tiktok?${range}`, parse: tiktokVideos },
     { name: "YouTube", path: `/v2/analytics/posts/youtube?${range}&postsType=publishedInRange`, parse: youtubeVideos },
   ] as const;

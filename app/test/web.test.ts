@@ -96,6 +96,21 @@ test("the page is served with a content security policy", async () => {
   assert.match(res.body, /Marva Social Studio/);
 });
 
+test("the Photo library accepts only known roof-system labels and records the reviewer", async () => {
+  const { app, repo, studio } = await setup();
+  const m = await studio.registerMedia({ driveFileId: "d", name: "IMG_3939.mov", mimeType: "video/quicktime" });
+  const url = `/api/media/${m.id}/roof-system`;
+  const headers = { cookie: `ss2_session=${makeSession("george", "s".repeat(32))}`, "x-requested-with": "ss2" };
+  assert.equal((await app.inject({ method: "PUT", url, headers, payload: { roofSystem: "metal" } })).statusCode, 422);
+  await studio.startAnalysis(m.id);
+  await studio.finishAnalysis(m.id, { keep: false, score: 80, description: "", roofSystem: null, reason: "Review needed." });
+  assert.equal((await app.inject({ method: "PUT", url, headers, payload: { roofSystem: "made_up" } })).statusCode, 422);
+  assert.equal((await app.inject({ method: "PUT", url, headers, payload: { roofSystem: "tpo" } })).json().roofSystem, "tpo");
+  assert.equal((await repo.getMedia(m.id))!.status, "rejected");
+  assert.ok((await repo.listEvents(m.id)).some((e) => e.actor === "george" && e.note === "roof system set to tpo"));
+  assert.equal((await app.inject({ method: "PUT", url, headers, payload: { roofSystem: null } })).json().roofSystem, null);
+});
+
 test("Instagram is off until Metricool shows it connected, and refused by the API while off", async () => {
   assert.ok(!enabledPlatforms("").includes("instagram_reel"));
   assert.ok(!enabledPlatforms("", new Set(["facebook"])).includes("instagram_post"));

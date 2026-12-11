@@ -150,6 +150,30 @@ test("one Claude call for the whole set (like Post Studio), and shared reels ren
   assert.equal(h.plans.length, 2);
 });
 
+test("shared reels keep one render recipe and distinct website tags per platform", async () => {
+  const h = harness();
+  await h.pipeline.tick();
+  const video = (await h.repo.listMedia("selected")).find((m) => m.kind === "video")!;
+  const [fb, yt] = await h.pipeline.createPosts({
+    mediaIds: [video.id], platforms: ["facebook_reel", "youtube_short"], languages: ["en"], angle: "Ventilation in summer",
+  });
+  assert.equal(fb!.mediaRef, yt!.mediaRef);
+  assert.deepEqual(fb!.reelRecipe, {
+    hookStyle: "other", durationSeconds: 8, cutCount: 0,
+    openingShot: { mediaId: video.id, kind: "video", start: 6 }, musicTrack: null, voice: null,
+    angle: "Ventilation in summer", language: "en", roofSystem: "shingles", postingSlot: null,
+  });
+  assert.deepEqual(fb!.reelRecipe, yt!.reelRecipe);
+  assert.ok(fb!.text.includes(`_reel_${fb!.id}`));
+  assert.ok(yt!.text.includes(`_reel_${yt!.id}`));
+  h.jobs.set(fb!.mediaRef!.slice(4), "done");
+  const sent = await h.pipeline.approveAndSend(fb!.id, "george", "2026-12-05T14:30:00.000Z");
+  assert.equal(sent.status, "scheduled");
+  assert.equal(sent.reelRecipe?.postingSlot, "08:30");
+  assert.ok(h.sent[0].text.includes(`_reel_${fb!.id}`));
+  assert.equal((await h.repo.getPost(yt!.id))?.reelRecipe?.postingSlot, null);
+});
+
 test("reel rules change the cut: shorter clips, custom ending line", async () => {
   const { DEFAULT_REEL_RULES } = await import("../src/domain/reelRules.ts");
   const mk = (i: number): MediaItem => ({ id: `m${i}`, driveFileId: `d${i}`, name: "x", kind: "video", mimeType: "", status: "selected", score: 90, description: "", roofSystem: null, rejectReason: null, sourceId: `s${i}`, duration: 60, createdAt: "", updatedAt: "" });

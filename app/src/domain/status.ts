@@ -20,9 +20,9 @@ export type PostStatus = (typeof POST_STATUSES)[number];
 const MEDIA_TRANSITIONS: Record<MediaStatus, readonly MediaStatus[]> = {
   new: ["analyzing"],
   analyzing: ["selected", "rejected", "failed"],
-  // A person can override the AI either way, and a failed analysis can be retried.
+  // People can override the sorting result, and eligible review items may be checked again.
   selected: ["rejected"],
-  rejected: ["selected"],
+  rejected: ["selected", "analyzing"],
   failed: ["analyzing"],
 };
 

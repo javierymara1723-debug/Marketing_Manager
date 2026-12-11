@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MemoryRepository } from "../src/db/repository.ts";
 import { Alerts, ALERTS_KEY, graphMailer } from "../src/alerts.ts";
-import { instantAlerts, morningSummary, type AlertSnapshot } from "../src/domain/alerts.ts";
+import { footageShootList, instantAlerts, morningSummary, type AlertSnapshot } from "../src/domain/alerts.ts";
 import type { Post } from "../src/domain/types.ts";
 
 const SECRET = "x".repeat(40);
@@ -49,6 +49,68 @@ test("morning summary says what went out, what didn't, and which systems need fo
   assert.match(m.text, /FOOTAGE RUNNING LOW[\s\S]*- Tile: 0 s/);
   assert.doesNotMatch(m.text, /- Metal roofs:/);
   assert.match(m.text, /Video server disk: 66% full/);
+});
+
+const footage = (): NonNullable<AlertSnapshot["autopilot"]> => {
+  const reel = { topic: "metal", label: "Metal", kind: "reel", state: "sent" } as const;
+  return {
+    on: true,
+    reelsPerDay: 2,
+    days: [
+      { day: "2026-12-04", pieces: [reel], skipped: [] },
+      { day: "2026-12-05", pieces: [reel], skipped: [] },
+      { day: "2026-12-08", pieces: [reel], skipped: [] },
+      { day: "2026-12-10", pieces: [{ ...reel, state: "partly_sent" }], skipped: [] },
+      { day: "2026-12-11", pieces: [{ ...reel, showcase: true }, { ...reel, state: "held" }], skipped: [] },
+      { day: "2026-12-12", pieces: [reel], skipped: [] },
+    ],
+    stock: [
+      { topic: "metal", label: "Metal", reelBatches: 1, videoSeconds: 120, photos: 1 },
+      { topic: "tile", label: "Tile", reelBatches: 2, videoSeconds: 80, photos: 0 },
+      { topic: "tips", label: "Tips & inspections", reelBatches: 0, videoSeconds: 0, photos: 0 },
+    ],
+  };
+};
+
+test("shoot list uses a week of reel demand and gives the crew counts for each missing shot", () => {
+  const ap = footage();
+  const list = footageShootList(snap({ autopilot: ap }));
+  assert.match(list!.text, /Metal has footage for 1 of about 3 reels\. Film 4 action clips of standing seam alignment or crimping, 2 detail clips of trim or flashing, 2 wide shots/);
+  assert.doesNotMatch(list!.text, /Tile|Tips/);
+  assert.equal(footageShootList(snap({ autopilot: { ...ap, on: false } })), null);
+  assert.equal(footageShootList(snap({ autopilot: { ...ap, reelsPerDay: 0 } })), null);
+  assert.equal(footageShootList(snap({ autopilot: { ...ap, stock: ap.stock.filter((r) => r.topic !== "metal") } })), null);
+});
+
+test("shoot list retries failed mail and sends at most once a week while footage stays low", async () => {
+  const repo = new MemoryRepository();
+  const mails: string[] = [];
+  let now = NOW;
+  let fail = true;
+  const alerts = new Alerts({
+    repo, secret: SECRET, now: () => now,
+    snapshot: async () => snap({ now, posts: [], autopilot: footage() }),
+    mailer: async ({ subject }) => {
+      if (fail) throw new Error("mail unavailable");
+      mails.push(subject);
+    },
+  });
+  await alerts.set({
+    to: ["crew@example.com"], from: "studio@example.com", password: "test",
+    tenantId: "11111111-2222-4333-8444-555555555555", clientId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    summary: false,
+  }, "george");
+  await alerts.run();
+  assert.equal((await alerts.view()).lastError, "mail unavailable");
+  fail = false;
+  await Promise.all([alerts.run(), alerts.run()]);
+  assert.deepEqual(mails, ["Marva Studio: weekly footage shoot list"]);
+  now += 6 * 86_400_000;
+  await alerts.run();
+  assert.equal(mails.length, 1);
+  now += 86_400_000;
+  await alerts.run();
+  assert.deepEqual(mails, ["Marva Studio: weekly footage shoot list", "Marva Studio: weekly footage shoot list"]);
 });
 
 test("emails each problem once and the summary once a day, after 7 AM Central", async () => {

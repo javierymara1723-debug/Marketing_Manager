@@ -1,14 +1,17 @@
 // Builds reels in the approved Marva style (George, Dec 3 2026; rules in reels/marva-reel-edit-rules.md):
-// "¡Qué dice mi gente!" intro WAV, voiceover with lit word captions, Drive music on the beat,
+// "¡Qué dice mi gente!" intro WAV, timed word captions, Drive music on the beat,
 // snap zooms and slow-mo, logo bug, "¡Puro 956!" outro with the big logo and contact lines.
-// Claude writes the script; vidIQ voices and times it; the video server renders it.
+// Studio creates and times the captions locally; the video server renders the approved edit.
 import { z } from "zod";
 import type { Language } from "../domain/rules.ts";
 import { checkBody, isBlocking } from "../domain/rules.ts";
 import { applySpanishGlossary, SPANISH_GLOSSARY } from "../domain/glossary.ts";
+import { hookStyleOf, type ReelRenderRecipe } from "../domain/reelRecipe.ts";
+import { DEFAULT_REEL_RULES, ReelRulesSchema } from "../domain/reelRules.ts";
 import type { MediaItem } from "../domain/types.ts";
-import type { MarvaReelPlan, SourceInfo } from "../integrations/renderer.ts";
+import type { MarvaReelPlan, ShotMoment, SourceInfo } from "../integrations/renderer.ts";
 import type { Word } from "../integrations/vidiq.ts";
+import { localBody, LOCAL_BODY_SECONDS, silentBodyWav } from "./localBody.ts";
 
 /** Fixed Drive files (REQUIRED intro/outro masters folder, logo, MusicForSocial). */
 export const KIT_FILES = {
@@ -22,6 +25,7 @@ export const KIT_KEY = "reel_kit";
 export const USAGE_KEY = "clip_usage";
 export const MUSIC_KEY = "music_usage";
 export const VOICE_KEY = "reel_voices";
+const LOCAL_TRACK_KEY = "reel_local_track";
 /** Longest hold: English sections wait 90 days. */
 export const REUSE_DAYS = 90;
 /** Days before a section can come back in the same language. George, Dec 6: Spanish may reuse after 14 days. */
@@ -43,9 +47,13 @@ const PENDING_DAYS = 2;
 
 export interface ReelDeps {
   drive: { download(fileId: string): Promise<Buffer>; listAudio(folderId: string): Promise<{ id: string; name: string }[]> };
-  renderer: { upload(bytes: Buffer): Promise<SourceInfo>; submit(plan: MarvaReelPlan): Promise<string> };
-  voice: { speak(script: string, language: Language): Promise<{ audioUrl: string; seconds: number; words: Word[] }> };
-  writer: { script(input: ScriptRequest): Promise<Script> };
+  renderer: {
+    upload(bytes: Buffer): Promise<SourceInfo>;
+    submit(plan: MarvaReelPlan): Promise<string>;
+    moments?(sourceId: string): Promise<ShotMoment[] | null>;
+  };
+  voice?: { speak(script: string, language: Language): Promise<{ audioUrl: string; seconds: number; words: Word[]; voiceName?: string }> };
+  writer?: { script(input: ScriptRequest): Promise<Script> };
   settings: { get(key: string): Promise<unknown>; set(key: string, value: unknown): Promise<void> };
   fetch?: typeof fetch;
   now?: () => Date;
@@ -80,7 +88,7 @@ export function scriptPrompt(r: ScriptRequest): string {
 const CTA = { en: /comment roof/i, es: /comenta techo/i };
 
 /** Asks for a script and checks it like any post; one retry with the problems listed. */
-export async function writeScript(writer: ReelDeps["writer"], req: ScriptRequest): Promise<Script> {
+export async function writeScript(writer: NonNullable<ReelDeps["writer"]>, req: ScriptRequest): Promise<Script> {
   let last = "";
   for (let attempt = 0; attempt < 2; attempt++) {
     let s = await writer.script(attempt ? { ...req, caption: `${req.caption}\nFix these problems in the last try: ${last}` } : req);
@@ -132,28 +140,37 @@ const PHOTO_MOTIONS: MarvaReelPlan["shots"][number]["motion"][] = ["pushin", "pa
 
 const overlaps = (a: number, b: number, c: number, d: number) => a < d && c < b;
 
-/** True when two reels show the same clips in the same order from (almost) the same spots: one would look like a copy of the other. */
 /** A reel made this recently is still being finished: it holds its footage even before a post points at it. */
 const RECENT_MS = 30 * 60e3;
 
+const sameOpening = (a: Pick<ClipUse, "driveId" | "start">, b: ClipUse) =>
+  a.driveId === b.driveId && Math.abs(a.start - b.start) < 3;
+
+/** True when two reels have the same opener, same file order, or mostly the same sections. */
 export function sameMix(a: ClipUse[], b: ClipUse[]): boolean {
-  const seq = (x: ClipUse[]) => x.filter((u) => u.end > u.start);
-  const [p, q] = [seq(a), seq(b)];
-  const n = Math.min(p.length, q.length);
+  const n = Math.min(a.length, b.length);
   if (!n) return false;
-  // Same opening shot (same clip, nearly the same spot): the two reels start on the same frame.
-  if (p[0]!.driveId === q[0]!.driveId && Math.abs(p[0]!.start - q[0]!.start) < 3) return true;
+  if (sameOpening(a[0]!, b[0]!)) return true;
+  // Parts of a single long video can still make two different mixes.
+  if (a.length === b.length && new Set(a.map((u) => u.driveId)).size > 1
+      && a.every((u, i) => u.driveId === b[i]!.driveId)) return true;
   let same = 0;
-  for (let i = 0; i < n; i++) if (p[i]!.driveId === q[i]!.driveId && Math.abs(p[i]!.start - q[i]!.start) < 1) same++;
+  for (let i = 0; i < n; i++) if (a[i]!.driveId === b[i]!.driveId && Math.abs(a[i]!.start - b[i]!.start) < 1) same++;
   return same >= Math.ceil(n / 2);
 }
 
-/** The other language's most recent reel of these clips, in shot order. */
+/** The other language's most recent reel containing any of these clips, in shot order. */
 export function twinOf(usage: ClipUse[], media: MediaItem[], language: Language, now: Date): ClipUse[] {
   const ids = new Set(media.map((m) => m.driveFileId));
   const theirs = usage.filter((u) => u.language !== language && ids.has(u.driveId) && Date.parse(u.at) >= now.getTime() - 3 * DAY);
   const last = theirs.reduce<ClipUse | null>((x, u) => (!x || u.at > x.at ? u : x), null);
-  return last ? theirs.filter((u) => (u.job ?? "") === (last.job ?? "") && u.at === last.at) : [];
+  return last ? usage.filter((u) => u.language === last.language && u.job === last.job && u.at === last.at) : [];
+}
+
+function reelOpenings(usage: ClipUse[]): ClipUse[] {
+  const first = new Map<string, ClipUse>();
+  for (const u of usage) if (u.job && !first.has(u.job)) first.set(u.job, u);
+  return [...first.values()];
 }
 const LANG_NAME: Record<string, string> = { en: "English", es: "Spanish" };
 
@@ -192,25 +209,60 @@ export function footageLeft(media: MediaItem[], language: Language, usage: ClipU
   return { left, rows, photos, detail };
 }
 
-/**
- * Picks a fresh section of footage for each shot. Videos first, round robin; a section used in this
- * reel, or in this language within reuseDays (90 English, 14 Spanish), is never used again. Photos fill in, each once.
- */
+type ShotNeed = { seconds: number; motion: MarvaReelPlan["shots"][number]["motion"]; speed: 0.5 | 1; flash: boolean };
+type MomentIndex = ReadonlyMap<string, ReadonlyMap<number, ShotMoment>>;
+type ShotOptions = { moments?: MomentIndex; openings?: ClipUse[] };
+type ShotSelection = { shots: MarvaReelPlan["shots"]; used: ClipUse[] };
+
+class ReelMixError extends Error {}
+
+function momentScore(moments: ReadonlyMap<number, ShotMoment> | undefined, start: number, end: number, opener: boolean): number {
+  if (!moments) return 0.5;
+  let quality = 0, action = 0, count = 0;
+  for (let second = Math.floor(start); second < end; second++) {
+    const measure = moments.get(second);
+    if (!measure) continue;
+    const weight = Math.min(end, second + 1) - Math.max(start, second);
+    quality += measure.quality * weight;
+    action += measure.action * weight;
+    count += weight;
+  }
+  if (!count) return 0.5;
+  const actionWeight = opener ? 0.5 : 0.15;
+  const movement = opener ? moments.get(Math.floor(start))?.action ?? action / count : action / count;
+  return (quality / count) * (1 - actionWeight) + movement * actionWeight;
+}
+
+/** Picks the strongest fresh moments without changing the rules for reusing footage. */
 export function pickShots(
-  media: MediaItem[], needs: { seconds: number; motion: MarvaReelPlan["shots"][number]["motion"]; speed: 0.5 | 1; flash: boolean }[],
-  language: Language, usage: ClipUse[], now: Date, twin: ClipUse[] = [],
-): { shots: MarvaReelPlan["shots"]; used: ClipUse[] } {
+  media: MediaItem[], needs: ShotNeed[], language: Language, usage: ClipUse[], now: Date,
+  twin: ClipUse[] = [], options: ShotOptions = {},
+): ShotSelection {
+  if (options.moments?.size) {
+    try {
+      return collectShots(media, needs, language, usage, now, twin, options);
+    } catch (err) {
+      if (!(err instanceof FootageError) && !(err instanceof ReelMixError)) throw err;
+      // Taking a stronger spot in the middle can split the only long section left.
+    }
+  }
+  return collectShots(media, needs, language, usage, now, twin, { openings: options.openings });
+}
+
+function collectShots(
+  media: MediaItem[], needs: ShotNeed[], language: Language, usage: ClipUse[], now: Date,
+  twin: ClipUse[], { moments, openings = [] }: ShotOptions,
+): ShotSelection {
   const cutoff = now.getTime() - reuseDays(language) * DAY;
   const taken = usage.filter((u) => u.language === language && Date.parse(u.at) >= cutoff);
-  let videos = media.filter((m) => m.sourceId && m.kind === "video" && (m.duration ?? 0) >= 1.5);
-  // The other language's reel of the same clips (George, Dec 7: same files are fine, never the same mix):
-  // walk the clips in the opposite order and stay off its sections while fresh footage allows.
-  if (twin.length) {
-    const order = [...new Set(twin.map((u) => u.driveId))].reverse();
-    const rank = (v: MediaItem) => { const i = order.indexOf(v.driveFileId); return i < 0 ? order.length : i; };
-    videos = [...videos].sort((a, b) => rank(a) - rank(b));
-  }
-  const photos = media.filter((m) => m.sourceId && m.kind === "photo");
+  // Walk the other language's clips in the opposite order when ranking needs a tie breaker.
+  const order = [...new Set(twin.map((u) => u.driveId))].reverse();
+  const rank = (v: MediaItem) => { const i = order.indexOf(v.driveFileId); return i < 0 ? order.length : i; };
+  const videos = media.filter((m) => m.sourceId && m.kind === "video" && (m.duration ?? 0) >= 1.5).sort((a, b) => rank(a) - rank(b));
+  const photos = media.filter((m) => m.sourceId && m.kind === "photo").sort((a, b) => rank(a) - rank(b));
+  const previousOpeners = [...openings, ...twin.slice(0, 1)];
+  const blockedOpening = (driveId: string, start: number) => previousOpeners.some((u) => sameOpening({ driveId, start }, u));
+  const at = now.toISOString();
   const used: ClipUse[] = [];
   const shots: MarvaReelPlan["shots"] = [];
   let turn = 0;
@@ -221,32 +273,44 @@ export function pickShots(
     // take a section that overlaps an earlier reel's by at most half, so no shot repeats the same run of frames.
     // Within one reel sections never overlap.
     const tiers: [number, boolean][] = language === "es" ? [[0, true], [0, false], [0.5, true], [0.5, false]] : [[0, true], [0, false]];
+    const opening = shots.length === 0;
     for (const [share, apart] of twin.length ? tiers : tiers.filter(([, a]) => !a)) {
-      for (let k = 0; k < videos.length && !pick; k++) {
+      let best: { video: MediaItem; start: number; end: number; turn: number; score: number } | undefined;
+      for (let k = 0; k < videos.length; k++) {
         const v = videos[(turn + k) % videos.length]!;
         const before = [...taken, ...(apart ? twin : [])].filter((u) => u.driveId === v.driveFileId);
         const mine = used.filter((u) => u.driveId === v.driveFileId);
+        const scores = moments?.get(v.sourceId!);
+        const differentClip = opening && twin[0] && twin[0].driveId !== v.driveFileId ? 2 : 0;
+        const repeatedClip = used.at(-1)?.driveId === v.driveFileId ? 0.15 : 0;
         for (let i = 0, step = share ? 0.05 : 0.25, start = 0.2; start + len <= v.duration! - 0.1; i++, start = Math.round((0.2 + i * step) * 1000) / 1000) {
           const end = start + len;
+          if (opening && blockedOpening(v.driveFileId, start)) continue;
           if (mine.some((u) => overlaps(start, end, u.start, u.end))) continue;
           if (before.some((u) => Math.min(end, u.end) - Math.max(start, u.start) > share * len + 0.01)) continue;
-          pick = { sourceId: v.sourceId!, start: Math.round(start * 1000) / 1000, speed: need.speed, motion: need.motion, flash: need.flash };
-          used.push({ driveId: v.driveFileId, language, start: pick.start, end: Math.round(end * 1000) / 1000, at: now.toISOString() });
-          turn = (turn + k + 1) % videos.length;
-          break;
+          const score = differentClip + (moments ? momentScore(scores, start, end, opening) - repeatedClip : 0);
+          if (!best || score > best.score) best = { video: v, start, end, turn: (turn + k + 1) % videos.length, score };
+          if (!scores) break;
         }
+        if (best && !moments && (!opening || !twin.length || best.score > 0)) break;
       }
-      if (pick) break;
+      if (!best) continue;
+      const { video, start, end } = best;
+      pick = { sourceId: video.sourceId!, start, speed: need.speed, motion: need.motion, flash: need.flash };
+      used.push({ driveId: video.driveFileId, language, start, end: Math.round(end * 1000) / 1000, at });
+      turn = best.turn;
+      break;
     }
     if (!pick) {
       // Photos fill in after video, each once. A reel made only of photos (the Instagram showcase,
       // George Dec 9) may show each again, never twice in a row and with another motion each time.
       const times = (ph: MediaItem) => used.filter((u) => u.driveId === ph.driveFileId).length;
       const last = shots.at(-1)?.sourceId;
-      const again = photos.length >= PHOTO_REEL_MIN && !videos.length
+      const again = !opening && photos.length >= PHOTO_REEL_MIN && !videos.length
         ? [...photos].filter((ph) => ph.sourceId !== last).sort((a, b) => times(a) - times(b))[0]
         : undefined;
-      const p = photos.find((ph) => !used.some((u) => u.driveId === ph.driveFileId)) ?? again;
+      const p = photos.find((ph) => !used.some((u) => u.driveId === ph.driveFileId)
+        && (!opening || !blockedOpening(ph.driveFileId, 0))) ?? again;
       if (!p) {
         const need = Math.round(needs.reduce((n, x) => n + x.seconds * x.speed + 0.4, 0));
         const f = footageLeft(media, language, usage, now);
@@ -260,12 +324,12 @@ export function pickShots(
       const want = need.motion === "punch" ? "punchin" : need.motion;
       const motion = before.includes(want) ? PHOTO_MOTIONS.find((m) => !before.includes(m)) ?? want : want;
       pick = { sourceId: p.sourceId!, start: 0, speed: need.speed, motion, flash: need.flash };
-      used.push({ driveId: p.driveFileId, language, start: 0, end: 0, at: now.toISOString() });
+      used.push({ driveId: p.driveFileId, language, start: 0, end: 0, at });
     }
     shots.push(pick);
   }
   if (twin.length && sameMix(used, twin))
-    throw new Error("This reel would use the same clips in the same order as its other-language version. Press Back and add 1 or 2 more videos.");
+    throw new ReelMixError("This reel would use the same clips in the same order as its other-language version. Press Back and add 1 or 2 more videos.");
   return { shots, used };
 }
 
@@ -317,31 +381,82 @@ export class ReelMaker {
     return t;
   }
 
+  private localTrack?: Promise<Pick<Src, "sourceId" | "seconds">>;
+
+  private async loadLocalTrack() {
+    const track = await this.d.settings.get(LOCAL_TRACK_KEY) as Pick<Src, "sourceId" | "seconds"> | null;
+    if (track?.sourceId && track.seconds === LOCAL_BODY_SECONDS) return track;
+    const source = await this.d.renderer.upload(silentBodyWav());
+    if (!source.isAudio || Math.abs(source.duration - LOCAL_BODY_SECONDS) > 0.02)
+      throw new Error("The renderer could not read the local reel timing track.");
+    const uploaded = { sourceId: source.sourceId, seconds: source.duration };
+    await this.d.settings.set(LOCAL_TRACK_KEY, uploaded);
+    return uploaded;
+  }
+
+  private pendingMoments = new Map<string, Promise<ShotMoment[] | null>>();
+
+  private async shotMoments(media: MediaItem[]): Promise<MomentIndex> {
+    const index = new Map<string, Map<number, ShotMoment>>();
+    const renderer = this.d.renderer;
+    if (!renderer.moments) return index;
+    const ids = [...new Set(media.flatMap((m) => m.kind === "video" && m.sourceId && (m.duration ?? 0) >= 1.5 ? [m.sourceId] : []))];
+    // A renderer can scan two sources at once. The same clips may be used on both sides of a bilingual pair.
+    for (let i = 0; i < ids.length; i += 2) {
+      await Promise.all(ids.slice(i, i + 2).map(async (id) => {
+        let pending = this.pendingMoments.get(id);
+        if (!pending) {
+          pending = renderer.moments!(id).catch(() => null).finally(() => this.pendingMoments.delete(id));
+          this.pendingMoments.set(id, pending);
+        }
+        const moments = new Map<number, ShotMoment>();
+        for (const m of await pending ?? []) {
+          if (m && Number.isInteger(m.second) && m.second >= 0 && Number.isFinite(m.quality) && m.quality >= 0 && m.quality <= 1
+              && Number.isFinite(m.action) && m.action >= 0 && m.action <= 1) moments.set(m.second, m);
+        }
+        if (moments.size) index.set(id, moments);
+      }));
+    }
+    return index;
+  }
+
   /** Script, voice, music and shots -> a render job on the video server. Returns the job id. */
-  async make(input: { media: MediaItem[]; language: Language; caption: string; hook: string; guide: string; liveJobs?: Set<string> }): Promise<string> {
+  async make(input: { media: MediaItem[]; language: Language; caption: string; hook: string; guide: string; hookSeconds?: number; liveJobs?: Set<string>; onRecipe?: (recipe: ReelRenderRecipe) => void }): Promise<string> {
     const { media, language } = input;
     const facts = media.map((m) => m.description).filter((x): x is string => !!x);
     if (!media.some((m) => m.sourceId)) throw new Error("No usable clips for this reel.");
-    const kit = await this.kit();
-    // The voiceover is the paid step: keep it, so a later failure retries without paying again.
-    // Keyed by the words, not the clips: swapping in more footage after a failure reuses the paid voice.
-    const cacheKey = `${language}|${input.caption}|${input.hook}`;
     const all = await this.liveUsage();
+    const kit = await this.kit();
     // A reel no post uses any more (its text was changed, so it was made again) doesn't hold footage.
     const usage = input.liveJobs ? all.filter((u) => !u.pending || !u.job || input.liveJobs!.has(u.job)) : all;
-    const voices = ((await this.d.settings.get(VOICE_KEY)) ?? {}) as Record<string, { script: Script; sourceId: string; seconds: number; words: Word[] }>;
-    let saved = voices[cacheKey];
-    if (!saved) {
-      const script = await writeScript(this.d.writer, { language, facts, caption: input.caption, hook: input.hook, guide: input.guide });
-      // Check there is enough fresh footage before paying for the voice (about 2.6 words a second, a shot every 2 s).
-      const est = script.script.split(/\s+/).length / 2.6;
-      const rough = Array.from({ length: Math.ceil(est / 2) + 2 }, () => ({ seconds: 2.3, motion: "pushin" as const, speed: 1 as const, flash: false }));
-      pickShots(media, rough, language, usage, this.now(), twinOf(usage, media, language, this.now()));
-      const vo = await this.d.voice.speak(script.script, language);
-      const up = await this.d.renderer.upload(await this.download(vo.audioUrl));
-      saved = { script, sourceId: up.sourceId, seconds: up.duration, words: vo.words };
-      const keep = Object.entries(voices).slice(-50);
-      await this.d.settings.set(VOICE_KEY, Object.fromEntries([...keep, [cacheKey, saved]]));
+    const preflight = (seconds: number) => {
+      const rough = Array.from({ length: Math.ceil(seconds / 2) + 2 }, () => ({ seconds: 2.3, motion: "pushin" as const, speed: 1 as const, flash: false }));
+      const now = this.now();
+      pickShots(media, rough, language, usage, now, twinOf(usage, media, language, now), { openings: reelOpenings(usage) });
+    };
+    const { writer, voice: voiceProvider } = this.d;
+    const useVoice = !!(writer && voiceProvider);
+    let saved: { script: Script; sourceId: string; seconds: number; words: Word[]; voiceName?: string };
+    if (useVoice) {
+      // Keyed by the words, so a retry with different footage reuses its paid voice.
+      const cacheKey = `${language}|${input.caption}|${input.hook}`;
+      const voices = ((await this.d.settings.get(VOICE_KEY)) ?? {}) as Record<string, typeof saved>;
+      const existing = voices[cacheKey];
+      if (existing) {
+        saved = existing;
+      } else {
+        const script = await writeScript(writer, { language, facts, caption: input.caption, hook: input.hook, guide: input.guide });
+        preflight(script.script.split(/\s+/).length / 2.6);
+        const vo = await voiceProvider.speak(script.script, language);
+        const up = await this.d.renderer.upload(await this.download(vo.audioUrl));
+        saved = { script, sourceId: up.sourceId, seconds: up.duration, words: vo.words, voiceName: vo.voiceName };
+        await this.d.settings.set(VOICE_KEY, Object.fromEntries([...Object.entries(voices).slice(-50), [cacheKey, saved]]));
+      }
+    } else {
+      const body = localBody(language, input.caption, input.hook);
+      // Persist just the one timing track; the text and timecodes are cheap to derive again.
+      this.localTrack ??= this.loadLocalTrack().catch((err) => { this.localTrack = undefined; throw err; });
+      saved = { ...body, ...await this.localTrack };
     }
     const script = saved.script;
     const words = saved.words;
@@ -361,32 +476,47 @@ export class ReelMaker {
       }),
       { seconds: kit.outro.seconds + 0.1, motion: "pullout" as const, speed: 0.5 as const, flash: true },
     ];
-    // English and Spanish reels of one post are made side by side: pick and record footage one reel at a time,
-    // so each sees the other's shots and never repeats its mix.
+    const moments = await this.shotMoments(media);
+    const knownJobs = new Set(all.map((u) => u.job));
+    // Save the new reservations before another reel chooses its shots.
     const release = await this.lock();
     try {
-    const fresh = await this.liveUsage();
-    // The live-reel list was taken before this reel waited its turn: the other language's reel made in the last
-    // few minutes (this same post, made side by side) always counts, or its mix would be repeated.
-    // (Same-language remakes still free their footage.)
-    const recent = this.now().getTime() - RECENT_MS;
-    const usage = input.liveJobs
-      ? fresh.filter((u) => !u.pending || !u.job || input.liveJobs!.has(u.job) || (u.language !== language && Date.parse(u.at) >= recent))
-      : fresh;
-    const twin = twinOf(usage, media, language, this.now());
-    const { shots, used } = pickShots(media, needs, language, usage, this.now(), twin);
-    const plan: MarvaReelPlan = {
-      kind: "marva_reel",
-      introSourceId: kit.intro.sourceId, outroSourceId: kit.outro.sourceId, logoSourceId: kit.logo.sourceId,
-      voiceSourceId: voice.sourceId, musicSourceId: music.sourceId,
-      beatPeriod: Math.min(1.5, Math.max(0.25, music.beatPeriod)), musicPhase: Math.max(0, music.beatPhase), musicVolume: 0.2,
-      shots, cuts, words, hook: script.hook,
-      hookUntil: Math.min(4, Math.max(1.5, words.find((w) => /[.!?]$/.test(w[2]))?.[1] ?? 3)),
-      introText: "¡QUÉ DICE MI GENTE!", outroText: "¡PURO 956!", endLines: ["marvaroofing.com", "956-217-9989"],
-    };
-    const jobId = await this.d.renderer.submit(plan);
-    await this.d.settings.set(USAGE_KEY, [...usage, ...used.map((u) => ({ ...u, job: jobId, pending: true }))]);
-    return jobId;
+      const fresh = await this.liveUsage();
+      const now = this.now();
+      const recent = now.getTime() - RECENT_MS;
+      // A concurrent render may have been submitted after the live-job list was read.
+      const usage = input.liveJobs
+        ? fresh.filter((u) => !u.pending || !u.job || input.liveJobs!.has(u.job) || !knownJobs.has(u.job)
+          || (u.language !== language && Date.parse(u.at) >= recent))
+        : fresh;
+      const twin = twinOf(usage, media, language, now);
+      const { shots, used } = pickShots(media, needs, language, usage, now, twin, { moments, openings: reelOpenings(usage) });
+      const hookSeconds = ReelRulesSchema.shape.hookSeconds.safeParse(input.hookSeconds).data ?? DEFAULT_REEL_RULES.hookSeconds;
+      const plan: MarvaReelPlan = {
+        kind: "marva_reel",
+        introSourceId: kit.intro.sourceId, outroSourceId: kit.outro.sourceId, logoSourceId: kit.logo.sourceId,
+        voiceSourceId: voice.sourceId, musicSourceId: music.sourceId,
+        beatPeriod: Math.min(1.5, Math.max(0.25, music.beatPeriod)), musicPhase: Math.max(0, music.beatPhase), musicVolume: 0.2,
+        shots, cuts, words, hook: script.hook,
+        hookUntil: useVoice
+          ? Math.min(4, Math.max(1.5, words.find((w) => /[.!?]$/.test(w[2]))?.[1] ?? 3))
+          : hookSeconds,
+        introText: "¡QUÉ DICE MI GENTE!", outroText: "¡PURO 956!", endLines: ["marvaroofing.com", "956-217-9989"],
+      };
+      const jobId = await this.d.renderer.submit(plan);
+      await this.d.settings.set(USAGE_KEY, [...usage, ...used.map((u) => ({ ...u, job: jobId, pending: true }))]);
+      if (input.onRecipe) {
+        const opening = media.find((m) => m.sourceId === shots[0]?.sourceId);
+        input.onRecipe({
+          hookStyle: hookStyleOf(useVoice ? script.script : script.hook.replace(/\n/g, " ")),
+          durationSeconds: Math.round((kit.intro.seconds + 0.12 + voice.duration + 0.25 + kit.outro.seconds) * 1000) / 1000,
+          cutCount: shots.length - 1,
+          openingShot: opening ? { mediaId: opening.id, kind: opening.kind, start: shots[0]!.start } : null,
+          musicTrack: music.name,
+          voice: saved.voiceName ?? null,
+        });
+      }
+      return jobId;
     } finally {
       release();
     }
@@ -417,16 +547,26 @@ export class ReelMaker {
 
   /** The reel's post was approved: its footage is held (90 days English, 14 Spanish). */
   async commit(jobId: string): Promise<void> {
-    const at = this.now().toISOString();
-    const all = await this.liveUsage();
-    if (!all.some((u) => u.job === jobId && u.pending)) return;
-    await this.d.settings.set(USAGE_KEY, all.map((u) => (u.job === jobId ? { ...u, pending: false, at } : u)));
+    const unlock = await this.lock();
+    try {
+      const at = this.now().toISOString();
+      const all = await this.liveUsage();
+      if (!all.some((u) => u.job === jobId && u.pending)) return;
+      await this.d.settings.set(USAGE_KEY, all.map((u) => (u.job === jobId ? { ...u, pending: false, at } : u)));
+    } finally {
+      unlock();
+    }
   }
 
   /** The reel failed or was replaced: its footage is free again. */
   async release(jobId: string): Promise<void> {
-    const all = await this.liveUsage();
-    if (all.some((u) => u.job === jobId && u.pending)) await this.d.settings.set(USAGE_KEY, all.filter((u) => !(u.job === jobId && u.pending)));
+    const unlock = await this.lock();
+    try {
+      const all = await this.liveUsage();
+      if (all.some((u) => u.job === jobId && u.pending)) await this.d.settings.set(USAGE_KEY, all.filter((u) => !(u.job === jobId && u.pending)));
+    } finally {
+      unlock();
+    }
   }
 
   private async download(url: string): Promise<Buffer> {

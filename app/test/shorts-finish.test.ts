@@ -5,6 +5,7 @@ import { detectLanguage, finishProblems, finishShort, skipReason, type YoutubeVi
 import { isoSeconds, openToken, sealToken } from "../src/integrations/youtube.ts";
 import { ShortsFinisher, YT_LAST_RUN_KEY } from "../src/shortsFinisher.ts";
 import { YOUTUBE_TAGS } from "../src/integrations/metricool.ts";
+import { studioLink } from "../src/domain/leads.ts";
 
 const NOW = Date.parse("2026-12-06T12:00:00Z");
 const short = (o: Partial<YoutubeVideo> = {}): YoutubeVideo => ({
@@ -35,6 +36,14 @@ test("keeps Metricool's title and approved tags, rebuilds the sign-off once", ()
   // Running it again changes nothing (no second keyword line).
   assert.equal(finishShort(short({ description: f.description })).description, f.description);
   assert.match(f.description, /#Shorts #MarvaRoofing #RGV #956 #McAllen #Underlayment$/);
+});
+
+test("Shorts finishing preserves the exact Studio reel link when rebuilding the contact lines", () => {
+  const link = studioLink("youtube", "metal", "7b3d7fe0-acde-4f69-ae7c-18a46090a874");
+  const f = finishShort(short({ description: `How a standing seam metal roof hides its fasteners.\n\n${link}\n\n#MarvaRoofing` }));
+  assert.ok(f.description.split("\n").includes(link));
+  assert.equal(f.description.split(link).length, 2);
+  assert.match(f.description, /#Shorts #MarvaRoofing #RGV #956 #McAllen$/);
 });
 
 test("Spanish Short gets the Spanish sign-off; missing suffix and tags are filled", () => {

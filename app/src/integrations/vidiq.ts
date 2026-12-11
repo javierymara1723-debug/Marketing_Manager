@@ -103,6 +103,7 @@ export async function vidiqHealth(key: string | undefined, f: typeof fetch = fet
 
 /** Approved voices (Dec 3): Chris for English, Francisco for Spanish. */
 export const VOICES = { en: "iP95p4xoKVk53GoZ742B", es: "EK54is7sa3aPFLD9BwCC" } as const;
+const VOICE_NAMES = { en: "Chris", es: "Francisco" } as const;
 
 export type Word = [start: number, end: number, text: string];
 
@@ -142,7 +143,7 @@ export class VidiqVoice {
     throw new Error("vidIQ took too long.");
   }
   /** Voices the script one sentence per line, so vidIQ reports when each sentence starts. */
-  async speak(script: string, language: "en" | "es"): Promise<{ audioUrl: string; seconds: number; words: Word[] }> {
+  async speak(script: string, language: "en" | "es"): Promise<{ audioUrl: string; seconds: number; words: Word[]; voiceName: string }> {
     await this.connect();
     const lines = splitSentences(script);
     const r = await this.finish(await this.c.call("vidiq_voiceover_generate", { scriptLines: lines, voiceId: VOICES[language] }));
@@ -152,7 +153,7 @@ export class VidiqVoice {
     const timed = lines.map((text, i) => ({ text, start: Number.isFinite(starts[i]) ? starts[i]! : NaN }));
     // Exact word times when the account has transcription; otherwise spread each sentence's words over its time.
     const words = await this.words(r.audioUrl).catch(() => estimateWords(timed, seconds));
-    return { audioUrl: r.audioUrl, seconds, words };
+    return { audioUrl: r.audioUrl, seconds, words, voiceName: VOICE_NAMES[language] };
   }
   async words(audioUrl: string): Promise<Word[]> {
     await this.connect();

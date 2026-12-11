@@ -1,4 +1,4 @@
-// Objective checks on a file before Claude looks at it (Dec 6, 2026).
+// Objective checks on a file before it enters the library.
 // The video server measures (renderer.py inspect_media); this decides, in plain words for office staff.
 // Only raw camera footage of good quality is used: anything edited, re-compressed, tiny, dark,
 // blurry or shaky is skipped, and the reason shows in the Photo library ("Use it anyway" still works).
@@ -16,6 +16,8 @@ export interface Inspection {
   cameraTags?: boolean;
   encoder?: string;
   measured?: boolean;
+  /** Seconds the renderer actually measured, when provided for a video. */
+  seconds?: number;
   brightness?: number;
   sharpness?: number;
   darkShare?: number;
@@ -30,9 +32,9 @@ export interface Inspection {
 }
 
 export interface QualityVerdict {
-  /** Plain reason to skip the file, or null to go on to Claude. */
+  /** Plain reason to skip the file, or null to continue checking it. */
   skip: string | null;
-  /** What Claude should look at closely. */
+  /** Findings that may need a person to take a closer look. */
   notes: string[];
 }
 
@@ -74,6 +76,8 @@ export function judgeInspection(r: Inspection | null | undefined): QualityVerdic
   const short = Math.min(r.width || 0, r.height || 0);
   if (r.isImage) {
     if (short && short < QUALITY.minPhotoShortSide) return { skip: `Low quality: only ${r.width}x${r.height}. Use the original photo.`, notes };
+    if (r.measured && r.brightness != null && r.brightness < 35) return { skip: "Low quality: too dark.", notes };
+    if (r.measured && r.sharpness != null && r.sharpness < 60) return { skip: "Low quality: out of focus or blurry.", notes };
     return { skip: null, notes };
   }
   // Already edited first: that reason matters more to staff than the size.
@@ -107,5 +111,5 @@ export function judgeInspection(r: Inspection | null | undefined): QualityVerdic
 export function describeInspection(r: Inspection): string {
   if (r.isImage) return `${r.width}x${r.height} photo`;
   const a = r.audio?.loudness != null ? `, sound ${r.audio.loudness} LUFS` : "";
-  return `${r.width}x${r.height} ${Math.round(r.fps ?? 0)}fps ${Math.round(r.duration)}s, ${r.cuts ?? 0} cuts${a}${r.cameraTags ? ", camera original" : ""}`;
+  return `${r.width}x${r.height} ${Math.round(r.fps ?? 0)}fps ${Math.round(r.duration)}s, ${r.cuts ?? 0} cuts${a}${r.cameraTags ? ", camera metadata" : ""}`;
 }

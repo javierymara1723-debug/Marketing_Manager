@@ -3,8 +3,9 @@
 // (Facebook's Groups API is gone since 2024, Reddit closed new API access in Oct 2026, Nextdoor allows
 // promotion only from a Business Page). So the Studio finds conversations and writes the reply, and a
 // person pastes it in. Everything here is pure: no network, no clock.
-import { checkBody, withoutRoofClimbing, type Language, type Violation } from "./rules.ts";
+import { checkBody, PHONE, withoutRoofClimbing, type Language, type Violation } from "./rules.ts";
 import { applySpanishGlossary } from "./glossary.ts";
+import { langFromText } from "./planner.ts";
 
 export const CHANNELS = ["facebook_group", "nextdoor", "reddit", "instagram", "other"] as const;
 export type Channel = (typeof CHANNELS)[number];
@@ -159,6 +160,28 @@ export function replyPrompt(input: { text: string; channel: Channel; note?: stri
 }
 
 export interface ReplyDraft { worthReplying: boolean; why: string; language: Language; reply: string }
+
+export function neighborhoodReply(input: { text: string; note?: string }): ReplyDraft {
+  const text = input.text.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
+  const language = /\b(?:goteras?|techero[s]?|techos?|granizo|canaletas?|busco)\b/.test(text) ? "es" : langFromText(input.text);
+  if (/\b(?:no (?:business|commercial|promotional) (?:posts|replies|advertising)|advertising (?:is )?prohibited|sin publicidad|no promociones)\b/i.test(`${input.text} ${input.note ?? ""}`))
+    return { worthReplying: false, why: "The group discourages business replies.", language, reply: "" };
+  if (!looksRelevant(input.text) || /\b(?:scam|lawsuit|rip[- ]?off|estafa|demanda|hiring|busco empleo)\b/.test(text))
+    return { worthReplying: false, why: "This post does not call for a roofing reply.", language, reply: "" };
+
+  const offersHelp = /\b(?:recommend\w*|roofer|estimat\w*|quote|inspect\w*|look for|looking for|busco|techero[s]?|recomiend\w*|cotiz\w*|inspecci\w*|presupuesto)\b/.test(text);
+  const roofLeak = /\b(?:leak\w*|stain\w*|goteras?|humedad|manchas?)\b/.test(text);
+  const recentStorm = /\b(?:hail|storm|wind|granizo|tormenta|viento)\b/.test(text);
+  const tips = {
+    leak: { en: "Take photos of stains you can see from inside and note when they first appeared.", es: "Toma fotos de las manchas que ves desde adentro y anota cuándo aparecieron." },
+    storm: { en: "From the ground, look for loose shingles or debris. Photos can help document what changed after the storm.", es: "Desde el suelo, fíjate si hay tejas sueltas o escombros. Las fotos ayudan a documentar lo que cambió después de la tormenta." },
+    general: { en: "Ask the roofer to show you photos of what they find and explain which work they recommend.", es: "Pídele al techero que te muestre fotos de lo que encontró y te explique qué trabajo recomienda." },
+  };
+  const tip = (roofLeak ? tips.leak : recentStorm ? tips.storm : tips.general)[language];
+  const intro = language === "es" ? "Soy de Marva Roofing en Edinburg." : "I'm with Marva Roofing in Edinburg.";
+  const offer = language === "es" ? `Si quieres una inspección gratis, llama al ${PHONE}.` : `If you'd like a free inspection, call ${PHONE}.`;
+  return { worthReplying: true, why: "A roofing tip fits this conversation.", language, reply: [tip, intro, offersHelp ? offer : ""].filter(Boolean).join(" ") };
+}
 
 /** Glossary fix plus the same insurance, link and phone checks as every Marva post. */
 export function finishReply(d: ReplyDraft): { reply: string; problems: Violation[] } {

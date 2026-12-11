@@ -1,0 +1,39 @@
+import { TIMEZONE } from "./planner.ts";
+import type { Language } from "./rules.ts";
+import type { MediaKind } from "./types.ts";
+
+export type HookStyle = "question" | "common_mistake" | "fact" | "observation" | "other";
+
+export interface ReelRenderRecipe {
+  hookStyle: HookStyle | null;
+  durationSeconds: number;
+  cutCount: number;
+  openingShot: { mediaId: string | null; kind: MediaKind | null; start: number } | null;
+  musicTrack: string | null;
+  voice: string | null;
+}
+
+export interface ReelRecipe extends ReelRenderRecipe {
+  angle: string | null;
+  language: Language;
+  roofSystem: string | null;
+  /** Scheduled time in the Valley, as HH:mm. */
+  postingSlot: string | null;
+}
+
+export function hookStyleOf(text: string): HookStyle | null {
+  const first = text.trim().split(/(?<=[.!?])\s|\n/, 1)[0] ?? "";
+  if (!first) return null;
+  if (/[¿?]/.test(first)) return "question";
+  const plain = first.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+  if (/\b(mistake|wrong|error|equivocacion|evita|avoid|never|nunca)\b/.test(plain)) return "common_mistake";
+  if (/\b(did you know|sabias que|dato|fact|every|cada)\b|\d/.test(plain)) return "fact";
+  if (/\b(here|this|watch|notice|look|aqui|asi|este|esta|mira|fijate)\b/.test(plain)) return "observation";
+  return "other";
+}
+
+const clock = new Intl.DateTimeFormat("en-GB", { timeZone: TIMEZONE, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+export function reelPostingSlot(iso: string | null): string | null {
+  const time = Date.parse(iso ?? "");
+  return Number.isFinite(time) ? clock.format(time) : null;
+}

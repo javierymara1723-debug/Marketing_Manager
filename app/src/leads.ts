@@ -2,7 +2,7 @@
 // platform and topic, and Autopilot can favor the roof systems that bring leads.
 // The CRM subscriber secret comes from CRM_EVENTS_SECRET, or is pasted once on the What's working page.
 import type { Repository } from "./db/repository.ts";
-import { CrmEventError, leadFromEvent, leadsByTopic, summarizeLeads, verifyCrmEvent, type Lead, type LeadSummary } from "./domain/leads.ts";
+import { CrmEventError, leadFromEvent, leadsByTopic, reelPostOfCampaign, summarizeLeads, verifyCrmEvent, type Lead, type LeadSummary } from "./domain/leads.ts";
 import type { Topic } from "./domain/planner.ts";
 
 export const LEADS_KEY = "crm_leads";
@@ -59,6 +59,13 @@ export class Leads {
     const run = this.chain.then(async () => {
       const all = await this.list();
       if (all.some((l) => l.id === lead.id)) return false;
+      const postId = reelPostOfCampaign(lead.utmCampaign);
+      const platform = lead.utmSource === "facebook" ? "facebook_reel" : lead.utmSource === "youtube" ? "youtube_short" : null;
+      if (postId && platform && lead.utmMedium === "social") {
+        const post = await this.d.repo.getPost(postId);
+        if (post?.platform === platform && post.mediaRef?.startsWith("job:") &&
+            ["sending", "scheduled", "published"].includes(post.status)) lead.postId = post.id;
+      }
       await this.d.repo.setSetting(LEADS_KEY, [lead, ...all].slice(0, KEEP_LEADS), "crm");
       return true;
     });
@@ -83,7 +90,8 @@ export class Leads {
     return summarizeLeads(await this.list(), this.now(), days, Boolean(await this.secret()));
   }
 
-  async byTopic(days = 28): Promise<Partial<Record<Topic, number>>> {
-    return leadsByTopic(await this.list(), this.now(), days);
+  async byTopic(days = 28, { unattributedOnly = false } = {}): Promise<Partial<Record<Topic, number>>> {
+    const leads = await this.list();
+    return leadsByTopic(unattributedOnly ? leads.filter((l) => !l.postId) : leads, this.now(), days);
   }
 }

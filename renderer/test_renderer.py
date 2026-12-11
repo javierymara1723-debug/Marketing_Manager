@@ -92,6 +92,30 @@ class RendererTest(unittest.TestCase):
         with self.assertRaises(R.PlanError):
             R.validate_plan({"clips": [{"sourceId": sid, "end": 2}], "captions": [{"text": "x", "start": 1, "end": 5}]}, ok)
 
+    def test_moments_score_the_full_video_and_cache_the_result(self):
+        path = self.tmp / "dark-then-action.mp4"
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=black:s=180x320:r=24:d=2",
+                        "-f", "lavfi", "-i", "testsrc2=s=180x320:r=24:d=2",
+                        "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[out]", "-map", "[out]", "-c:v", "libx264", str(path)],
+                       check=True)
+        status, uploaded = self.c.upload(path)
+        self.assertEqual(status, 201, uploaded)
+        sid = uploaded["sourceId"]
+        body = json.dumps({"sourceId": sid}).encode()
+        self.assertEqual(self.c.req("POST", "/moments", body, headers={"X-Marva-Signature": "nope"})[0], 401)
+        status, report = self.c.req("POST", "/moments", body)
+        self.assertEqual(status, 200)
+        moments = report["moments"]
+        self.assertEqual([m["second"] for m in moments], [0, 1, 2, 3])
+        self.assertGreater(moments[-1]["quality"], moments[0]["quality"])
+        self.assertGreater(moments[-1]["action"], moments[0]["action"])
+        cached = self.r.store.q("SELECT scores FROM source_moments WHERE id=?", (sid,))
+        self.assertEqual(json.loads(cached[0][0]), moments)
+        self.assertEqual(self.c.req("POST", "/moments", body), (200, report))
+        self.r.delete(sources=[sid])
+        self.assertEqual(self.r.store.q("SELECT scores FROM source_moments WHERE id=?", (sid,)), [])
+        self.assertEqual(self.c.req("POST", "/moments", body)[0], 404)
+
     def test_full_reel_photo_and_two_videos(self):
         v1, v2, img = self.media
         ids = []

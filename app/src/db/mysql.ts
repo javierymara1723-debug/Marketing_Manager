@@ -67,6 +67,8 @@ function toPost(r: RowDataPacket): Post {
     sitePath: r.site_path,
     hook: r.hook ?? "",
     title: r.title ?? "",
+    draftAngle: r.draft_angle ?? null,
+    reelRecipe: r.reel_recipe == null ? null : json(r.reel_recipe),
     text: r.text,
     violations: json(r.violations),
     mediaRef: r.media_ref,
@@ -87,13 +89,14 @@ const mediaCols = (m: MediaItem) => [
 ];
 const postCols = (p: Post) => [
   JSON.stringify(p.mediaIds), p.platform, p.language, p.status, p.body, p.topicTag, p.sitePath, p.hook, p.title,
+  p.draftAngle ?? null, p.reelRecipe ? JSON.stringify(p.reelRecipe) : null,
   p.text, JSON.stringify(p.violations), p.mediaRef, p.mediaUrl, p.scheduledFor, p.approvedBy, p.approvedAt,
   p.metricoolPostId, p.error, p.createdAt, p.updatedAt,
 ];
 const MEDIA_SET =
   "drive_file_id=?, name=?, kind=?, mime_type=?, status=?, score=?, description=?, roof_system=?, reject_reason=?, source_id=?, duration=?, created_at=?, updated_at=?";
 const POST_SET =
-  "media_ids=?, platform=?, language=?, status=?, body=?, topic_tag=?, site_path=?, hook=?, title=?, text=?, violations=?, media_ref=?, media_url=?, scheduled_for=?, approved_by=?, approved_at=?, metricool_post_id=?, error=?, created_at=?, updated_at=?";
+  "media_ids=?, platform=?, language=?, status=?, body=?, topic_tag=?, site_path=?, hook=?, title=?, draft_angle=?, reel_recipe=?, text=?, violations=?, media_ref=?, media_url=?, scheduled_for=?, approved_by=?, approved_at=?, metricool_post_id=?, error=?, created_at=?, updated_at=?";
 
 export class MysqlRepository implements Repository {
   private pool: Pool;
@@ -191,13 +194,13 @@ export class MysqlRepository implements Repository {
   async upsertStats(rows: StatRow[]) {
     for (const r of rows)
       await this.exec(
-        `INSERT INTO ss2_post_stats (network, network_id, kind, post_id, published_at, text, url, views, reach, likes, comments, shares, clicks, avg_watch_seconds, fetched_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        `INSERT INTO ss2_post_stats (network, network_id, kind, post_id, published_at, text, url, views, reach, likes, comments, shares, clicks, avg_watch_seconds, watch_ratio, social_actions, fetched_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
          ON DUPLICATE KEY UPDATE kind=VALUES(kind), post_id=VALUES(post_id), published_at=VALUES(published_at), text=VALUES(text), url=VALUES(url),
            views=VALUES(views), reach=VALUES(reach), likes=VALUES(likes), comments=VALUES(comments), shares=VALUES(shares), clicks=VALUES(clicks),
-           avg_watch_seconds=VALUES(avg_watch_seconds), fetched_at=VALUES(fetched_at)`,
+           avg_watch_seconds=VALUES(avg_watch_seconds), watch_ratio=VALUES(watch_ratio), social_actions=VALUES(social_actions), fetched_at=VALUES(fetched_at)`,
         [r.network, r.networkId, r.kind, r.postId, r.publishedAt, r.text.slice(0, 5000), r.url?.slice(0, 1000) ?? null, r.views, r.reach, r.likes,
-          r.comments, r.shares, r.clicks, r.avgWatchSeconds, r.fetchedAt],
+          r.comments, r.shares, r.clicks, r.avgWatchSeconds, r.watchRatio ?? null, r.socialActions ?? null, r.fetchedAt],
       );
   }
   async listStats(sinceIso: string) {
@@ -206,7 +209,7 @@ export class MysqlRepository implements Repository {
     return rows.map((r): StatRow => ({
       network: r.network, kind: r.kind, networkId: r.network_id, postId: r.post_id, publishedAt: r.published_at, text: r.text, url: r.url,
       views: n(r.views), reach: n(r.reach), likes: n(r.likes), comments: n(r.comments), shares: n(r.shares), clicks: n(r.clicks),
-      avgWatchSeconds: n(r.avg_watch_seconds), fetchedAt: r.fetched_at,
+      avgWatchSeconds: n(r.avg_watch_seconds), watchRatio: n(r.watch_ratio), socialActions: n(r.social_actions), fetchedAt: r.fetched_at,
     }));
   }
 }

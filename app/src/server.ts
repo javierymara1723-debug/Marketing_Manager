@@ -1,9 +1,7 @@
 // Production wiring. All secrets come from Hostinger environment variables.
-import { ClaudeClient } from "./ai/claude.ts";
-import { vidiqCredits, vidiqHealth, VidiqClient, VidiqTitles, VidiqVoice } from "./integrations/vidiq.ts";
 import { KIT_FILES, ReelMaker } from "./reels/marvaReel.ts";
-import { ClaudeDraftWriter, ClaudeScriptWriter } from "./ai/drafts.ts";
-import { ClaudeMediaJudge } from "./ai/selection.ts";
+import { StudioDraftWriter } from "./ai/studioDrafts.ts";
+import { RulesMediaJudge } from "./ai/selection.ts";
 import { createPool, migrate, MysqlRepository } from "./db/mysql.ts";
 import { Studio } from "./domain/studio.ts";
 import { DriveClient } from "./integrations/drive.ts";
@@ -17,11 +15,10 @@ import { createMarvaSsoClient, ssoClientFor } from "./web/marvaSso.ts";
 import { ShortsFinisher } from "./shortsFinisher.ts";
 import { Leads } from "./leads.ts";
 import { SocialInquiries } from "./socialInquiries.ts";
-import { InquiryVerdict } from "./domain/socialInquiry.ts";
 import { Performance } from "./performance.ts";
 import { Autopilot } from "./autopilot.ts";
 import { LinkedInAutopilot } from "./linkedin.ts";
-import { Neighbors, claudeReplyWriter } from "./neighbors.ts";
+import { Neighbors } from "./neighbors.ts";
 import { NextdoorPoster } from "./nextdoor.ts";
 import { NWS_ALERTS_URL } from "./domain/storm.ts";
 import { Storage } from "./storage.ts";
@@ -37,7 +34,7 @@ function need(name: string): string {
 }
 
 const REQUIRED = [
-  "DB_USER", "DB_PASSWORD", "DB_NAME", "ANTHROPIC_API_KEY", "RENDERER_URL", "RENDERER_SECRET", "DRIVE_FOLDER_ID",
+  "DB_USER", "DB_PASSWORD", "DB_NAME", "RENDERER_URL", "RENDERER_SECRET", "DRIVE_FOLDER_ID",
   "GOOGLE_SERVICE_ACCOUNT_B64", "METRICOOL_TOKEN", "METRICOOL_USER_ID", "METRICOOL_BLOG_ID", "APP_USERS", "SESSION_SECRET",
 ];
 
@@ -69,12 +66,6 @@ async function checks(): Promise<Record<string, { ok: boolean; detail: string }>
   const e = process.env;
   if (e.METRICOOL_TOKEN && e.METRICOOL_USER_ID && e.METRICOOL_BLOG_ID)
     out.metricool = await new MetricoolClient({ token: e.METRICOOL_TOKEN, userId: e.METRICOOL_USER_ID, blogId: e.METRICOOL_BLOG_ID }).check();
-  if (e.ANTHROPIC_API_KEY) {
-    const { default: Anthropic } = await import("@anthropic-ai/sdk");
-    out.anthropic = await new Anthropic({ maxRetries: 0, timeout: 15_000 }).models
-      .retrieve("claude-opus-5-5")
-      .then(() => ({ ok: true, detail: "key works, model available" }), (err) => ({ ok: false, detail: String(err.message).slice(0, 200) }));
-  }
   if (e.GOOGLE_SERVICE_ACCOUNT_B64) out.drive = await checkDrive(e.GOOGLE_SERVICE_ACCOUNT_B64, e.DRIVE_FOLDER_ID);
   if (e.DB_USER && e.DB_PASSWORD && e.DB_NAME) {
     const pool = createPool();
@@ -105,31 +96,23 @@ export async function start() {
   await migrate(pool);
   const repo = new MysqlRepository(pool);
   const studio = new Studio(repo);
-  const claude = new ClaudeClient(); // reads ANTHROPIC_API_KEY
-  need("ANTHROPIC_API_KEY");
   const renderer = new RendererClient({ baseUrl: need("RENDERER_URL").replace(/\/$/, ""), secret: need("RENDERER_SECRET") });
   const drive = new DriveClient(JSON.parse(need("GOOGLE_SERVICE_ACCOUNT_B64").trim().startsWith("{") ? need("GOOGLE_SERVICE_ACCOUNT_B64") : Buffer.from(need("GOOGLE_SERVICE_ACCOUNT_B64").trim(), "base64").toString()));
-  // Approved-style reels need vidIQ for the voice; without the key, reels use the simple cut.
-  const reels = process.env.VIDIQ_API_KEY
-    ? new ReelMaker({
-        drive, renderer,
-        voice: new VidiqVoice(new VidiqClient(process.env.VIDIQ_API_KEY)),
-        writer: new ClaudeScriptWriter(claude),
-        settings: { get: (k) => repo.getSetting(k), set: (k, v) => repo.setSetting(k, v, "system") },
-      })
-    : undefined;
+  const reels = new ReelMaker({
+    drive, renderer,
+    settings: { get: (k) => repo.getSetting(k), set: (k, v) => repo.setSetting(k, v, "system") },
+  });
   const metricool = new MetricoolClient({ token: need("METRICOOL_TOKEN"), userId: need("METRICOOL_USER_ID"), blogId: need("METRICOOL_BLOG_ID") });
   const pipeline = new Pipeline({
     reels,
-    titles: process.env.VIDIQ_API_KEY ? new VidiqTitles(new VidiqClient(process.env.VIDIQ_API_KEY)) : undefined,
     analyzePerDay: Number(process.env.ANALYZE_PER_DAY ?? 30),
     studio,
     repo,
     folderId: need("DRIVE_FOLDER_ID").trim(),
     drive,
     renderer,
-    judge: new ClaudeMediaJudge(claude),
-    writer: new ClaudeDraftWriter(claude),
+    judge: new RulesMediaJudge(),
+    writer: new StudioDraftWriter(),
     metricool,
     log: (m) => console.log(`[pipeline] ${m}`),
   });
@@ -140,19 +123,18 @@ export async function start() {
     ? { clientId: e.YOUTUBE_CLIENT_ID.trim(), clientSecret: e.YOUTUBE_CLIENT_SECRET.trim(), redirectUri: `${(e.PUBLIC_URL ?? "https://studio-staging.marvaroofing.com").replace(/\/$/, "")}/youtube/callback` }
     : null;
   const finisher = new ShortsFinisher({ repo, oauth, secret: need("SESSION_SECRET"), log: (m) => console.log(`[youtube] ${m}`) });
-  const performance = new Performance({ repo, metricool, log: (m) => console.log(`[results] ${m}`) });
   const leads = new Leads({ repo, envSecret: e.CRM_EVENTS_SECRET, envSubscriberId: e.CRM_SUBSCRIBER_ID, log: (m) => console.log(`[leads] ${m}`) });
+  const performance = new Performance({ repo, metricool, leads: () => leads.list(), log: (m) => console.log(`[results] ${m}`) });
   // YouTube comments that ask for a quote become CRM leads (nothing is posted or replied).
   const inquiries = new SocialInquiries({
     repo, oauth, secret: need("SESSION_SECRET"),
     credentials: () => leads.crmCredentials(),
-    classify: (system, prompt) => claude.structured({ system, prompt, schema: InquiryVerdict, maxTokens: 2000, effort: "low" }),
     log: (m) => console.log(`[inquiries] ${m}`),
   });
   const autopilot = new Autopilot({
     repo, pipeline, planner,
     results: () => performance.view(28).then((r) => r.groups.topic),
-    leadsByTopic: () => leads.byTopic(28),
+    leadsByTopic: () => leads.byTopic(28, { unattributedOnly: true }),
     // Storm days: NWS active warnings for Hidalgo, Cameron, Willacy and Starr counties (free, no key; NWS asks for a User-Agent).
     alerts: () => fetch(NWS_ALERTS_URL, { headers: { "User-Agent": "MarvaSocialStudio/2.0", Accept: "application/geo+json" }, signal: AbortSignal.timeout(15_000) })
       .then((r) => { if (!r.ok) throw new Error(`weather.gov ${r.status}`); return r.json(); }),
@@ -163,7 +145,7 @@ export async function start() {
     redirectUri: `${(process.env.PUBLIC_URL ?? "https://studio-staging.marvaroofing.com").replace(/\/$/, "")}/nextdoor/callback`,
     log: (m) => console.log(`[nextdoor] ${m}`),
   });
-  const neighbors = new Neighbors({ repo, writer: claudeReplyWriter(claude), log: (m) => console.log(`[neighbors] ${m}`) });
+  const neighbors = new Neighbors({ repo, log: (m) => console.log(`[neighbors] ${m}`) });
   const backup = new Backup({
     repo, oauth, secret: need("SESSION_SECRET"),
     video: async (ref) => {
@@ -176,13 +158,10 @@ export async function start() {
     log: (m) => console.log(`[backup] ${m}`),
   });
   const storage = new Storage({ repo, renderer, log: (m) => console.log(`[storage] ${m}`) });
-  // vidIQ balance read at most every 6 hours for the alerts.
-  let credits = { at: 0, n: null as number | null };
   const alerts = new Alerts({
     repo, secret: need("SESSION_SECRET"),
     log: (m) => console.log(`[alerts] ${m}`),
     snapshot: async () => {
-      if (Date.now() - credits.at > 6 * 3600e3) credits = { at: Date.now(), n: await vidiqCredits(e.VIDIQ_API_KEY) };
       const [posts, ap, yts, bk, disk, ld] = await Promise.all([
         repo.listPosts(),
         autopilot.view().catch(() => null),
@@ -192,8 +171,8 @@ export async function start() {
         leads.view(1).catch(() => null),
       ]);
       return {
-        now: Date.now(), posts, credits: credits.n,
-        autopilot: ap ? { on: ap.settings.on, days: ap.days, stock: ap.stock } : null,
+        now: Date.now(), posts, credits: null,
+        autopilot: ap ? { on: ap.settings.on, reelsPerDay: ap.settings.reelsPerDay, days: ap.days, stock: ap.stock } : null,
         youtube: yts && yts.configured ? { connected: yts.connected, lastRun: yts.lastRun } : null,
         backup: bk && bk.configured ? { connected: bk.connected, waiting: bk.waiting, last: bk.last } : null,
         disk: disk?.disk ? { percent: disk.disk.percent, limitPercent: disk.settings.limitPercent, alarmPercent: ALARM_PERCENT } : null,
@@ -222,11 +201,11 @@ export async function start() {
       const r = await fetch(`${need("RENDERER_URL").replace(/\/$/, "")}/health`, { signal: AbortSignal.timeout(10_000) })
         .then((x) => x.json() as Promise<{ version?: number; features?: string[] }>)
         .then((j) => (j.version !== 2 ? { ok: false, detail: "old renderer answering; v2 not installed yet" }
+          : j.features?.includes("moments") ? { ok: true, detail: "renderer v2 with shot scoring, quality checks, and disk cleanup" }
           : j.features?.includes("storage") ? { ok: true, detail: "renderer v2 with quality checks and disk cleanup" }
           : j.features?.includes("inspect") ? { ok: true, detail: "renderer v2 with quality checks" }
           : { ok: true, detail: "renderer v2; quality checks need the Dec 6 update (run the install command again)" }))
         .catch((err) => ({ ok: false, detail: String(err.message) }));
-      const vidiq = await vidiqHealth(process.env.VIDIQ_API_KEY);
       // Can the studio's Google account read George's intro/outro, logo and music? (Shared separately from the inbox.)
       const reelFiles = await Promise.all([
         drive.listAudio(KIT_FILES.musicFolder).then((t) => t.length),
@@ -243,7 +222,7 @@ export async function start() {
         : nets.includes("instagram")
           ? { ok: true, detail: "connected in Metricool; Instagram posts and reels are on" }
           : { ok: false, detail: `not connected in Metricool (connected: ${nets.join(", ") || "none"}); Instagram is off` };
-      return { ...out, renderer: r, vidiq, reelFiles, instagram };
+      return { ...out, renderer: r, reelFiles, instagram };
     },
   });
   const port = Number(process.env.PORT ?? 3000);

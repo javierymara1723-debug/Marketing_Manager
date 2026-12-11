@@ -356,7 +356,6 @@ async function autopilotView() {
       $("div", { style: "display:flex;gap:16px;flex-wrap:wrap" },
         $("label", {}, "Roof systems a day ", $("select", { onchange: setNum("topicsPerDay") }, [1, 2, 3, 4, 5].map((n) => $("option", { value: n, selected: n === s.topicsPerDay }, n)))),
         $("label", {}, "Of those, as reels ", $("select", { onchange: setNum("reelsPerDay") }, [0, 1, 2, 3, 4, 5].filter((n) => n <= s.topicsPerDay).map((n) => $("option", { value: n, selected: n === s.reelsPerDay }, n))))),
-      $("p", { class: "muted small" }, `Each reel costs about 30 vidIQ credits per language, so ${s.reelsPerDay} a day is about ${s.reelsPerDay * 60} credits a day.`),
       $("label", {}, $("input", { type: "checkbox", checked: s.showcase, onchange: async (e) => { try { await api("PUT", "/api/autopilot", { showcase: e.target.checked }); toast("Saved. It counts from the next day autopilot makes."); } catch (err) { toast(err.message); } show(true); } }),
         " Instagram showcase: one extra Instagram post a day with the best finished shingle, metal or commercial roof photos. It takes turns: a photo post, then a photo reel with voice and music (about 30 credits)."),
     ),
@@ -449,7 +448,7 @@ function alertsCard(a) {
       $("li", {}, "Send from: any mailbox in your Office 365. A free shared mailbox such as alerts@ works (Microsoft 365 admin center, Teams & groups, Shared mailboxes, Add a shared mailbox)."),
       $("li", {}, "Click Save here, then Send a test email.")));
   return $("div", { class: "card" }, $("h3", {}, "Alert emails"),
-    $("p", { class: "small" }, "The Studio emails you right away when something needs a person (posts that didn't send, YouTube or Google Drive signed out, the video disk full, vidIQ credits low), and sends a short summary every morning at 7 AM: what went out yesterday, what's planned today, which roof systems are running out of footage."),
+    $("p", { class: "small" }, "The Studio emails you right away when something needs a person (posts that didn't send, YouTube or Google Drive signed out, or the video disk full), and sends a short summary every morning at 7 AM: what went out yesterday, what's planned today, which roof systems are running out of footage."),
     $("label", {}, "Send alerts to (up to 5, separated by commas)", to),
     $("div", { style: "display:flex;gap:16px;flex-wrap:wrap;margin:8px 0" },
       $("label", {}, $("input", { type: "radio", name: "via", checked: o365, onchange: () => pick("office365") }), " Send through Office 365"),
@@ -653,12 +652,11 @@ async function neighborsView() {
 }
 
 // ---------------------------------------------------------------- what's working
-// Each post's numbers (from Metricool), compared with a typical post on the same platform, so the
-// office can see what to make more and less of. 1.0x = typical.
+// Social performance from Metricool and reel-attributed leads from Marva CRM.
 async function resultsView() {
   S.resDays = S.resDays || 28;
   const [r, L, Q] = await Promise.all([api("GET", `/api/results?days=${S.resDays}`), api("GET", `/api/leads?days=${S.resDays}`).catch(() => null), api("GET", "/api/social-inquiries").catch(() => null)]);
-  const x = (n) => (n >= 1 ? `${Math.round(n * 10) / 10}×` : `${Math.round(n * 100)}%`);
+  const points = (n) => n.toLocaleString(undefined, { maximumFractionDigits: 2 });
   const refresh = async (e) => {
     e.target.disabled = true;
     try { const out = await api("POST", "/api/results/refresh"); toast(out.errors?.length ? `Updated ${out.saved}. Problems: ${out.errors.join(" ")}` : `Updated ${out.saved} posts.`); } catch (err) { toast(err.message); }
@@ -668,12 +666,13 @@ async function resultsView() {
     groups.map((g) => $("div", { class: "bar" },
       $("span", {}, g.label, $("span", { class: "muted small" }, ` · ${g.posts}`)),
       $("div", { class: "track" }, $("div", { class: "fill" + (g.score < 0.8 ? " low" : ""), style: `width:${Math.min(100, Math.round(g.score / 3 * 100))}%` })),
-      $("b", {}, x(g.score))))) : null;
+      $("b", {}, points(g.score))))) : null;
   const list = (title, items) => items.length ? $("div", { class: "card" }, $("h3", {}, title),
-    $("table", {}, $("tr", {}, $("th", {}, "Post"), $("th", {}, "Where"), $("th", { class: "n" }, "Views"), $("th", { class: "n" }, "vs typical")),
+    $("table", {}, $("tr", {}, $("th", {}, "Post"), $("th", {}, "Where"), $("th", { class: "n" }, "Views"), $("th", { class: "n" }, "Avg. watched"), $("th", { class: "n" }, "Leads"), $("th", { class: "n" }, "Score")),
       items.map((i) => $("tr", {},
         $("td", {}, i.url ? $("a", { href: i.url, target: "_blank", rel: "noopener" }, i.text) : i.text, $("div", { class: "muted small" }, `${i.when ? fmtWhen(i.when) : ""}${i.fromStudio ? " · Studio" : ""}`)),
-        $("td", {}, i.where), $("td", { class: "n" }, i.views ?? "–"), $("td", { class: "n" }, x(i.score)))))) : null;
+        $("td", {}, i.where), $("td", { class: "n" }, i.views ?? "–"), $("td", { class: "n" }, i.watchRatio == null ? "–" : `${Math.round(i.watchRatio * 100)}%`),
+        $("td", { class: "n" }, i.leads), $("td", { class: "n" }, points(i.score)))))) : null;
   const t = r.volumeTest;
   const change = (a, b) => (a ? `${b >= a ? "+" : ""}${Math.round((b - a) / a * 100)}%` : "–");
   return $("div", { class: "res" },
@@ -682,9 +681,10 @@ async function resultsView() {
       $("select", { onchange: (e) => { S.resDays = Number(e.target.value); show(true); } },
         [14, 28, 60, 90].map((d) => $("option", { value: d, selected: d === S.resDays }, `Last ${d} days`))),
       $("button", { class: "btn small", onclick: refresh }, "Get the newest numbers")),
-    $("p", { class: "muted small" }, `Numbers from Metricool for Facebook, TikTok and YouTube. Each post is compared with a typical post on the same platform: 1× is typical, 2× is twice the views. Posts younger than 3 days are still growing and aren't compared yet. ${r.lastRun?.at ? `Last read ${fmtWhen(r.lastRun.at)}.` : "Not read yet."}`),
+    $("p", { class: "muted small" }, `Metricool supplies Facebook, Instagram, TikTok, and YouTube metrics. The score compares views, share watched, comments, and shares with similar posts on the same platform. Each CRM lead traced to a reel adds 20 points. Posts enter comparisons after 3 days. ${r.lastRun?.at ? `Last read ${fmtWhen(r.lastRun.at)}.` : "Not read yet."}`),
     r.lastRun?.errors?.length ? $("p", { class: "error small" }, `Couldn't read: ${r.lastRun.errors.join(" · ")}`) : null,
     leadsCard(L),
+    list("Reels that brought leads", r.leadReels ?? []),
     inquiriesCard(Q),
     $("div", { class: "card" }, $("h3", {}, "What to do"),
       r.findings.map((f) => $("div", { class: "finding" }, $("span", { class: "tag " + (f.kind === "more" ? "ok" : f.kind === "less" ? "warn" : "") }, f.kind === "more" ? "More" : f.kind === "less" ? "Less" : "Note"), $("span", {}, f.text)))),
@@ -727,7 +727,7 @@ function leadsCard(L) {
   return $("div", { class: "card" }, $("h3", {}, `Leads from Marva CRM: ${L.total} in ${L.days} days`, $("span", { class: "muted small" }, ` · ${L.social} from social`)),
     L.total ? rows(L.bySource) : $("p", { class: "muted" }, "No new leads in this period yet."),
     L.byTopic.length ? [$("h3", { style: "margin-top:12px" }, "Leads by roof system"), rows(L.byTopic),
-      $("p", { class: "muted small" }, "From people who clicked a Studio link. Autopilot puts these roof systems first: one lead counts as much as a typical post's views.")] : null,
+      $("p", { class: "muted small" }, "These leads came through Studio links. Autopilot uses roof-system attribution when the CRM has only the topic.")] : null,
     $("p", { class: "muted small" }, "Phone calls that don't say where they saw us are counted under the receptionist or the office, not a platform."));
 }
 
@@ -764,7 +764,7 @@ function askReason(title = "Why not use it?") {
 }
 const dontUse = async (id) => { const reason = await askReason(); if (!reason) return false; await api("POST", `/api/media/${id}/override`, { keep: false, reason: "Don't use: " + reason }); return true; };
 
-// Upload from the computer: each file goes up as is; Claude checks it like a Drive file.
+// Upload the original file and check it like a Drive file.
 async function uploadFiles(files, onEach) {
   for (const f of files) {
     if (!/^(image|video)\//.test(f.type)) { toast(`${f.name} is not a photo or video.`); continue; }
@@ -780,7 +780,7 @@ const uploadBox = (onEach, done) => {
   const input = $("input", { type: "file", accept: "image/*,video/*", multiple: true, style: "display:none", onchange: async () => { await uploadFiles([...input.files], onEach); input.value = ""; done(); } });
   return $("div", { class: "card upload" }, input,
     $("button", { class: "btn", onclick: () => input.click() }, "⬆ Upload from your computer"),
-    $("span", { class: "muted small" }, "Raw photos or videos only: no music, captions or logos. Claude checks each one in about a minute."));
+    $("span", { class: "muted small" }, "Upload raw photos and videos without added music, captions, or logos."));
 };
 const thumbOf = (mediaId) => $("img", { src: `/api/media/${mediaId}/thumb`, alt: "", loading: "lazy", onerror: (e) => e.target.replaceWith($("div", { class: "ph" })) });
 const platformName = (id) => (S.meta.platforms.find((p) => p.id === id) || {}).label || id;
@@ -794,7 +794,7 @@ const statusTag = (p) => {
 function postRow(p, action, meta = false) {
   return $("div", { class: "card item" }, thumbOf(p.mediaIds[0]),
     $("div", { class: "body" }, $("div", {}, $("strong", {}, platformName(p.platform)), " ", $("span", { class: "tag" }, LANGS[p.language]), statusTag(p)),
-      $("p", { class: "muted small" }, p.error || p.body || "Claude is writing..."),
+      $("p", { class: "muted small" }, p.error || p.body || "The Studio is drafting..."),
       meta && $("p", { class: "muted small" }, `Made ${fmtWhen(p.createdAt)}${p.approvedBy ? ` · approved by ${p.approvedBy}` : ""}${p.scheduledFor ? ` · was set for ${fmtWhen(p.scheduledFor)}` : ""}`)),
     action);
 }
@@ -862,7 +862,7 @@ async function homeView() {
     $("div", { class: "card hero" },
       $("div", { class: "txt" },
         $("h1", {}, "Make a post"),
-        $("p", { class: "muted" }, "Pick photos, choose where it goes, check the words, and approve. Claude writes it in English and Spanish and follows the posting rules."),
+        $("p", { class: "muted" }, "Pick photos, choose where it goes, check the words, and approve. The Studio drafts English and Spanish captions using Marva’s posting rules."),
         $("div", { class: "steps-mini" }, ["Pick photos", "Choose where", "Check it", "Approve"].map((t, i) => $("span", {}, $("b", {}, i + 1), t)))),
       $("button", { class: "btn primary big", onclick: start }, "Start a new post →")),
     trouble.length > 0 && $("div", { class: "section" }, $("div", { class: "row" }, $("h2", {}, "Needs attention"), $("span", { class: "sp" }),
@@ -875,7 +875,7 @@ async function homeView() {
       batches.size === 0 ? $("div", { class: "card empty" }, "Nothing waiting. Start a new post above.")
         : $("div", { class: "list" }, [...batches.values()].map((group) => $("div", { class: "card item" }, thumbOf(group[0].mediaIds[0]),
             $("div", { class: "body" }, $("strong", {}, `${group.length} post${group.length > 1 ? "s" : ""}: `, [...new Set(group.map((x) => platformName(x.platform)))].join(", ")),
-              $("p", { class: "muted small" }, group[0].body || "Claude is writing...")),
+              $("p", { class: "muted small" }, group[0].body || "The Studio is drafting...")),
             $("button", { class: "btn primary", onclick: () => openBatch(group) }, "Check and approve"))))),
     planned.length > 0 && $("div", { class: "section" }, $("h2", {}, "In the posting plan"),
       $("div", { class: "card item" }, $("div", { class: "body" }, $("strong", {}, `${planned.length} post${planned.length === 1 ? "" : "s"} have a time slot and wait to be sent`),
@@ -911,7 +911,7 @@ async function step1() {
   const w = W();
   // One per group of look-alikes; the best of each group is shown.
   const media = await api("GET", "/api/media/pickable");
-  // Uploads Claude has finished checking are picked for you; ones still being checked are polled.
+  // Uploads the Studio has finished checking are picked for you; ones still being checked are polled.
   w.uploads = w.uploads || [];
   let checking = 0;
   if (w.uploads.length) {
@@ -921,7 +921,7 @@ async function step1() {
       if (!m || ["new", "analyzing"].includes(m.status)) { checking++; continue; }
       w.uploads.splice(w.uploads.indexOf(id), 1);
       if (m.status === "selected") { if (!w.mediaIds.includes(id) && w.mediaIds.length < 12) w.mediaIds.push(id); if (!media.some((x) => x.id === id)) media.unshift({ ...m, similar: 0 }); }
-      else toast(`${m.name}: ${m.rejectReason || "Claude couldn't use it."}`);
+      else toast(`${m.name}: ${m.rejectReason || "The Studio could not use it."}`);
     }
     if (checking) poller = setInterval(() => show(true), 6000);
   }
@@ -948,11 +948,11 @@ async function step1() {
   refresh(); setTimeout(sync);
   const filt = (id, label) => $("button", { class: "chip", "aria-pressed": String(w.filter === id), onclick: () => { w.filter = id; rerender(); } }, label);
   return [
-    $("div", { class: "step-head" }, $("h1", {}, "Which photos or videos?"), $("p", {}, "Claude picked these from the Drive folder as good to post. Look-alikes and anything already posted are hidden, so you see each shot once. Tap to choose; the order you tap is the order they play. Tap ✕ on anything with music, captions or a logo so it's never used.")),
+    $("div", { class: "step-head" }, $("h1", {}, "Which photos or videos?"), $("p", {}, "These photos and videos are ready for posts. Look-alikes and anything already posted are hidden, so you see each shot once. Tap to choose; the order you tap is the order they play. Tap ✕ on anything with music, captions or a logo so it's never used.")),
     uploadBox((m) => { w.uploads = w.uploads || []; if (!w.uploads.includes(m.id)) w.uploads.push(m.id); }, () => rerender()),
-    checking > 0 && $("div", { class: "card empty" }, `Claude is checking ${checking} upload${checking > 1 ? "s" : ""}. ${checking > 1 ? "They" : "It"} will show up here and be picked for you.`),
+    checking > 0 && $("div", { class: "card empty" }, `The Studio is checking ${checking} upload${checking > 1 ? "s" : ""}. ${checking > 1 ? "They" : "It"} will show up here and be picked for you.`),
     $("div", { class: "chips" }, filt("all", `All (${media.length})`), filt("video", "Videos"), filt("photo", "Photos")),
-    media.length === 0 ? $("div", { class: "card empty" }, "No photos are ready yet. Claude is still going through the Drive folder. Check back in a few minutes.") : $("div", { class: "pics" }, cards),
+    media.length === 0 ? $("div", { class: "card empty" }, "No photos are ready yet. The Studio is still checking the Drive folder. Check back in a few minutes.") : $("div", { class: "pics" }, cards),
     footer(null, { label: "Next →", disabled: !w.mediaIds.length, note: count, onclick: () => {
       if (!w.platforms.length) {
         const enabled = S.meta.platforms.map((p) => p.id);
@@ -1001,7 +1001,7 @@ async function step2() {
   ];
 }
 
-// Step 3: check each post while Claude writes and the video is made
+// Step 3: check each post during drafting and rendering
 const blocked = (p) => p.violations.some((v) => v.severity === "block");
 const postReady = (pr) => pr && pr.post.status === "ready_for_review" && pr.media.state === "done" && !blocked(pr.post);
 const postState = (pr) => {
@@ -1028,7 +1028,7 @@ async function step3() {
   const pr = w.progress[w.postIds[w.active]];
   const busy = live.some((id) => postState(w.progress[id])[0] === "spin");
   const allReady = live.length > 0 && live.every((id) => postReady(w.progress[id]));
-  // Refresh while Claude works, but never while someone is typing or watching a video.
+  // Refresh while the Studio works, but never while someone is typing or watching a video.
   if (busy) poller = setInterval(() => {
     const a = document.activeElement;
     if (a?.tagName === "TEXTAREA" || a?.tagName === "INPUT" || [...document.querySelectorAll("video")].some((v) => !v.paused)) return;
@@ -1054,7 +1054,7 @@ function postEditor(pr, nextIdx) {
   const w = W();
   const isVideo = p.mediaRef ? p.mediaRef.startsWith("job:") : PLATFORM_IS_VIDEO(p.platform);
   const phone = $("div", { class: "phone" + (isVideo ? "" : " square") },
-    p.status === "drafting" ? $("div", { class: "wait" }, $("span", { class: "dot spin" }), "Claude is writing this post...")
+    p.status === "drafting" ? $("div", { class: "wait" }, $("span", { class: "dot spin" }), "The Studio is drafting this post...")
       : media.state === "failed" ? $("div", { class: "wait" }, "The video didn't come out. ", media.error || "", " ",
           $("button", { class: "btn", onclick: async (e) => {
             e.target.disabled = true;
@@ -1128,10 +1128,10 @@ async function step4() {
   const planIt = w.when === "plan";
   return [
     $("div", { class: "step-head" }, $("h1", {}, "When should it go out?"), $("p", {}, planIt
-      ? `You're approving ${live.length} post${live.length === 1 ? "" : "s"}. Claude puts English and Spanish into open time slots that keep the posting rules. Nothing goes to Metricool until you send it from the posting plan.`
+      ? `You're approving ${live.length} post${live.length === 1 ? "" : "s"}. The Studio puts English and Spanish posts in open slots according to Marva’s posting rules. Nothing goes to Metricool until you send it from the posting plan.`
       : `You're approving ${live.length} post${live.length === 1 ? "" : "s"}. They go to Metricool, which posts them at that time. Spanish goes out 30 minutes after English.`)),
     $("div", { class: "when" },
-      opt("plan", "Add to the posting plan", "Recommended: Claude picks the time slots"),
+      opt("plan", "Add to the posting plan", "The Studio picks available time slots"),
       opt("tomorrow_am", "Tomorrow morning", tmr(9)),
       opt("tomorrow_pm", "Tomorrow evening", tmr(18)),
       opt("custom", "Pick a day and time", "Your choice", custom),
@@ -1230,7 +1230,7 @@ async function planView() {
     } catch (x) { toast(x.message); }
     show(true);
   };
-  // Dropped on a day but not on a time: Claude picks that day's best free time.
+  // Dropped on a day but not on a time: the Studio picks an open time that follows the posting rules.
   const dropOnDay = async (it, day) => {
     S.pickup = null;
     if (day === dayOfIso(it.at)) return;
@@ -1308,7 +1308,7 @@ async function planView() {
           it.canMove && $("button", { class: "btn small primary", onclick: busy(async () => { const r = await api("POST", "/api/plan/move", { entry: it.entry }); toast(`Moved to ${fmtWhen(r.at)}.`); }) }, "Move it to an open slot")),
         (it.state === "planned" || it.state === "other") && $("div", { class: "row" },
           $("label", { class: "small muted" }, "Topic ",
-            $("select", { onchange: busy(async (sel) => { await api("POST", "/api/plan/topic", { piece: it.piece, topic: sel.value }); toast(it.state === "planned" ? "Topic changed. Claude placed it again." : "Topic saved."); }) },
+            $("select", { onchange: busy(async (sel) => { await api("POST", "/api/plan/topic", { piece: it.piece, topic: sel.value }); toast(it.state === "planned" ? "Topic changed. The Studio picked a new time." : "Topic saved."); }) },
               !it.topic && $("option", { value: "", selected: true, disabled: true }, "Pick one"),
               data.topics.map((t) => $("option", { value: t.id, selected: t.id === it.topic }, t.label)))),
           it.state === "planned" && $("button", { class: "btn small", onclick: busy(async () => { await api("POST", "/api/plan/remove", { piece: it.piece }); toast("Taken out of the plan. It's back under Waiting for your OK on Home."); }) }, "Take out of plan"))));
@@ -1330,15 +1330,15 @@ async function planView() {
   };
   return [
     $("div", { class: "step-head" }, $("h1", {}, "Posting plan"),
-      $("p", {}, "Every new post you approve lands here in an open time slot. Claude keeps English and Spanish apart, puts Spanish in reverse order, and never runs the same topic or the same footage back to back. Look it over, then send each day to Metricool.")),
+      $("p", {}, "Every new post you approve lands here in an open time slot. The Studio keeps English and Spanish apart, puts Spanish in reverse order, and never runs the same topic or the same footage back to back. Look it over, then send each day to Metricool.")),
     $("details", { class: "card legend" }, $("summary", {}, "What do the labels mean?"),
       $("ul", {},
         $("li", {}, $("b", {}, "Planned: "), "made in the Studio and approved. It has a time but isn't in Metricool until you press Send."),
         $("li", {}, $("b", {}, "In Metricool: "), "sent (by you or by Autopilot). Metricool posts it at that time. You can still drag it: the Studio moves it in Metricool too."),
-        $("li", {}, $("b", {}, "Made elsewhere: "), "already in Metricool from another tool or by hand. Claude plans around it. Set its topic so the spacing rules can see it."),
+        $("li", {}, $("b", {}, "Made elsewhere: "), "already in Metricool from another tool or by hand. The Studio plans around it. Set its topic so the spacing rules can see it."),
         $("li", {}, $("b", {}, "Open slot: "), "a free time. New posts you approve go into these."),
-        $("li", {}, $("b", {}, "Moving a post yourself: "), "drag it onto an open time, onto another post to swap them, or onto any other day (Claude picks that day's best free time), or press ⇅ Move and then tap an open time. If the new time breaks a rule, you'll see ⚠."),
-        $("li", {}, $("b", {}, "⚠ "), "two posts are too close, or the same topic runs back to back. Press Move it (or Fix spacing for the whole day) and Claude picks a better open slot."))),
+        $("li", {}, $("b", {}, "Moving a post yourself: "), "drag it onto an open time, onto another post to swap them, or onto any other day (the Studio picks an open time that follows the posting rules), or press ⇅ Move and then tap an open time. If the new time breaks a rule, you'll see ⚠."),
+        $("li", {}, $("b", {}, "⚠ "), "two posts are too close, or the same topic runs back to back. Press Move it (or Fix spacing for the whole day) and the Studio picks a better open slot."))),
     $("div", { class: "steps-mini", style: "margin-bottom:16px" }, ["Make posts (they land here)", "Look over each day", "Send to Metricool"].map((t, i) => $("span", {}, $("b", {}, i + 1), t))),
     S.pickup && $("div", { class: "pickup" }, $("span", {}, `Moving ${S.pickup.label}. Tap an open time below.`),
       $("button", { class: "btn small", onclick: () => { S.pickup = null; show(true); } }, "Cancel")),
@@ -1356,20 +1356,24 @@ async function planView() {
   ];
 }
 
-// ---------------------------------------------------------------- library: Claude's picks, with overrides
+// ---------------------------------------------------------------- library
 async function libraryView() {
   const lib = await api("GET", "/api/library");
   const items = lib.media;
   const f = S.libFilter || "selected";
   // Files whose post already went out are "Used" and leave the other lists.
-  const inF = (m, id) => id === "used" ? !!m.usedAt : !m.usedAt && (id === "all" || m.status === id || (id === "new" && m.status === "analyzing"));
+  const inF = (m, id) => id === "used" ? !!m.usedAt : !m.usedAt && (
+    id === "review" ? m.needsReview :
+    id === "rejected" ? m.status === "rejected" && !m.needsReview :
+    id === "all" || m.status === id || (id === "new" && m.status === "analyzing")
+  );
   const shown = items.filter((m) => inF(m, f));
   const n = (id) => items.filter((m) => inF(m, id)).length;
   const chip = (id, label) => $("button", { class: "chip", "aria-pressed": String(f === id), onclick: () => { S.libFilter = id; show(); } }, label);
   const act = (fn) => async (e) => { e.stopPropagation(); e.target.disabled = true; try { await fn(); show(); } catch (x) { toast(x.message); e.target.disabled = false; } };
   // Select mode: tick many files, then one action for all of them.
   const sel = S.libSel || (S.libSel = new Set());
-  const picking = !!S.libPicking;
+  const picking = !!S.libPicking && ["selected", "rejected"].includes(f);
   for (const id of [...sel]) if (!shown.some((m) => m.id === id)) sel.delete(id);
   const bulk = async (keep, reason) => {
     const ids = [...sel];
@@ -1384,17 +1388,19 @@ async function libraryView() {
     f !== "rejected" && $("button", { class: "btn primary big", disabled: !sel.size, onclick: async () => { const reason = await askReason(`Don't use these ${sel.size}?`); if (reason) await bulk(false, "Don't use: " + reason).catch((x) => toast(x.message)); } }, "Don't use"),
     f === "rejected" && $("button", { class: "btn primary big", disabled: !sel.size, onclick: () => bulk(true).catch((x) => toast(x.message)) }, "Use them anyway")));
   return [
-    $("div", { class: "step-head" }, $("h1", {}, "Photo library"), $("p", {}, "Everything from the Drive folder and your uploads. Claude sorts each file into good to post or skipped. If you disagree, change it here. Files in Drive are never deleted.")),
-    uploadBox(() => {}, () => { toast("Uploaded. Claude is checking it; look under Still sorting."); show(); }),
-    $("div", { class: "card upload" }, $("span", {}, "Claude checks up to"),
+    $("div", { class: "step-head" }, $("h1", {}, "Photo library"), $("p", {}, "The Studio checks uploads and Drive files for quality, duplicates, and signs of editing. Set or correct the roof-system labels here.")),
+    uploadBox(() => {}, () => { toast("Uploaded. Look under Still sorting."); show(); }),
+    $("div", { class: "card upload" }, $("span", {}, "The Studio checks up to"),
       $("select", { onchange: async (e) => { try { await api("PUT", "/api/settings/analyze-per-day", { perDay: Number(e.target.value) }); toast("Saved. Videos are checked first."); } catch (x) { toast(x.message); } } },
         lib.choices.map((c) => { const o = $("option", { value: c }, `${c} new files a day`); o.selected = c === lib.perDay; return o; })),
       $("span", { class: "muted small" }, `Videos go first. ${n("new")} still waiting.`)),
-    $("div", { class: "chips" }, chip("selected", `Good to post (${n("selected")})`), chip("used", `Used (${n("used")})`), chip("rejected", `Skipped (${n("rejected")})`), chip("new", `Still sorting (${n("new")})`),
+    $("div", { class: "chips" }, chip("selected", `Good to post (${n("selected")})`), chip("used", `Used (${n("used")})`),
+      (f === "review" || n("review") > 0) && chip("review", `Needs review (${n("review")})`), chip("rejected", `Skipped (${n("rejected")})`), chip("new", `Still sorting (${n("new")})`),
       n("failed") > 0 && chip("failed", `Couldn't open (${n("failed")})`),
       $("button", { class: "chip", onclick: async (e) => { e.target.disabled = true; e.target.textContent = "Checking..."; try { await api("POST", "/api/tick"); show(); } catch (x) { toast(x.message); } } }, "↻ Check Drive now"),
       ["selected", "rejected"].includes(f) && !picking && $("button", { class: "chip", onclick: () => { S.libPicking = true; show(true); } }, "☑ Select several")),
     picking && $("p", { class: "muted" }, "Tap files to tick them, then use the button at the bottom."),
+    f === "review" && $("p", { class: "muted" }, "Inspect the full original for edits, private details, and unsafe work before approving it for posts."),
     shown.length === 0 ? $("div", { class: "card empty" }, "Nothing here.") : $("div", { class: "pics" }, shown.slice(0, 300).map((m) => picking ? $("button", { class: "pic", "aria-pressed": String(sel.has(m.id)), onclick: (e) => {
         sel.has(m.id) ? sel.delete(m.id) : sel.add(m.id);
         const c = e.currentTarget; c.setAttribute("aria-pressed", String(sel.has(m.id))); c.querySelector(".num").textContent = sel.has(m.id) ? "✓" : "";
@@ -1409,7 +1415,16 @@ async function libraryView() {
       m.usedAt && $("span", { class: "top" }, "✓ Used " + new Date(m.usedAt).toLocaleDateString([], { month: "short", day: "numeric" })),
       $("div", { class: "cap" }, m.status === "rejected" ? (m.rejectReason || "Skipped") : m.status === "failed" ? `${m.name}: ${m.rejectReason || "couldn't open it"}` : (m.description || m.name)),
       $("div", { style: "padding:0 10px 10px" },
-        m.status === "rejected" && $("button", { class: "btn", onclick: act(() => api("POST", `/api/media/${m.id}/override`, { keep: true })) }, "Use it anyway"),
+        ["selected", "rejected"].includes(m.status) && $("label", { class: "small", style: "display:grid;gap:4px;margin-bottom:8px" }, "Roof system",
+          $("select", { onchange: (e) => {
+            const value = e.target.value || null;
+            act(() => api("PUT", `/api/media/${m.id}/roof-system`, { roofSystem: value }))(e);
+          } }, $("option", { value: "", selected: !m.roofSystem }, "Unlabeled"),
+          lib.roofSystems.map((s) => $("option", { value: s.id, selected: s.id === m.roofSystem }, s.label)))),
+        m.needsReview && m.driveFileId && !m.driveFileId.startsWith("upload:") && $("a", {
+          class: "btn", href: `https://drive.google.com/open?id=${encodeURIComponent(m.driveFileId)}`, target: "_blank", rel: "noopener",
+        }, "Open original in Drive"),
+        m.status === "rejected" && $("button", { class: "btn", onclick: act(() => api("POST", `/api/media/${m.id}/override`, { keep: true })) }, m.needsReview ? "Approve file" : "Use it anyway"),
         m.status === "selected" && !m.usedAt && $("button", { class: "btn", onclick: act(() => dontUse(m.id)) }, "Don't use"),
         m.status === "failed" && $("button", { class: "btn", onclick: act(() => api("POST", `/api/media/${m.id}/retry`)) }, "Try again"))))),
     shown.length > 300 && $("p", { class: "muted" }, `Showing 300 of ${shown.length}.`),
@@ -1426,7 +1441,7 @@ async function rulesView() {
     $("input", { class: "wide", type: "number", min, max, step, value: r[key], oninput: (e) => (r[key] = Number(e.target.value)) }));
   const txt = (key, label) => $("label", { style: "display:flex;flex-direction:column;gap:6px;flex:1;min-width:240px" }, $("strong", {}, label),
     $("input", { class: "wide", type: "text", maxlength: "60", value: r[key], oninput: (e) => (r[key] = e.target.value) }));
-  const guide = $("textarea", { class: "post", style: "min-height:320px", maxlength: "8000", value: r.writingGuide, oninput: (e) => (r.writingGuide = e.target.value) });
+  const guide = $("textarea", { class: "post", style: "min-height:320px", maxlength: "8000", value: r.writingGuide, oninput: (e) => (r.writingGuide = e.target.value), "aria-label": "Saved brand guide" });
   const cta = $("input", { type: "checkbox", checked: r.showCta, onchange: (e) => (r.showCta = e.target.checked), style: "width:20px;height:20px" });
   const save = async (e) => {
     e.target.disabled = true; e.target.textContent = "Saving...";
@@ -1434,16 +1449,18 @@ async function rulesView() {
     catch (x) { toast(x.message); e.target.disabled = false; e.target.textContent = "Save rules"; }
   };
   return [
-    $("div", { class: "step-head" }, $("h1", {}, "Reel rules"), $("p", {}, "How reels are cut and how Claude writes. Changes apply to the next posts you make. The insurance and honesty rules always apply on top of these and can't be turned off here.")),
-    $("div", { class: "group" }, $("h3", {}, "Marva posting rules (Claude follows these every time)"),
-      $("p", { class: "muted small", style: "margin:0 0 8px" }, "One rule per line. These came over from Marva Post Studio. Add, change or remove any line."), guide),
-    $("div", { class: "group" }, $("h3", {}, "Cutting the video"), $("div", { class: "tiles" },
-      num("maxSeconds", "Longest reel", "Seconds, 10 to 90", 10, 90),
-      num("clipSeconds", "Each video clip", "Seconds taken from each video", 2, 20, 0.5),
-      num("photoSeconds", "Each photo", "Seconds on screen", 1, 8, 0.5),
-      num("hookSeconds", "Opening hook", "Seconds the first line stays up", 1, 8, 0.5))),
-    $("div", { class: "group" }, $("h3", {}, "Ending line on the video"),
-      $("label", { class: "row", style: "margin-bottom:10px" }, cta, "Show an ending line in the last 3 seconds"),
+    $("div", { class: "step-head" }, $("h1", {}, "Reel rules"),
+      $("p", {}, "The Studio applies Marva’s posting and platform rules to every draft. Branded reels use the recorded intro and outro, music, and timed on-screen copy.")),
+    $("div", { class: "group" }, num("hookSeconds", "Opening hook", "Seconds to keep the hook visible after the intro", 1, 8, 0.5)),
+    $("details", { class: "group" }, $("summary", {}, "Saved brand guide"),
+      $("p", { class: "muted small" }, "Keep notes here for the team to use when reviewing captions."), guide),
+    $("details", { class: "group" }, $("summary", {}, "Simple-cut settings"),
+      $("p", { class: "muted small" }, "These controls apply to the simple edit. Branded reels use a fixed body length and the original recordings."),
+      $("div", { class: "tiles" },
+        num("maxSeconds", "Longest reel", "Seconds, 10 to 90", 10, 90),
+        num("clipSeconds", "Each video clip", "Seconds taken from each video", 2, 20, 0.5),
+        num("photoSeconds", "Each photo", "Seconds on screen", 1, 8, 0.5)),
+      $("label", { class: "row", style: "margin:10px 0" }, cta, "Show an ending line in the last 3 seconds"),
       $("div", { class: "row", style: "align-items:flex-end" }, txt("ctaEn", "English"), txt("ctaEs", "Español"))),
     footer({ label: "Reset to defaults", onclick: async () => { if (!confirm("Put every rule back to the defaults?")) return; try { await api("PUT", "/api/settings/reel-rules", defaults); toast("Back to the defaults."); show(); } catch (x) { toast(x.message); } } },
       { label: "Save rules", onclick: save }),

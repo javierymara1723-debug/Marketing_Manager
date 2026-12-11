@@ -24,10 +24,9 @@ Google Drive  ──►  app (Hostinger Node.js)  ──►  Metricool  ──�
 
 | Part | Where | Job |
 |---|---|---|
-| `app/` | Hostinger Node.js hosting, social.marvaroofing.com | Web app, database, Claude calls, Drive intake, Metricool sending |
-| `renderer/` | VPS `video.marvaroofing.com` | Turns approved clip plans into MP4s; serves finished files at unguessable URLs |
+| `app/` | Hostinger Node.js hosting, social.marvaroofing.com | Web app, built-in rules, Drive intake, caption templates, Metricool sending |
+| `renderer/` | VPS `video.marvaroofing.com` | Measures footage, renders clip plans, and serves finished files at unguessable URLs |
 | MariaDB | Hostinger | Media items, posts, status history |
-| Claude API | Anthropic | Photo/video selection, captions, rule self-review |
 | Metricool API | Metricool (Advanced plan) | Scheduling and publishing; the only publisher |
 
 ## Statuses (the spine)
@@ -44,8 +43,8 @@ review. A post is marked `scheduled` only after Metricool returns a post id.
 
 ## Media filtering (Dec 6, 2026)
 
-Every Drive file passes these, cheapest first; a file that fails never costs a Claude call.
-The reason shows in the Photo library, where "Use it anyway" overrides it for good.
+The app applies these checks before using Drive footage. The Photo library shows the
+reason a file needs attention and offers a review control.
 
 1. Intake: export names from editing apps, files over 1 GB, and byte-for-byte copies (Drive md5).
 2. Video server `POST /inspect`: under 720p, under 23 fps, under 2.5 s, heavily compressed copies,
@@ -53,17 +52,22 @@ The reason shows in the Photo library, where "Use it anyway" overrides it for go
    on a clip that has cuts or lacks camera tags. Rules: `app/src/domain/mediaQuality.ts`.
 3. Duplicates across the library (`app/src/domain/duplicates.ts`): same photo, a still grabbed from
    a video, a Live Photo's motion clip, the same video again. The copy in a post or the bigger/longer one stays.
-4. Claude sees 10 frames per video plus a zoom of any logo or text that stays fixed while the camera
-   moves, with the measured hints, and rejects captions, watermarks and app logos.
+4. The Studio uses measured quality and unambiguous folder and file labels. Review new footage
+   in the Photo library or put footage someone already reviewed in a Drive subfolder named
+   `Reviewed for posting`. The Studio still checks file quality and looks for a roof-system label.
 
 Files picked before these checks get them once (`recheckLibrary`), except files in a post or kept by a person.
 
 ## Rules
 
-`app/src/domain/rules.ts` is the single rulebook. Claude is given the rules when drafting, and the
-same file runs automatic checks on every draft (Texas insurance-law language, insurer names,
+`app/src/domain/rules.ts` is the single rulebook. The Studio drafts from bilingual templates and
+checks each draft (Texas insurance-law language, insurer names,
 coverage promises, signature, hashtags, length, links). A post with a blocking violation cannot be
 approved.
+
+The built-in reel editor keeps the recorded intro and outro, music, logo, and contact details.
+The renderer scores sharpness, motion, light, and shake before the Studio picks usable fresh
+segments. The reel body uses timed bilingual on-screen copy.
 
 ## Safety defaults
 
@@ -76,20 +80,27 @@ approved.
 ## Build order
 
 1. Core: statuses, rulebook, database, tests. 
-2. AI drafting and selection (Claude). 
+2. Bilingual drafting and rules-based footage selection.
 3. Renderer v2 on the VPS. 
 4. Drive intake, approval screen, Metricool sending. 
 5. Back up the live site, deploy to a staging subdomain, then switch over with the owner's OK.
 
-## What's working (Dec 6, 2026)
+## What's working
 
 Every 6 hours (on the VPS cron's `/cron/tick`) the app reads per-post numbers from Metricool's
-analytics for Facebook reels and posts, TikTok and YouTube (`app/src/integrations/metricoolStats.ts`),
-links each item to the Studio post with the same words, platform and time (`app/src/domain/results.ts`),
-and stores the latest numbers in `ss2_post_stats`. The "What's working" page scores every item
-against a typical item on its own platform and turns topic, language and time-of-day groups into
-"make more" and "make less" calls. It also compares the 2 + 2 a day volume test (Dec 7 to Jan 3)
-with the same number of days before it.
+analytics for Facebook and Instagram reels and posts, TikTok and YouTube
+(`app/src/integrations/metricoolStats.ts`), links each item to its Studio post when possible, and
+stores the latest numbers in `ss2_post_stats`. The score compares available metrics with peers on
+the same platform and format. Watch share and social actions carry more weight than views.
+Each verified lead tied to a specific reel adds 20 points. The page also compares the 2 + 2 a day
+volume test (Dec 7 to Jan 3) with the same number of days before it.
+
+New reels store the opening shot, cuts, length, hook style, angle, music, voice, language, roof
+system, and scheduled local time where known. The Facebook Reel link and YouTube Shorts contact
+line carry the Studio post ID in `utm_campaign=studio_<topic>_reel_<postId>`. The website keeps
+the first campaign seen in the tab. A signed CRM `lead.created` event for a new contact can credit
+that post. Existing contacts, direct calls, and messages may still have topic or platform attribution.
+YouTube displays ordinary Shorts description links as text.
 
 Google Business "Learn more" links carry `utm_source=google&utm_medium=organic&utm_campaign=gbp_post`
 so Google Analytics can count visits from Studio posts.

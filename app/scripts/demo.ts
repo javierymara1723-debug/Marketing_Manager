@@ -1,4 +1,4 @@
-// Local demo with fake Drive, Claude, renderer and Metricool. Nothing leaves the machine.
+// Local demo with the Studio writer and fake Drive, renderer and Metricool.
 // Run: node scripts/demo.ts   then open http://localhost:3000  (demo / demo-password-123)
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
@@ -13,7 +13,7 @@ import { EVICTED_KEY, Storage, STORAGE_LOG_KEY } from "../src/storage.ts";
 import { Alerts } from "../src/alerts.ts";
 import { Backup } from "../src/backup.ts";
 import { hashPassword } from "../src/web/auth.ts";
-import type { DraftRequest } from "../src/ai/drafts.ts";
+import { StudioDraftWriter } from "../src/ai/studioDrafts.ts";
 import { Performance } from "../src/performance.ts";
 import { Planner } from "../src/plan.ts";
 import type { StatRow } from "../src/integrations/metricoolStats.ts";
@@ -53,10 +53,6 @@ const DESCRIPTIONS: Record<string, string> = {
 };
 const sent: unknown[] = [];
 const jobsStarted = new Map<string, number>();
-const write = (r: DraftRequest) =>
-  r.language === "es"
-    ? { body: "Las ventilas de cumbrera dejan salir el aire caliente del ático. Pregúntale a tu techero si tu techo tiene entrada y salida de aire.", topicTag: "VentilaciónDelTecho", sitePath: null }
-    : { body: "Ridge vents let hot attic air escape along the peak. Ask your roofer whether your roof has both intake and exhaust.", topicTag: "RoofVentilation", sitePath: "/roof-repair-mcallen/" };
 const pipeline = new Pipeline({
   studio, repo, folderId: "demo",
   drive: { listMedia: async () => files, download: async (id) => Buffer.from(id) },
@@ -73,16 +69,7 @@ const pipeline = new Pipeline({
         ? { keep: false, score: 20, description: "Blurry photo of a work truck", roofSystem: "unknown", reason: "Too blurry to use.", privacyConcern: false, bakedInEdits: false }
         : { keep: true, score: item.driveFileId === "f6" ? 72 : 90, description: DESCRIPTIONS[item.driveFileId] ?? item.name, roofSystem: "shingles", reason: null, privacyConcern: false, bakedInEdits: false },
   },
-  writer: {
-    write: async (r: DraftRequest) => (await new Promise((ok) => setTimeout(ok, 2500)), write(r)),
-    writeBatch: async () => {
-      await new Promise((ok) => setTimeout(ok, 2500));
-      const en = write({ language: "en" } as DraftRequest).body, es = write({ language: "es" } as DraftRequest).body;
-      const pair = { en, es };
-      return { tags: { en: "RoofVentilation", es: "VentilacionDelTecho" }, link: "/roof-ventilation-mcallen/", body: { facebook: pair, google: pair, reel: pair },
-        hooks: [{ text: "YOUR ATTIC RIGHT NOW:", say: "Walk in, let the camera fog.", textEs: "TU ÁTICO AHORITA:", sayEs: "Entra, deja que la cámara se empañe." }] };
-    },
-  },
+  writer: new StudioDraftWriter(),
   metricool: { createPost: async (p) => (sent.push(p), "demo-1"), getStatus: async () => "PENDING" },
   log: console.log,
 });
