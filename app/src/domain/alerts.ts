@@ -2,12 +2,23 @@
 // so problems never sit unseen. Pure: builds the messages from a snapshot of the Studio.
 
 import type { Post } from "./types.ts";
+import { addDays, type Topic } from "./planner.ts";
 import { PLATFORM_RULES } from "./platformRules.ts";
+import { REEL_MIN_SECONDS } from "./autopilot.ts";
 
 export interface AlertSnapshot {
   now: number;
   posts: Post[];
-  autopilot: { on: boolean; days: { day: string; pieces: { label: string; kind: string; state: string; showcase?: boolean }[]; skipped: { label: string; why: string }[] }[]; stock: { label: string; videoSeconds: number; photos: number }[] } | null;
+  autopilot: {
+    on: boolean;
+    reelsPerDay?: number;
+    days: {
+      day: string;
+      pieces: { label: string; kind: string; state: string; showcase?: boolean; topic?: Topic }[];
+      skipped: { label: string; why: string }[];
+    }[];
+    stock: { label: string; videoSeconds: number; photos: number; topic?: Topic; reelBatches?: number }[];
+  } | null;
   youtube: { connected: boolean; lastRun: { at: string; error?: string } | null } | null;
   backup: { connected: boolean; waiting: number; last: { at: string; error?: string } | null } | null;
   disk: { percent: number; limitPercent: number; alarmPercent: number } | null;
@@ -19,8 +30,19 @@ export interface Alert { key: string; title: string; detail: string }
 
 /** Below this many vidIQ credits, about 4 days of reels are left. */
 export const CREDITS_LOW = 500;
+export const SHOOT_LIST_DAYS = 7;
 const HOUR = 3_600_000;
 const SIGN_IN = /sign-in|signed out|expired|invalid_grant|scope/i;
+
+const SHOOT_SUBJECTS: Partial<Record<Topic, readonly [string, string]>> = {
+  shingles: ["shingle installation or nailing", "ridge caps or flashing"],
+  metal: ["standing seam alignment or crimping", "trim or flashing"],
+  stone_coated: ["panel placement or fastening", "overlaps or ridge caps"],
+  flat: ["roof membrane placement", "drain or parapet flashing"],
+  tpo: ["membrane seam welding", "a finished seam or penetration flashing"],
+  tile: ["tile placement or interlocking", "ridge tiles or flashing"],
+  gutters: ["gutter fastening or joining", "a downspout or outlet connection"],
+};
 
 const label = (p: Post) => `${PLATFORM_RULES[p.platform]?.label ?? p.platform} (${p.language.toUpperCase()})`;
 export const ctDay = (ms: number) => new Date(ms).toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
@@ -48,6 +70,49 @@ export function instantAlerts(s: AlertSnapshot): Alert[] {
   return out;
 }
 
+/** Forecast one week from the rotation target and the number of reels actually made for each system. */
+export function footageShootList(s: AlertSnapshot): { subject: string; text: string } | null {
+  const ap = s.autopilot;
+  if (!ap?.on || !ap.reelsPerDay) return null;
+  const today = ctDay(s.now);
+  const firstDay = addDays(today, 1 - SHOOT_LIST_DAYS);
+  const recent = new Map<Topic, number>();
+  for (const day of ap.days) {
+    if (day.day < firstDay || day.day > today) continue;
+    for (const p of day.pieces) {
+      if (!p.topic || p.showcase || p.kind !== "reel" || (p.state !== "sent" && p.state !== "partly_sent")) continue;
+      recent.set(p.topic, (recent.get(p.topic) ?? 0) + 1);
+    }
+  }
+  const rotationTarget = Math.ceil(ap.reelsPerDay * SHOOT_LIST_DAYS / Object.keys(SHOOT_SUBJECTS).length);
+  const rows: string[] = [];
+  for (const row of ap.stock) {
+    const subjects = row.topic && SHOOT_SUBJECTS[row.topic];
+    if (!row.topic || !subjects || row.reelBatches === undefined) continue;
+    const target = Math.max(rotationTarget, recent.get(row.topic) ?? 0);
+    const missing = target - row.reelBatches;
+    if (missing <= 0) continue;
+    const [action, detail] = subjects;
+    const shots = [
+      `${2 * missing} action clips of ${action}`,
+      `${missing} detail ${missing === 1 ? "clip" : "clips"} of ${detail}`,
+      `${missing} wide ${missing === 1 ? "shot" : "shots"} of the finished job`,
+    ];
+    rows.push(`- ${row.label} has footage for ${row.reelBatches} of about ${target} reels. Film ${shots.join(", ")}.`);
+  }
+  if (!rows.length) return null;
+  return {
+    subject: "Marva Studio: weekly footage shoot list",
+    text: [
+      "Autopilot has less than a week of fresh footage for the systems below.",
+      "",
+      ...rows,
+      "",
+      "Record each clip for about 10 seconds. Keep it steady, centered, and unedited. Upload the raw clips to the matching Google Drive folders.",
+    ].join("\n"),
+  };
+}
+
 /** The morning summary: what went out yesterday, what didn't, what's running low. */
 export function morningSummary(s: AlertSnapshot): { subject: string; text: string } {
   const yesterday = ctDay(s.now - 24 * HOUR);
@@ -70,7 +135,7 @@ export function morningSummary(s: AlertSnapshot): { subject: string; text: strin
     else if (!t || !t.pieces.length) lines.push("Autopilot made nothing for today.");
     else lines.push(`Autopilot planned: ${t.pieces.map((p) => `${p.label} ${p.showcase ? "showcase" : p.kind}${p.state === "held" ? " (held back)" : ""}`).join(", ")}.`);
     if (t?.skipped.length) lines.push(`Left out: ${t.skipped.map((x) => `${x.label} (${x.why})`).join("; ")}`);
-    const low = ap.stock.filter((x) => x.videoSeconds < 30);
+    const low = ap.stock.filter((x) => x.topic !== "tips" && x.videoSeconds < REEL_MIN_SECONDS);
     if (low.length) lines.push("", "FOOTAGE RUNNING LOW (add new videos to the Drive folder):", ...low.map((x) => `- ${x.label}: ${x.videoSeconds} s of fresh video, ${x.photos} photos`));
     lines.push("");
   }

@@ -438,6 +438,67 @@ def inspect_media(path: Path, info: dict, seconds: int = INSPECT_SECONDS) -> dic
     return out
 
 
+
+MOMENTS_VERSION = 1
+
+
+def measure_moments(path: Path, tmp: Path) -> list[dict] | None:
+    """Sample the visible centre crop four times per second, across the full clip."""
+    try:
+        import numpy as np
+    except ImportError:
+        return None
+    w, h, rate = 90, 160, 4
+    window = np.outer(np.hanning(h), np.hanning(w))
+    with tempfile.TemporaryFile(dir=tmp) as raw:
+        try:
+            result = subprocess.run(
+                ["ffmpeg", "-v", "error", "-threads", "2", "-filter_threads", "1", "-i", str(path), "-map", "0:v:0",
+                 "-vf", f"fps={rate},scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},format=gray",
+                 "-f", "rawvideo", "-"], stdout=raw, stderr=subprocess.DEVNULL, timeout=40,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if result.returncode:
+            return None
+        raw.seek(0)
+        moments = []
+        before = before_fft = previous_shift = None
+        batch_size = w * h * rate
+        for batch in iter(lambda: raw.read(batch_size), b""):
+            n = len(batch) // (w * h)
+            if not n:
+                break
+            frames = np.frombuffer(batch[:n * w * h], np.uint8).reshape(n, h, w).astype(np.float32)
+            lap = (4 * frames[:, 1:-1, 1:-1] - frames[:, :-2, 1:-1] - frames[:, 2:, 1:-1]
+                   - frames[:, 1:-1, :-2] - frames[:, 1:-1, 2:])
+            sharpness = min(1, float(np.median(lap.var(axis=(1, 2)))) / 250)
+            brightness = float(np.median(frames.mean(axis=(1, 2))))
+            light = max(0, min(1, (brightness - 28) / 55, (243 - brightness) / 35))
+            motion, shake = [], []
+            for frame in frames:
+                frame_fft = np.fft.fft2(frame * window)
+                if before is not None:
+                    motion.append(float(np.abs(frame - before).mean()))
+                    cross = frame_fft * np.conj(before_fft)
+                    corr = np.fft.ifft2(cross / (np.abs(cross) + 1e-9)).real
+                    y, x = np.unravel_index(int(np.argmax(corr)), corr.shape)
+                    shift = np.array((x if x <= w // 2 else x - w, y if y <= h // 2 else y - h))
+                    if previous_shift is not None:
+                        shake.append(float(np.linalg.norm(shift - previous_shift)))
+                    previous_shift = shift
+                before, before_fft = frame, frame_fft
+            jitter = float(np.percentile(shake, 75)) if shake else 0
+            steady = 1 / (1 + (jitter / 3.5) ** 2)
+            action = min(1, float(np.percentile(motion, 75)) / 16) if motion else 0
+            moments.append({
+                "second": len(moments),
+                "quality": round(0.52 * sharpness + 0.28 * light + 0.2 * steady, 3),
+                "action": round(action * steady * light, 3),
+            })
+    return moments or None
+
+
 def overlay_crop(path: Path, info: dict, box, tmp: Path) -> str | None:
     """A zoomed JPEG of the fixed region, from the middle of the clip, for Claude to read."""
     if not box:
@@ -694,6 +755,7 @@ class Store:
             "CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, plan TEXT NOT NULL, status TEXT NOT NULL,"
             " error TEXT, public_token TEXT, created REAL NOT NULL, updated REAL NOT NULL)"
         )
+        self.db.execute("CREATE TABLE IF NOT EXISTS source_moments (id TEXT PRIMARY KEY, version INTEGER NOT NULL, scores TEXT NOT NULL)")
         # When a source was last read (frames, inspect, a render): the app frees the least recently used first.
         if "used" not in [r[1] for r in self.db.execute("PRAGMA table_info(sources)").fetchall()]:
             self.db.execute("ALTER TABLE sources ADD COLUMN used REAL")
@@ -710,6 +772,7 @@ class Renderer:
         self.cfg = cfg
         self.store = Store(cfg.data / "renderer.sqlite3")
         self.wake = threading.Event()
+        self.moment_workers = threading.BoundedSemaphore(2)
 
     def source_path(self, sid: str) -> Path:
         return self.cfg.data / "sources" / sid
@@ -780,6 +843,7 @@ class Renderer:
             freed += f.stat().st_size if f.is_file() else 0
             f.unlink(missing_ok=True)
             self.store.q("DELETE FROM sources WHERE id=?", (sid,))
+            self.store.q("DELETE FROM source_moments WHERE id=?", (sid,))
             done["sources"].append(sid)
         for jid in list(renders) + list(outs):
             if not (isinstance(jid, str) and ID_RE.match(jid)):
@@ -831,6 +895,23 @@ class Renderer:
             with tempfile.TemporaryDirectory(dir=self.cfg.data / "tmp") as td:
                 out["overlayCrop"] = overlay_crop(self.source_path(sid), info, report["overlay"], Path(td))
         return out
+
+    def moments(self, sid: str, info: dict) -> list[dict] | None:
+        if info.get("isImage") or info.get("isAudio"):
+            return None
+        rows = self.store.q("SELECT scores FROM source_moments WHERE id=? AND version=?", (sid, MOMENTS_VERSION))
+        if rows:
+            return json.loads(rows[0][0])
+        if not self.moment_workers.acquire(timeout=1):
+            return None
+        try:
+            scores = measure_moments(self.source_path(sid), self.cfg.data / "tmp")
+            if scores is not None:
+                self.store.q("INSERT OR REPLACE INTO source_moments SELECT id, ?, ? FROM sources WHERE id=?",
+                             (MOMENTS_VERSION, json.dumps(scores), sid))
+            return scores
+        finally:
+            self.moment_workers.release()
 
     def submit(self, plan: dict) -> str:
         if plan.get("kind") == "marva_reel":
@@ -1007,7 +1088,7 @@ def make_handler(r: Renderer, nonces: NonceCache):
         def do_GET(self):
             path = self.path.split("?")[0]
             if path == "/health":
-                return self.send_json(200, {"ok": True, "version": 2, "features": ["inspect", "storage"], "commit": deployed_commit()})
+                return self.send_json(200, {"ok": True, "version": 2, "features": ["inspect", "storage", "moments"], "commit": deployed_commit()})
             m = re.fullmatch(r"/out/([0-9a-f]{32})\.(mp4|jpg)", path)
             if m:
                 return self.send_file(r.cfg.data / "out" / f"{m.group(1)}.{m.group(2)}")
@@ -1081,6 +1162,12 @@ def make_handler(r: Renderer, nonces: NonceCache):
                         return self.send_json(404, {"error": "no such source"})
                     r.touch(sid)
                     return self.send_json(200, r.inspect(sid, bool(data.get("crop", True))))
+                if self.path == "/moments":
+                    sid = str(data.get("sourceId", ""))
+                    info = r.source_info(sid) if ID_RE.match(sid) else None
+                    if not info:
+                        return self.send_json(404, {"error": "no such source"})
+                    return self.send_json(200, {"moments": r.moments(sid, info)})
                 if self.path == "/storage/delete":
                     lists = {k: [x for x in data.get(k, []) if isinstance(x, str)][:5000] for k in ("sources", "renders", "outs")}
                     return self.send_json(200, r.delete(**lists))

@@ -7,6 +7,7 @@ import { fingerprint } from "../src/domain/fingerprint.ts";
 import { MemoryRepository } from "../src/db/repository.ts";
 import { Studio } from "../src/domain/studio.ts";
 import { Pipeline, KEPT_BY_PERSON_KEY } from "../src/pipeline.ts";
+import { inferRoofSystem, REVIEW_ROOF, REVIEW_VISUAL, REVIEWED_DRIVE_FOLDER, RulesMediaJudge, type MediaJudge } from "../src/ai/selection.ts";
 
 // Measures taken by renderer.py inspect_media on real files (Dec 6, 2026).
 const real: Record<string, Inspection> = {
@@ -39,7 +40,7 @@ test("quality: edited reels, small copies and choppy clips are skipped; raw phon
   assert.equal(judgeInspection(null).skip, null, "an older video server: no measures, no skip");
 });
 
-test("quality: weaker signs become notes for Claude instead of a skip", () => {
+test("quality: weaker signs become inspection notes", () => {
   const logo = judgeInspection({ ...real.rawIphone, overlay: [0.6, 0.9, 0.95, 0.96] });
   assert.equal(logo.skip, null);
   assert.match(logo.notes[0]!, /bottom right.*watermark/);
@@ -91,7 +92,10 @@ test("duplicates: same photo, frame grabs, Live Photo clips and re-exported vide
 
 // ---------------------------------------------------------------- pipeline
 
-function harness(files: { id: string; name: string; md5?: string; kind?: "video" }[], frameOf: (sid: string) => string, report: (sid: string) => Inspection | null) {
+function harness(
+  files: { id: string; name: string; md5?: string; kind?: "video"; folders?: string[] }[],
+  frameOf: (sid: string) => string, report: (sid: string) => Inspection | null, judge?: MediaJudge,
+) {
   const repo = new MemoryRepository();
   const studio = new Studio(repo, () => new Date("2026-12-06T12:00:00Z"));
   const judged: string[] = [];
@@ -115,7 +119,7 @@ function harness(files: { id: string; name: string; md5?: string; kind?: "video"
   const pipeline = new Pipeline({
     studio, repo, folderId: "f",
     drive: {
-      listMedia: async () => files.map((f) => ({ id: f.id, name: f.name, mimeType: f.kind === "video" ? "video/mp4" : "image/jpeg", size: 10, createdTime: f.id, md5: f.md5 ?? null })),
+      listMedia: async () => files.map((f) => ({ id: f.id, name: f.name, mimeType: f.kind === "video" ? "video/mp4" : "image/jpeg", size: 10, createdTime: f.id, md5: f.md5 ?? null, folders: f.folders ?? [] })),
       download: async (id) => Buffer.from(id),
     },
     renderer: {
@@ -126,7 +130,7 @@ function harness(files: { id: string; name: string; md5?: string; kind?: "video"
       job: async (id) => ({ jobId: id, status: "done", error: null, duration: 1, publicUrl: null }),
       publishRef: async () => "",
     },
-    judge: {
+    judge: judge ?? {
       judge: async ({ item }) => (judged.push(item.name), { keep: true, score: 80, description: `Seen: ${item.name}`, roofSystem: "metal", reason: null, privacyConcern: false, bakedInEdits: false }),
     },
     writer: { write: async () => ({ body: "", topicTag: "", sitePath: null, title: "" }), writeBatch: async () => ({}) as never },
@@ -138,7 +142,7 @@ function harness(files: { id: string; name: string; md5?: string; kind?: "video"
 
 const photoReport = (px: number): Inspection => ({ version: 1, width: px, height: px, isImage: true, duration: 0 });
 
-test("intake: exact copies in Drive are skipped at once, before any check or Claude call", async () => {
+test("intake: exact copies in Drive are skipped before the renderer checks them", async () => {
   const h = harness(
     [{ id: "1", name: "IMG_2649.MOV", md5: "aa" }, { id: "2", name: "IMG_2649 2.MOV", md5: "aa" }, { id: "3", name: "other.jpg", md5: "bb" }],
     (sid) => sid, () => photoReport(3000),
@@ -151,7 +155,7 @@ test("intake: exact copies in Drive are skipped at once, before any check or Cla
   assert.deepEqual(h.judged.sort(), ["IMG_2649.MOV", "other.jpg"]);
 });
 
-test("analysis: a bad file is skipped before Claude; a duplicate is skipped; a better copy replaces the old one", async () => {
+test("a bad file is skipped, a duplicate is skipped, and a better copy replaces the old one", async () => {
   const reports: Record<string, Inspection> = {
     s_1: photoReport(3000), s_2: photoReport(3000), s_3: photoReport(400), s_4: photoReport(6000), s_5: real.editedReel,
   };
@@ -163,7 +167,7 @@ test("analysis: a bad file is skipped before Claude; a duplicate is skipped; a b
   await h.pipeline.intake();
   // One at a time, oldest first, so the order is clear.
   for (const id of ["1", "2", "3", "4", "5"]) await (h.pipeline as any).analyzeOne((await h.repo.getMediaByDriveId(id))!);
-  assert.deepEqual(h.judged, ["roof.jpg", "roof big.jpg"], "Claude only sees files that pass");
+  assert.deepEqual(h.judged, ["roof.jpg", "roof big.jpg"], "only files that pass reach the final checks");
   assert.match((await h.byName("roof copy.jpg")).rejectReason!, /Duplicate: same photo as "roof.jpg"/);
   assert.match((await h.byName("small.jpg")).rejectReason!, /Low quality: only 400x400/);
   assert.match((await h.byName("reel.mp4")).rejectReason!, /Already edited/);
@@ -173,13 +177,56 @@ test("analysis: a bad file is skipped before Claude; a duplicate is skipped; a b
   assert.equal(first.status, "rejected");
   assert.match(first.rejectReason!, /same photo as "roof big.jpg"/);
 
-  // "Use it anyway" on a file skipped before Claude: Claude describes it, and no check skips it again.
+  // A reviewed file gets a library description and stays available.
   const small = await h.pipeline.useAnyway((await h.byName("small.jpg")).id, "george");
   assert.equal(small.status, "selected");
   assert.equal(small.description, "Seen: small.jpg");
   assert.deepEqual(await h.repo.getSetting(KEPT_BY_PERSON_KEY), [small.id]);
   assert.equal(await h.pipeline.recheckLibrary(), 1, "only roof big.jpg is checked; small.jpg was kept by a person");
   assert.equal((await h.byName("small.jpg")).status, "selected");
+});
+
+test("roof labels require clear names or folders and do not guess when those disagree", () => {
+  assert.equal(inferRoofSystem("IMG_1234.MOV"), null);
+  assert.equal(inferRoofSystem("TPO seam welding.mp4", ["Flat / commercial"]), "tpo");
+  assert.equal(inferRoofSystem("IMG_1234.MOV", ["Gutters"]), "gutters");
+  assert.equal(inferRoofSystem("standing-seam.mov", ["Shingles"]), null);
+  assert.equal(inferRoofSystem("tejas asfálticas 01.jpg"), "shingles");
+});
+
+test("selection keeps reviewed clean files and rechecks moved files without replacing usable footage prematurely", async () => {
+  const files = [
+    { id: "1", name: "IMG_1.mov", kind: "video" as const, folders: ["TPO", REVIEWED_DRIVE_FOLDER] },
+    { id: "2", name: "IMG_2.mov", kind: "video" as const, folders: ["Standing seam", "reviewed for posting"] },
+    { id: "3", name: "IMG_3.mov", kind: "video" as const, folders: ["Metal", REVIEWED_DRIVE_FOLDER] },
+    { id: "4", name: "IMG_4.mov", kind: "video" as const, folders: [REVIEWED_DRIVE_FOLDER] },
+    { id: "5", name: "IMG_5.mov", kind: "video" as const, folders: ["TPO"] },
+  ];
+  const h = harness(files, (sid) => sid === "s_5" ? "s_1" : sid, (sid) => (
+    sid === "s_3" ? { ...real.rawIphone!, overlay: [0.7, 0.7, 0.95, 0.95] } :
+    sid === "s_5" ? { ...real.rawIphone!, width: 2160, height: 3840 } : real.rawIphone!
+  ), new RulesMediaJudge());
+  await h.pipeline.intake();
+  for (const f of files) await (h.pipeline as any).analyzeOne(await h.repo.getMediaByDriveId(f.id));
+  assert.equal((await h.byName("IMG_1.mov")).status, "selected");
+  const pending = await h.byName("IMG_2.mov");
+  assert.equal(pending.roofSystem, "metal");
+  assert.equal(pending.rejectReason, REVIEW_VISUAL);
+  assert.match((await h.byName("IMG_3.mov")).rejectReason!, /fixed marks/);
+  assert.equal((await h.byName("IMG_4.mov")).rejectReason, REVIEW_ROOF);
+  assert.equal((await h.byName("IMG_5.mov")).rejectReason, REVIEW_VISUAL);
+  await assert.rejects(h.pipeline.useAnyway(pending.id, "george", false), /individually/);
+  assert.equal(await h.pipeline.analyzePending(10), 0);
+
+  files[1]!.folders = ["Standing seam", REVIEWED_DRIVE_FOLDER];
+  const unknown = await h.byName("IMG_4.mov");
+  await h.studio.setRoofSystem(unknown.id, "tile", "george");
+  await h.pipeline.intake();
+  assert.equal(await h.pipeline.analyzePending(10), 2);
+  assert.equal((await h.byName("IMG_2.mov")).status, "selected");
+  assert.equal((await h.byName("IMG_4.mov")).roofSystem, "tile");
+  assert.equal((await h.byName("IMG_4.mov")).status, "selected");
+  assert.equal((await h.byName("IMG_3.mov")).status, "rejected", "reviewed folder does not override an edit signal");
 });
 
 test("library recheck: files picked before the new checks get them once; used files stay", async () => {

@@ -46,6 +46,31 @@ test("a signed lead.created from the CRM is stored once; retries are not double 
   assert.equal(topicOfLead(all[0]!), "metal");
 });
 
+test("a signed booking credits a matching reel campaign and keeps a topic fallback for other leads", async () => {
+  const { app, repo, leads } = await setup(SECRET);
+  const studio = new Studio(repo, () => new Date(NOW - 3600e3));
+  const media = await studio.registerMedia({ driveFileId: "metal", name: "metal.mp4", mimeType: "video/mp4" });
+  await studio.startAnalysis(media.id);
+  await studio.finishAnalysis(media.id, { keep: true, score: 85, description: "Metal roof", roofSystem: "metal", reason: null });
+  const post = await studio.createPost({ mediaIds: [media.id], platform: "facebook_reel", language: "en" });
+  await studio.applyDraft(post.id, { body: "A standing seam metal roof hides its fasteners. Ask how your panels will be attached.", topicTag: "MetalRoofing" });
+  await studio.setMediaRef(post.id, "job:abcdefghijklmnop1234");
+  await studio.approve(post.id, "george");
+  await studio.markSending(post.id);
+  const scheduled = await studio.markScheduled(post.id, "metricool-reel");
+  const link = new URL(scheduled.text.match(/https:\/\/marvaroofing\.com\/\?\S+/)![0]);
+  const utmCampaign = link.searchParams.get("utm_campaign");
+  assert.equal(utmCampaign, `studio_metal_reel_${post.id}`);
+  for (const d of [
+    delivery({ ...tiktokLead, leadSource: "website", utmSource: "facebook", utmCampaign }),
+    delivery({ ...tiktokLead, utmCampaign }),
+    delivery(tiktokLead),
+  ]) assert.equal((await app.inject({ method: "POST", url: "/hooks/crm-events", headers: d.headers, payload: d.body })).statusCode, 200);
+  assert.deepEqual((await leads.list()).flatMap((l) => l.postId ?? []), [post.id]);
+  assert.deepEqual(await leads.byTopic(), { metal: 3 });
+  assert.deepEqual(await leads.byTopic(28, { unattributedOnly: true }), { metal: 2 });
+});
+
 test("bad signatures, expired times and an unconnected Studio are refused (the CRM retries 5xx, not 401)", async () => {
   const { app } = await setup(SECRET);
   const wrong = delivery(tiktokLead, { secret: "mrvevt_someone_else_secret_value" });

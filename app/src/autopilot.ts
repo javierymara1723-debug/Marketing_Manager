@@ -11,7 +11,7 @@ import { enabledPlatforms } from "./domain/enabled.ts";
 import { addDays, dayIssues, dayOf, LEAD_MINUTES, slotTimes, TOPIC_LABEL, type PlanEntry, type Topic } from "./domain/planner.ts";
 import {
   angleFor, assignTimes, cityFor, CAROUSEL_MIN_STOCK, CAROUSEL_PHOTOS, AUTOPILOT_DAYS_KEY, AUTOPILOT_KEY, AUTOPILOT_SLOTS, AUTO_TOPICS, BUILD_FROM_HOUR, chooseTopics, LANGS, LEARN_AFTER_DAYS,
-  MAKING_HOURS, ONE_LANGUAGE_PLATFORMS, pickShowcase, SHOWCASE_REUSE_DAYS, SHOWCASE_SLOTS, showcaseAngle, showcaseLanguage, onlyLanguage, PHOTO_PLATFORMS, postsPerPiece, TOP_UP_EVERY_MINUTES, TOP_UP_UNTIL_HOUR, platformsWithin, readSettings, REEL_MAX_CLIPS, REEL_PLATFORMS, scoresFromGroups, stockBySystem,
+  freshReelBatches, MAKING_HOURS, ONE_LANGUAGE_PLATFORMS, pickShowcase, SHOWCASE_REUSE_DAYS, SHOWCASE_SLOTS, showcaseAngle, showcaseLanguage, onlyLanguage, PHOTO_PLATFORMS, postsPerPiece, TOP_UP_EVERY_MINUTES, TOP_UP_UNTIL_HOUR, platformsWithin, readSettings, REEL_MAX_CLIPS, REEL_PLATFORMS, scoresFromGroups, stockBySystem,
   STORM_DAYS_KEY, type AutoDay, type AutoPiece, type AutopilotSettings, type Choice,
 } from "./domain/autopilot.ts";
 import { readStormState, stormAngle, stormPostTime, stormsFrom, STORM_GAP_HOURS, STORM_KEY, STORM_LAST, STORM_PHOTO, type Storm } from "./domain/storm.ts";
@@ -35,7 +35,7 @@ export interface AutopilotDeps {
     adopt(postIds: string[], at: Partial<Record<Language, string>>, topic: Topic, actor: string): Promise<{ approved: Post[]; errors: { post: Post; error: string }[] }>;
   };
   /** "What's working" topic groups, for the learning phase. Optional. */
-  results?: () => Promise<{ label: string; posts: number; score: number }[]>;
+  results?: () => Promise<{ label: string; posts: number; score: number; leads?: number }[]>;
   /** CRM leads per roof system (from Studio links). Leads weigh more than views. Optional. */
   leadsByTopic?: () => Promise<Partial<Record<Topic, number>>>;
   /** National Weather Service active alerts for the Valley's counties (GeoJSON). Optional: no storm posts without it. */
@@ -114,7 +114,11 @@ export class Autopilot {
     const stock = stockBySystem(await this.d.pipeline.pickable());
     return AUTO_TOPICS.map((t) => {
       const s = stock.get(t)!;
-      return { topic: t, label: TOPIC_LABEL[t], videos: s.videos.length, videoSeconds: Math.round(s.videos.reduce((n, v) => n + v.seconds, 0)), photos: s.photos.length };
+      return {
+        topic: t, label: TOPIC_LABEL[t], videos: s.videos.length, photos: s.photos.length,
+        videoSeconds: Math.round(s.videos.reduce((n, v) => n + v.seconds, 0)),
+        reelBatches: freshReelBatches(s),
+      };
     });
   }
 
@@ -143,7 +147,7 @@ export class Autopilot {
     let scores: Partial<Record<Topic, number>> | null = null;
     if (s.since && now - Date.parse(s.since) >= LEARN_AFTER_DAYS * 86400e3 && this.d.results)
       scores = scoresFromGroups(await this.d.results().catch(() => []));
-    // Leads count from day one: a roof system that brought CRM leads moves up (one lead = one typical post's views).
+    // Keep the older roof-system lead signal from day one. Exact reel leads already count in results.
     if (this.d.leadsByTopic) scores = withLeads(scores, await this.d.leadsByTopic().catch(() => ({})));
     const pickable = await this.d.pipeline.pickable();
     const stock = stockBySystem(pickable);

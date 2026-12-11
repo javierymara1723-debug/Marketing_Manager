@@ -27,6 +27,12 @@ export type SourceInfo = {
   isAudio?: boolean; beatPeriod?: number; beatPhase?: number;
 };
 
+export interface ShotMoment {
+  second: number;
+  quality: number;
+  action: number;
+}
+
 /** The approved Marva reel style, rendered by the video server (renderer.py validate_reel). Times in words/cuts are seconds into the voiceover. */
 export interface MarvaReelPlan {
   kind: "marva_reel";
@@ -112,6 +118,17 @@ export class RendererClient {
   async inspect(sourceId: string): Promise<Inspection | null> {
     try {
       return await this.call<Inspection>("POST", "/inspect", { sourceId }, 10 * 60_000);
+    } catch (err) {
+      if (err instanceof RendererError && err.message === "not found") return null;
+      throw err;
+    }
+  }
+
+  /** Time-stamped scores for fresh shot selection; absent on renderers without moment analysis. */
+  async moments(sourceId: string): Promise<ShotMoment[] | null> {
+    try {
+      const data = await this.call<{ moments: ShotMoment[] | null }>("POST", "/moments", { sourceId }, 60_000);
+      return Array.isArray(data.moments) ? data.moments : null;
     } catch (err) {
       if (err instanceof RendererError && err.message === "not found") return null;
       throw err;

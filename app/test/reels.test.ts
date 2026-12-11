@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { estimateWords, parseWordLine, splitSentences, type Word } from "../src/integrations/vidiq.ts";
 import { cleanHook, KIT_FILES, FootageError, pickShots, planCuts, ReelMaker, sameMix, twinOf, type ClipUse, type ReelDeps } from "../src/reels/marvaReel.ts";
 import type { MediaItem } from "../src/domain/types.ts";
+import type { ReelRenderRecipe } from "../src/domain/reelRecipe.ts";
+import { localBody, LOCAL_BODY_SECONDS, silentBodyWav } from "../src/reels/localBody.ts";
 import type { MarvaReelPlan } from "../src/integrations/renderer.ts";
 
 const NOW = new Date("2026-12-04T12:00:00Z");
@@ -82,7 +84,7 @@ test("a reel: kit uploaded once, fresh music per reel, plan in the approved shap
   const h = deps();
   const maker = new ReelMaker(h.d);
   const media = [mk("video", 30, 1), mk("video", 30, 2), mk("video", 30, 3)];
-  await maker.make({ media, language: "en", caption: "Seams fastened row by row.", hook: "", guide: "" });
+  await maker.make({ media, language: "en", caption: "Seams fastened row by row.", hook: "", guide: "", hookSeconds: 8 });
   await maker.make({ media, language: "es", caption: "Costuras fijadas.", hook: "", guide: "" });
   const [en, es] = h.plans;
   assert.equal(h.uploads.filter((u) => u === KIT_FILES.intro).length, 1, "intro uploaded once");
@@ -287,4 +289,110 @@ test("the backup check catches a repeated opening shot", () => {
   const u = (driveId: string, start: number): ClipUse => ({ driveId, language: "en", start, end: start + 2, at: NOW.toISOString() });
   assert.ok(sameMix([u("d1", 0.2), u("d2", 5)], [u("d1", 1.0), u("d3", 9)]));
   assert.ok(!sameMix([u("d2", 0.2), u("d1", 5)], [u("d1", 0.2), u("d3", 9)]));
+});
+
+test("an active, sharp section opens the reel when it is fresh", () => {
+  const media = [mk("video", 19, 1), mk("video", 19, 2)];
+  const needs = [
+    { seconds: 2, motion: "punch" as const, speed: 1 as const, flash: false },
+    { seconds: 2, motion: "pushin" as const, speed: 1 as const, flash: false },
+  ];
+  const moments = new Map(media.map((m) => [m.sourceId!, new Map(Array.from({ length: 19 }, (_, second) => [
+    second, { second, quality: m.id === "m2" && second >= 10 && second < 14 ? 0.95 : 0.4, action: m.id === "m2" && second === 10 ? 0.95 : 0.1 },
+  ]))]));
+  const result = pickShots(media, needs, "en", [], NOW, [], { moments });
+  assert.equal(result.shots[0]!.sourceId, "src2");
+  assert.equal(Math.floor(result.shots[0]!.start), 10);
+  assert.ok(result.used[1]!.driveId !== result.used[0]!.driveId || result.used[1]!.end <= result.used[0]!.start || result.used[1]!.start >= result.used[0]!.end);
+  const old: ClipUse = { driveId: "d2", language: "en", start: 9, end: 16, at: NOW.toISOString() };
+  const fresh = pickShots(media, needs, "en", [old], NOW, [], { moments });
+  assert.ok(fresh.used.every((u) => u.driveId !== old.driveId || u.end <= old.start || u.start >= old.end));
+});
+
+test("moment ranking preserves a feasible reel when the top shot splits its only clip", () => {
+  const media = [mk("video", 5.5, 1)];
+  const need = { seconds: 2, motion: "pushin" as const, speed: 1 as const, flash: false };
+  const moments = new Map([["src1", new Map(Array.from({ length: 5 }, (_, second) => [
+    second, { second, quality: 0.5, action: second === 1 ? 1 : 0 },
+  ]))]]);
+  const result = pickShots(media, [need, need], "en", [], NOW, [], { moments });
+  assert.deepEqual(result.shots.map((s) => s.start), [0.2, 2.7]);
+});
+
+test("a successful render records its real opening, cuts, music and voice", async () => {
+  const h = deps();
+  h.d.writer!.script = async () => ({
+    hook: "HOW A FLAT ROOF\nWORKS",
+    script: "This is how our crew secures a flat roof. We roll the membrane over the new boards and fasten the seams. Ask your roofer how the membrane is secured at those seams. Comment ROOF for a free inspection.",
+  });
+  const original = h.d.voice!.speak;
+  h.d.voice!.speak = async (...args) => ({ ...(await original(...args)), voiceName: "Crew EN" });
+  h.d.renderer.moments = async (sourceId) => sourceId === "src2"
+    ? Array.from({ length: 30 }, (_, second) => ({ second, quality: 0.95, action: second === 12 ? 1 : 0 }))
+    : null;
+  const maker = new ReelMaker(h.d);
+  const recipes: ReelRenderRecipe[] = [];
+  const input = { media: [mk("video", 30, 1), mk("video", 30, 2)], language: "en" as const, caption: "a", hook: "", guide: "",
+    onRecipe: (recipe: ReelRenderRecipe) => recipes.push(recipe) };
+  await maker.make(input);
+  const [plan] = h.plans;
+  assert.deepEqual(recipes, [{ hookStyle: "observation", durationSeconds: 22.26, cutCount: plan!.shots.length - 1,
+    openingShot: { mediaId: "m2", kind: "video", start: plan!.shots[0]!.start },
+    musicTrack: "01_Valle_en_Marcha.wav", voice: "Crew EN" }]);
+  assert.equal(Math.floor(plan!.shots[0]!.start), 12);
+});
+
+test("two concurrent renders with the same live-job snapshot reserve different openings", async () => {
+  const h = deps();
+  const maker = new ReelMaker(h.d);
+  const media = [mk("video", 30, 1), mk("video", 30, 2), mk("video", 30, 3)];
+  const input = { media, language: "en" as const, hook: "", guide: "", liveJobs: new Set<string>() };
+  await Promise.all([maker.make({ ...input, caption: "first" }), maker.make({ ...input, caption: "second" })]);
+  const [a, b] = h.plans.map((p) => p.shots[0]!);
+  assert.ok(a!.sourceId !== b!.sourceId || Math.abs(a!.start - b!.start) >= 3);
+  const usage = h.settings.get("clip_usage") as ClipUse[];
+  assert.deepEqual([...new Set(usage.map((u) => u.job))], ["job1", "job2"]);
+});
+
+test("local reels reuse a checked bilingual caption and keep the exact CTA", () => {
+  const caption = "Pídele a tu techero que te explique cómo se instala un techo de metal de junta alzada.";
+  const result = localBody("es", caption, "¿Cómo se revisa tu techo?");
+  assert.match(result.script.script, /metal standing seam/);
+  assert.match(result.script.script, /Comenta TECHO para una inspección gratis\.$/);
+  assert.equal(result.script.hook, "¿CÓMO SE REVISA TU\nTECHO?");
+  assert.ok(result.words.every(([start, end], i) => start < end && end <= LOCAL_BODY_SECONDS && (!i || result.words[i - 1]![1] <= start)));
+  assert.deepEqual(result, localBody("es", caption, "¿Cómo se revisa tu techo?"));
+  const risky = localBody("en", "Climb on your roof to see the fasteners. Insurance will pay for everything.", "Go up on the roof!");
+  assert.match(risky.script.script, /^Ask your roofer to show you photos/);
+  assert.doesNotMatch(risky.script.script + risky.script.hook, /climb|go up|insurance/i);
+});
+
+test("the approved edit renders without a writer or voice provider and reuses one silent timing track", async () => {
+  const h = deps({ writer: undefined, voice: undefined, fetch: async () => { throw new Error("Reels must run locally."); } });
+  const upload = h.d.renderer.upload;
+  let timings = 0;
+  h.d.renderer.upload = async (data) => {
+    if (data.subarray(0, 4).toString() !== "RIFF") return upload(data);
+    timings++;
+    assert.equal(data.readUInt32LE(24), 8_000);
+    assert.equal(data.readUInt32LE(40), LOCAL_BODY_SECONDS * 8_000 * 2);
+    assert.ok(data.subarray(44).every((value) => value === 0));
+    return { sourceId: "silent-track", width: null, height: null, duration: LOCAL_BODY_SECONDS, hasAudio: true, isImage: false, isAudio: true };
+  };
+  const expected = "Ask how your roofer checks the seams where the panels meet.";
+  const hook = "How are seams checked?";
+  h.settings.set("reel_voices", { [`en|${expected}|${hook}`]: { sourceId: "previous-generated-voice" } });
+  const recipes: ReelRenderRecipe[] = [];
+  const capture = (recipe: ReelRenderRecipe) => recipes.push(recipe);
+  const media = [mk("video", 30, 1), mk("video", 30, 2), mk("video", 30, 3)];
+  const input = { media, language: "en" as const, caption: expected, hook, guide: "", onRecipe: capture };
+  await new ReelMaker(h.d).make(input);
+  await new ReelMaker(h.d).make({ ...input, caption: "Ask for photos of the roof details during an inspection.", hookSeconds: 6.5 });
+  assert.equal(timings, 1);
+  assert.deepEqual(h.plans.map((p) => p.hookUntil), [4, 6.5]);
+  assert.ok(h.plans.every((plan) => plan.voiceSourceId === "silent-track" && plan.introText === "¡QUÉ DICE MI GENTE!"
+    && plan.outroText === "¡PURO 956!" && plan.endLines?.includes("956-217-9989")));
+  assert.equal(h.plans[0]!.words.slice(0, 11).map((word) => word[2]).join(" "), expected);
+  assert.ok(recipes.every((recipe) => recipe.hookStyle === "question" && recipe.voice === null));
+  assert.equal(silentBodyWav().readUInt16LE(22), 1);
 });

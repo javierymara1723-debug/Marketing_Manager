@@ -3,7 +3,8 @@ import { SCRIPT_SYSTEM, ScriptSchema, scriptPrompt, type Script, type ScriptRequ
 import { z } from "zod";
 import type { Repository } from "../db/repository.ts";
 import type { Studio } from "../domain/studio.ts";
-import type { Post } from "../domain/types.ts";
+import type { MediaItem, Post } from "../domain/types.ts";
+import { topicFromSystems } from "../domain/planner.ts";
 import {
   checkPost, composePost, isBlocking, PLATFORM_INFO, RULES_FOR_PROMPT, TITLE_RULES,
   type Language, type Platform, type Violation,
@@ -21,9 +22,21 @@ export const DraftSchema = z.object({
     .string()
     .describe("Video platforms only: the search title, at most 43 characters, following the video title rules. Empty for other platforms."),
 });
-export type Draft = z.infer<typeof DraftSchema>;
+export type Draft = z.infer<typeof DraftSchema> & { hook?: string };
 
-export interface DraftRequest {
+export interface DraftHistoryEntry {
+  body: string;
+  language: Language;
+  topicTag: string;
+}
+
+interface DraftMetadata {
+  roofSystem?: string | null;
+  mediaKey?: string;
+  history?: readonly DraftHistoryEntry[];
+}
+
+export interface DraftRequest extends DraftMetadata {
   platform: Platform;
   language: Language;
   /** What the selection step saw in each photo or video. The only facts the post may use. */
@@ -40,6 +53,7 @@ export interface DraftRequest {
 }
 
 export interface DraftWriter {
+  readonly usesRoofMetadata?: boolean;
   write(req: DraftRequest): Promise<Draft>;
   /** Everything for one set of photos in one call, the way Marva Post Studio does it. */
   writeBatch?(req: BatchRequest): Promise<Batch>;
@@ -65,7 +79,7 @@ export type BodyKind = "facebook" | "google" | "reel" | "linkedin";
 export const kindOf = (p: Platform): BodyKind =>
   PLATFORM_INFO[p].video ? "reel" : p === "gbp_post" ? "google" : p === "linkedin_post" ? "linkedin" : "facebook";
 
-export interface BatchRequest {
+export interface BatchRequest extends DraftMetadata {
   kinds: BodyKind[];
   languages: Language[];
   mediaFacts: string[];
@@ -155,8 +169,24 @@ export class ClaudeDraftWriter implements DraftWriter {
 }
 
 function check(post: Post, d: Draft): Violation[] {
-  const input = { platform: post.platform, language: post.language, body: d.body, topicTag: d.topicTag, sitePath: d.sitePath ?? undefined };
-  return checkPost({ ...input, text: composePost(input) });
+  const input = { postId: post.id, platform: post.platform, language: post.language, body: d.body, topicTag: d.topicTag, sitePath: d.sitePath ?? undefined };
+  return checkPost({ ...input, text: composePost(input), hook: d.hook, title: d.title });
+}
+
+async function draftMetadata(repo: Repository, writer: DraftWriter, media: readonly (MediaItem | null)[], posts: readonly Post[]): Promise<DraftMetadata> {
+  if (!writer.usesRoofMetadata) return {};
+  const ids = new Set(posts.map((post) => post.id));
+  const newest = Math.max(...posts.map((post) => Date.parse(post.createdAt)));
+  const since = newest - 90 * 86400e3;
+  const history = (await repo.listPosts())
+    .filter((post) => post.body && !ids.has(post.id) && post.status !== "rejected" && Date.parse(post.approvedAt ?? post.createdAt) >= since)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map(({ body, language, topicTag }) => ({ body, language, topicTag }));
+  return {
+    roofSystem: topicFromSystems(media.map((item) => item?.roofSystem ?? null)),
+    mediaKey: media.map((item) => item?.driveFileId ?? "").sort().join(":"),
+    history,
+  };
 }
 
 /**
@@ -175,8 +205,9 @@ export async function draftPost(
   const media = await Promise.all(post.mediaIds.map((id) => deps.repo.getMedia(id)));
   const mediaFacts = media.map((m) => m?.description).filter((d): d is string => !!d);
   try {
-    if (mediaFacts.length === 0) throw new Error("The selected media has no description to write from.");
-    const base = { platform: post.platform, language: post.language, mediaFacts, angle, guide };
+    if (mediaFacts.length === 0 && !deps.writer.usesRoofMetadata) throw new Error("The selected media has no description to write from.");
+    const metadata = await draftMetadata(deps.repo, deps.writer, media, [post]);
+    const base = { platform: post.platform, language: post.language, mediaFacts, angle, guide, ...metadata };
     let draft = await deps.writer.write({ ...base, fixThese: null, previousBody: null });
     // One retry for any broken rule; a second one only for roof-climbing advice, which must never be saved.
     for (let tries = 0; tries < 2; tries++) {
@@ -189,7 +220,7 @@ export async function draftPost(
         previousBody: draft.body,
       });
     }
-    return await deps.studio.applyDraft(postId, draft);
+    return await deps.studio.applyDraft(postId, { ...draft, angle });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return deps.studio.failDraft(postId, message);
@@ -213,20 +244,20 @@ export async function draftGroup(
   const mediaFacts = media.map((m) => m?.description).filter((d): d is string => !!d);
   let draft: Draft;
   try {
-    if (mediaFacts.length === 0) throw new Error("The selected media has no description to write from.");
+    if (mediaFacts.length === 0 && !deps.writer.usesRoofMetadata) throw new Error("The selected media has no description to write from.");
     // Stories carry no caption, so they don't shape the shared text.
     const writers = posts.filter((p) => PLATFORM_INFO[p.platform].maxChars > 0);
     const [lead, ...rest] = writers.length ? writers : posts;
     draft = await deps.writer.write({
       platform: lead!.platform, alsoFor: rest.map((p) => p.platform), language: lead!.language,
-      mediaFacts, angle, guide, fixThese: null, previousBody: null,
+      mediaFacts, angle, guide, fixThese: null, previousBody: null, ...await draftMetadata(deps.repo, deps.writer, media, posts),
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return Promise.all(posts.map((p) => deps.studio.failDraft(p.id, message)));
   }
   return Promise.all(
-    posts.map((p) => (isBlocking(check(p, draft)) ? draftPost(deps, p.id, angle, guide) : deps.studio.applyDraft(p.id, draft))),
+    posts.map((p) => (isBlocking(check(p, draft)) ? draftPost(deps, p.id, angle, guide) : deps.studio.applyDraft(p.id, { ...draft, angle }))),
   );
 }
 
@@ -273,12 +304,12 @@ export async function draftBatch(
   const mediaFacts = media.map((m) => m?.description).filter((d): d is string => !!d);
   let batch: Batch;
   try {
-    if (mediaFacts.length === 0) throw new Error("The selected media has no description to write from.");
-    const recent = await recentOnSameSystem(deps.repo, media[0]?.roofSystem ?? null, new Set(postIds)).catch(() => []);
+    if (mediaFacts.length === 0 && !deps.writer.usesRoofMetadata) throw new Error("The selected media has no description to write from.");
+    const recent = deps.writer.usesRoofMetadata ? undefined : await recentOnSameSystem(deps.repo, media[0]?.roofSystem ?? null, new Set(postIds)).catch(() => []);
     batch = await deps.writer.writeBatch({
       kinds: [...new Set(posts.map((p) => kindOf(p.platform)))],
       languages: [...new Set(posts.map((p) => p.language))],
-      mediaFacts, angle, guide, sitePages, recent,
+      mediaFacts, angle, guide, sitePages, recent, ...await draftMetadata(deps.repo, deps.writer, media, posts),
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -304,6 +335,7 @@ export async function draftBatch(
         sitePath: p.platform === "gbp_post" ? path(batch.link) : null,
         hook: PLATFORM_INFO[p.platform].video && hook ? (p.language === "es" ? hook.textEs : hook.text) : "",
         title: PLATFORM_INFO[p.platform].video ? (batch.titles?.[p.language] ?? "") : "",
+        angle,
       };
       if (!draft.body || isBlocking(check(p, draft))) return draftPost(deps, p.id, angle, guide);
       return deps.studio.applyDraft(p.id, draft);

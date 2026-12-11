@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import { MemoryRepository } from "../src/db/repository.ts";
-import { CRM_INQUIRY_URL, inquiryPayload, mightAskForWork, signCrmRequest, type SocialComment } from "../src/domain/socialInquiry.ts";
+import { CRM_INQUIRY_URL, classifyInquiry, inquiryPayload, mightAskForWork, signCrmRequest, type SocialComment } from "../src/domain/socialInquiry.ts";
 import { SocialInquiries, INQUIRY_STATE_KEY } from "../src/socialInquiries.ts";
 import { sealToken } from "../src/integrations/youtube.ts";
 import { YT_TOKEN_KEY } from "../src/shortsFinisher.ts";
@@ -42,18 +42,15 @@ function fakes(comments: any[]) {
 }
 const thread = (id: string, text: string, author = "@Someone", channel = "UCother") => ({ id, snippet: { videoId: "vid1", topLevelComment: { id, snippet: { authorDisplayName: author, authorChannelUrl: `http://www.youtube.com/${author}`, authorChannelId: { value: channel }, textOriginal: text, publishedAt: "2026-12-09T14:30:00Z" } } } });
 
-test("one pass sends only the comments Claude says ask for work, skips Marva's own and praise, and never sends the same one twice", async () => {
+test("one pass uses Studio rules to send real requests and skips Marva's own comments, praise, and repeat deliveries", async () => {
   const repo = new MemoryRepository();
   await repo.setSetting(YT_TOKEN_KEY, sealToken("refresh", "s3ssion"));
   const { posted, fetchImpl } = fakes([thread("c1", "How much for a roof like this in Mission?"), thread("c2", "Great job!"), thread("c3", "How much? Reply to us", "@MarvaRoofing", "UCmarva"), thread("c4", "how much do you guys pay roofers, I need a job")]);
-  const asked: string[] = [];
   const svc = new SocialInquiries({
     repo, oauth: { clientId: "c", clientSecret: "s", redirectUri: "https://x/cb" }, secret: "s3ssion", fetch: fetchImpl, now: () => NOW,
     credentials: async () => ({ subscriberId: SUB, secret: CRM_SECRET }),
-    classify: async (_s, prompt) => { asked.push(prompt); return /job/.test(prompt) ? { asksForWork: false, reason: "job seeker", language: "en" } : { asksForWork: true, reason: "asks for a price", language: "en" }; },
   });
   assert.deepEqual(await svc.run(true), { checked: 3, sent: 1 });
-  assert.equal(asked.length, 2);
   assert.equal(posted.length, 1);assert.equal(posted[0]!.body.requestId, "yt:c1");assert.equal(posted[0]!.body.topic, "metal");assert.equal(posted[0]!.headers["x-marva-subscriber"], SUB);
   assert.deepEqual(await svc.run(true), { checked: 0, sent: 0 });
   assert.equal(posted.length, 1);
@@ -61,6 +58,17 @@ test("one pass sends only the comments Claude says ask for work, skips Marva's o
   const view = await svc.view();
   assert.equal(view.recent.length, 1);assert.equal(view.recent[0]!.note, "new lead");assert.ok(view.linked && view.youtube);
   assert.ok(((await repo.getSetting(INQUIRY_STATE_KEY)) as any).seen.includes("c2"));
+});
+
+test("Studio inquiry rules understand direct Spanish requests and skip trivia", () => {
+  const direct = ["Necesito reparar mi techo, ¿me pueden llamar?", "¿Cuánto cuesta un techo de metal?", "¿Dan servicio en Weslaco?"];
+  for (const text of direct) {
+    assert.ok(mightAskForWork(text));
+    assert.equal(classifyInquiry(text).language, "es");
+    assert.equal(classifyInquiry(text).asksForWork, true, text);
+  }
+  for (const text of ["How much does roof pitch change the air flow?", "I'm looking for a job as a roofer.", "You can inspect for that every year."])
+    assert.equal(classifyInquiry(text).asksForWork, false, text);
 });
 
 test("nothing runs until the Studio is linked to the CRM (receiver id and secret)", async () => {

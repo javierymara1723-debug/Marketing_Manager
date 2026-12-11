@@ -5,6 +5,7 @@ import type { MediaItem, MediaKind, Post } from "./types.ts";
 import { assertMediaMove, assertPostMove, type MediaStatus, type PostStatus } from "./status.ts";
 import { captionFingerprint, checkPlatformMedia, PLATFORM_RULES } from "./platformRules.ts";
 import { checkPost, checkBody, composePost, isBlocking, withoutRoofClimbing, PLATFORM_INFO, type Language, type Platform } from "./rules.ts";
+import { reelPostingSlot, type ReelRecipe } from "./reelRecipe.ts";
 
 export class ConflictError extends Error {
   constructor(message = "Someone else changed this item. Reload and try again.") {
@@ -33,6 +34,7 @@ export interface DraftContent {
   sitePath?: string | null;
   hook?: string;
   title?: string;
+  angle?: string | null;
 }
 
 /**
@@ -55,7 +57,7 @@ export class Studio {
   // ---------- media ----------
 
   /** Registers a Drive file once; calling again with the same file returns the existing item. */
-  async registerMedia(file: { driveFileId: string; name: string; mimeType: string }): Promise<MediaItem> {
+  async registerMedia(file: { driveFileId: string; name: string; mimeType: string; roofSystem?: string | null }): Promise<MediaItem> {
     const existing = await this.repo.getMediaByDriveId(file.driveFileId);
     if (existing) return existing;
     const kind: MediaKind | null = file.mimeType.startsWith("image/")
@@ -74,7 +76,7 @@ export class Studio {
       status: "new",
       score: null,
       description: null,
-      roofSystem: null,
+      roofSystem: file.roofSystem ?? null,
       rejectReason: null,
       sourceId: null,
       duration: null,
@@ -105,8 +107,11 @@ export class Studio {
     return item;
   }
 
-  startAnalysis(id: string) {
-    return this.moveMedia(id, "analyzing", "system", (m) => { m.rejectReason = null; });
+  startAnalysis(id: string, retryReview = false) {
+    return this.moveMedia(id, "analyzing", "system", (m) => {
+      if (m.status === "rejected" && !retryReview) throw new RuleError("This file needs an individual review.");
+      m.rejectReason = null;
+    });
   }
 
   /** Records where the renderer keeps its copy. Only while analyzing. */
@@ -128,7 +133,7 @@ export class Studio {
     return this.moveMedia(
       id,
       result.keep ? "selected" : "rejected",
-      "ai",
+      "system",
       (m) => {
         m.score = Math.max(0, Math.min(100, Math.round(result.score)));
         m.description = result.description;
@@ -143,36 +148,41 @@ export class Studio {
     return this.moveMedia(id, "failed", "system", (m) => { m.rejectReason = error.slice(0, 300); }, error);
   }
 
-  /** Claude's description for a file a person kept without one (it was skipped before Claude looked). */
-  async describeMedia(id: string, d: { score: number; description: string; roofSystem: string | null }): Promise<MediaItem> {
+  /** Library measurements for a file a person kept after an automatic rejection. */
+  async describeMedia(id: string, d: { score: number; description: string }): Promise<MediaItem> {
     const item = await this.repo.getMedia(id);
     if (!item) throw new NotFoundError("Media");
     if (item.status !== "selected") throw new ConflictError();
     item.score = Math.max(0, Math.min(100, Math.round(d.score)));
     item.description = d.description;
-    item.roofSystem = d.roofSystem;
     item.updatedAt = this.stamp();
     if (!(await this.repo.updateMedia(item, "selected"))) throw new ConflictError();
     return item;
   }
 
-  /** A later look changed only the roof system (Dec 6: stone coated, TPO and gutters became their own). */
-  async setRoofSystem(id: string, roofSystem: string | null): Promise<MediaItem> {
+  /** A person corrects a label after the file has been sorted. */
+  async setRoofSystem(id: string, roofSystem: string | null, actor: string): Promise<MediaItem> {
     const item = await this.repo.getMedia(id);
     if (!item) throw new NotFoundError("Media");
+    if (item.status !== "selected" && item.status !== "rejected") throw new RuleError("Wait until the Studio finishes checking this file.");
     if (item.roofSystem === roofSystem) return item;
     const status = item.status;
     item.roofSystem = roofSystem;
     item.updatedAt = this.stamp();
     if (!(await this.repo.updateMedia(item, status))) throw new ConflictError();
+    await this.log("media", id, status, status, actor, roofSystem ? `roof system set to ${roofSystem}` : "roof system cleared");
     return item;
   }
 
   /** A person (or a later check) decides. The reason stays with the file, so it is never picked again. */
-  overrideMedia(id: string, keep: boolean, actor: string, reason: string | null = null) {
+  overrideMedia(id: string, keep: boolean, actor: string, reason: string | null = null, source?: { id: string; duration: number }) {
     const why = reason?.trim().slice(0, 200) || "Rejected by a person";
     return this.moveMedia(id, keep ? "selected" : "rejected", actor, (m) => {
       m.rejectReason = keep ? null : why;
+      if (keep && source) {
+        m.sourceId = source.id;
+        m.duration = source.duration;
+      }
     }, keep ? null : why);
   }
 
@@ -249,7 +259,9 @@ export class Studio {
     if (content.sitePath !== undefined) p.sitePath = content.sitePath;
     if (content.hook !== undefined) p.hook = content.hook.trim().slice(0, 120);
     if (content.title !== undefined) p.title = content.title.replace(/\s*\|\s*Marva Roofing\s*$/i, "").trim().slice(0, 100);
+    if (content.angle !== undefined) p.draftAngle = content.angle?.trim().slice(0, 1000) || null;
     const compose = {
+      postId: p.id,
       platform: p.platform,
       language: p.language,
       body: p.body,
@@ -266,7 +278,10 @@ export class Studio {
           .map((v) => ({ ...v, message: `On-screen hook: ${v.message}` })),
       );
     // A reel has the text burned in, so new text means a new render.
-    if (PLATFORM_INFO[p.platform].video) p.mediaRef = null;
+    if (PLATFORM_INFO[p.platform].video || p.mediaRef?.startsWith("job:")) {
+      p.mediaRef = null;
+      p.reelRecipe = null;
+    }
     // Any content change voids an earlier approval.
     p.approvedBy = null;
     p.approvedAt = null;
@@ -315,12 +330,13 @@ export class Studio {
   }
 
   /** The finished (private) reel or photo is ready for review. */
-  setMediaRef(id: string, ref: string | null) {
+  setMediaRef(id: string, ref: string | null, recipe: ReelRecipe | null = null) {
     return this.updateInPlace(id, (p) => {
       if (ref !== null && !/^(job|source):[A-Za-z0-9_-]{16,64}$/.test(ref)) throw new RuleError("Bad media reference.");
       if (["approved", "sending", "scheduled", "published"].includes(p.status))
         throw new RuleError("Media can't change after approval.");
       p.mediaRef = ref;
+      p.reelRecipe = ref?.startsWith("job:") ? recipe : null;
     });
   }
 
@@ -373,7 +389,7 @@ export class Studio {
   }
 
   /** Approval is refused while any blocking rule fails or media is missing. */
-  async approve(id: string, actor: string, scheduledFor: string | null = null): Promise<Post> {
+  async approve(id: string, actor: string, scheduledFor: string | null = null, durationSeconds?: number): Promise<Post> {
     const post = await this.repo.getPost(id);
     if (!post) throw new NotFoundError("Post");
     if (isBlocking(post.violations)) throw new RuleError("Fix the rule problems before approving.");
@@ -390,6 +406,10 @@ export class Studio {
         p.approvedBy = actor;
         p.approvedAt = at;
         p.scheduledFor = scheduledFor;
+        if (p.reelRecipe) {
+          p.reelRecipe.postingSlot = reelPostingSlot(scheduledFor);
+          if (durationSeconds && Number.isFinite(durationSeconds) && durationSeconds > 0) p.reelRecipe.durationSeconds = durationSeconds;
+        }
       },
       null,
       "ready_for_review",
@@ -439,6 +459,7 @@ export class Studio {
     const post = await this.updateInPlace(id, (p) => {
       if (p.status !== "approved") throw new RuleError(`A post that is "${p.status}" can't be moved in the plan.`);
       p.scheduledFor = scheduledFor;
+      if (p.reelRecipe) p.reelRecipe.postingSlot = reelPostingSlot(scheduledFor);
     });
     await this.log("post", id, post.status, post.status, actor, `planned for ${scheduledFor}`);
     return post;
@@ -449,6 +470,7 @@ export class Studio {
     const post = await this.updateInPlace(id, (p) => {
       if (p.status !== "scheduled") throw new RuleError(`A post that is "${p.status}" can't be moved in Metricool.`);
       p.scheduledFor = scheduledFor;
+      if (p.reelRecipe) p.reelRecipe.postingSlot = reelPostingSlot(scheduledFor);
       p.metricoolPostId = metricoolPostId;
     });
     await this.log("post", id, post.status, post.status, actor, `moved in Metricool to ${scheduledFor}`);
@@ -461,11 +483,23 @@ export class Studio {
       p.approvedBy = null;
       p.approvedAt = null;
       p.scheduledFor = null;
+      if (p.reelRecipe) p.reelRecipe.postingSlot = null;
     }, "removed from the posting plan", "approved");
   }
 
   markSending(id: string) {
-    return this.movePost(id, "sending", "system", (p) => (p.error = null), null, "approved");
+    return this.movePost(id, "sending", "system", (p) => {
+      p.error = null;
+      if (p.platform === "facebook_reel" || p.platform === "youtube_short") {
+        // Upgrade the Studio's own contact link on drafts made before reel tracking was added.
+        const compose = { platform: p.platform, language: p.language, body: p.body, topicTag: p.topicTag, sitePath: p.sitePath ?? undefined };
+        const bareText = composePost(compose);
+        if (p.text === bareText) {
+          const tracked = composePost({ ...compose, postId: p.id });
+          if (!isBlocking(checkPost({ ...compose, text: tracked, hook: p.hook, title: p.title }))) p.text = tracked;
+        }
+      }
+    }, null, "approved");
   }
 
   markScheduled(id: string, metricoolPostId: string) {
@@ -486,11 +520,14 @@ export class Studio {
     // A reel whose render reference was lost gets it back from its twin: the same words and clips in the
     // same language on another platform share one video.
     let mediaRef = post.mediaRef;
+    let recipe = post.reelRecipe ?? null;
     if (!mediaRef && PLATFORM_INFO[post.platform].video) {
       const twins = (await this.repo.listPosts()).filter((o) =>
         o.id !== post.id && o.language === post.language && o.mediaIds.join(",") === post.mediaIds.join(",") &&
         o.mediaRef?.startsWith("job:") && Math.abs(Date.parse(o.createdAt) - Date.parse(post.createdAt)) < 15 * 60e3);
-      mediaRef = (twins.find((o) => o.body === post.body && o.hook === post.hook) ?? twins[0])?.mediaRef ?? null;
+      const twin = twins.find((o) => o.body === post.body && o.hook === post.hook) ?? twins[0];
+      mediaRef = twin?.mediaRef ?? null;
+      if (twin?.reelRecipe) recipe = { ...twin.reelRecipe, angle: post.draftAngle ?? null, postingSlot: reelPostingSlot(post.scheduledFor) };
     }
     if (!mediaRef) throw new RuleError("This post's video is gone. Make it again from Make a post.");
     const kind = mediaRef.startsWith("job:") ? "video" : "photo";
@@ -500,9 +537,10 @@ export class Studio {
     return this.movePost(id, "approved", actor, (p) => {
       p.error = null;
       p.mediaRef = mediaRef;
+      p.reelRecipe = recipe;
       p.approvedBy ??= actor;
       p.approvedAt ??= this.stamp();
-      const compose = { platform: p.platform, language: p.language, body: p.body, topicTag: p.topicTag, sitePath: p.sitePath ?? undefined };
+      const compose = { postId: p.id, platform: p.platform, language: p.language, body: p.body, topicTag: p.topicTag, sitePath: p.sitePath ?? undefined };
       p.text = composePost(compose);
       p.violations = checkPost({ ...compose, text: p.text, hook: p.hook, title: p.title });
     }, "retry", "failed");

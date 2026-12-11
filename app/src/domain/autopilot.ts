@@ -127,9 +127,19 @@ export interface Stock {
   photos: { id: string; score: number }[];
 }
 
-export const videoSeconds = (s: Stock | undefined) => (s?.videos ?? []).slice(0, REEL_MAX_CLIPS).reduce((n, v) => n + v.seconds, 0);
+export const videoSeconds = (s: Stock | undefined, start = 0) => (s?.videos ?? []).slice(start, start + REEL_MAX_CLIPS).reduce((n, v) => n + v.seconds, 0);
 export const canReel = (s: Stock | undefined) => videoSeconds(s) >= REEL_MIN_SECONDS;
 export const canPhoto = (s: Stock | undefined) => (s?.photos.length ?? 0) > 0;
+
+/** Estimate how many reels Autopilot can make as it consumes the highest-ranked fresh clips in order. */
+export function freshReelBatches(stock: Stock): number {
+  let batches = 0;
+  for (let start = 0; start < stock.videos.length; start += REEL_MAX_CLIPS) {
+    if (videoSeconds(stock, start) < REEL_MIN_SECONDS) break;
+    batches++;
+  }
+  return batches;
+}
 
 /** Files grouped by roof system; "tips" gets photos with no system (or "other"). */
 export function stockBySystem(media: { id: string; kind: "photo" | "video"; roofSystem: string | null; duration: number | null; score: number | null }[]): Map<Topic, Stock> {
@@ -189,7 +199,7 @@ export function chooseTopics(input: {
   // "tips" only fills in when the roof systems run out.
   const systems = usable.filter((t) => t !== "tips");
   let ranked: Topic[];
-  if (scores && Object.keys(scores).length >= 2) {
+  if (scores && Object.keys(scores).length) {
     const oldest = [...systems].sort(order)[0];
     const best = [...systems].sort((a, b) => (scores[b] ?? 1) - (scores[a] ?? 1) || order(a, b));
     ranked = oldest ? [oldest, ...best.filter((t) => t !== oldest)] : best;
@@ -213,14 +223,19 @@ export function chooseTopics(input: {
 }
 
 /** Results score per roof system from the "What's working" topic groups (labels -> topics). */
-export function scoresFromGroups(groups: { label: string; posts: number; score: number }[], minPosts = 3): Partial<Record<Topic, number>> | null {
+export function scoresFromGroups(groups: { label: string; posts: number; score: number; leads?: number }[], minPosts = 3): Partial<Record<Topic, number>> | null {
   const byLabel = new Map(Object.entries(TOPIC_LABEL).map(([t, l]) => [l, t as Topic]));
   const out: Partial<Record<Topic, number>> = {};
+  let hasExactLead = false;
   for (const g of groups) {
     const t = byLabel.get(g.label);
-    if (t && g.posts >= minPosts) out[t] = g.score;
+    const converted = (g.leads ?? 0) > 0;
+    if (t && (g.posts >= minPosts || converted)) {
+      out[t] = g.score;
+      hasExactLead ||= converted;
+    }
   }
-  return Object.keys(out).length >= 2 ? out : null;
+  return hasExactLead || Object.keys(out).length >= 2 ? out : null;
 }
 
 // ---------------------------------------------------------------- times

@@ -1,5 +1,6 @@
 import type { MediaStatus, PostStatus } from "./status.ts";
 import type { Language, Platform, Violation } from "./rules.ts";
+import type { ReelRecipe } from "./reelRecipe.ts";
 
 export type MediaKind = "photo" | "video";
 
@@ -38,6 +39,9 @@ export interface Post {
   hook: string;
   /** Search title for video platforms (YouTube Shorts, Facebook Reels). Empty = built from the hook. */
   title: string;
+  /** Angle requested from the draft writer. */
+  draftAngle?: string | null;
+  reelRecipe?: ReelRecipe | null;
   /** Final text sent to Metricool. */
   text: string;
   violations: Violation[];

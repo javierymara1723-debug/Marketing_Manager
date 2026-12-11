@@ -70,6 +70,8 @@ CREATE TABLE IF NOT EXISTS ss2_settings (
 ALTER TABLE ss2_posts ADD COLUMN IF NOT EXISTS hook VARCHAR(200) NOT NULL DEFAULT '' AFTER site_path;
 -- Dec 2026: search-ranked video title (YouTube Shorts, Facebook Reels).
 ALTER TABLE ss2_posts ADD COLUMN IF NOT EXISTS title VARCHAR(160) NOT NULL DEFAULT '' AFTER hook;
+ALTER TABLE ss2_posts ADD COLUMN IF NOT EXISTS draft_angle TEXT NULL;
+ALTER TABLE ss2_posts ADD COLUMN IF NOT EXISTS reel_recipe JSON NULL;
 
 -- Dec 2026: per-post performance read from Metricool (views, watch time, engagement), one row per published item.
 CREATE TABLE IF NOT EXISTS ss2_post_stats (
@@ -92,3 +94,7 @@ CREATE TABLE IF NOT EXISTS ss2_post_stats (
   INDEX idx_stats_published (published_at),
   INDEX idx_stats_post (post_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+ALTER TABLE ss2_post_stats
+  ADD COLUMN IF NOT EXISTS watch_ratio DOUBLE NULL AFTER avg_watch_seconds,
+  ADD COLUMN IF NOT EXISTS social_actions INT NULL AFTER watch_ratio;

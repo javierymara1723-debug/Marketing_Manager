@@ -2,7 +2,7 @@
 // this decides the final title, description, tags and settings, and whether it is safe to make
 // the Short Public. Pure: no network, so it is easy to test.
 import { applySpanishGlossary } from "./glossary.ts";
-import { studioLink } from "./leads.ts";
+import { reelPostOfCampaign, studioLink } from "./leads.ts";
 import { topicFromText } from "./planner.ts";
 import { checkBody, isBlocking, PHONE, youtubeTitle, type Language } from "./rules.ts";
 
@@ -109,9 +109,17 @@ export function finishShort(raw: YoutubeVideo): FinishedShort {
 
   const hashtags: string[] = [];
   const body: string[] = [];
+  let trackedLink: string | null = null;
   for (const raw of v.description.split("\n")) {
     for (const h of raw.match(/#[\p{L}\p{N}_]+/gu) ?? []) hashtags.push(h);
     const line = raw.replace(/#[\p{L}\p{N}_]+/gu, "").trim();
+    // The Studio includes the exact reel on its own website line at upload time.
+    if (line.startsWith("https://marvaroofing.com/?")) {
+      const link = URL.parse(line);
+      const campaign = link?.searchParams.get("utm_campaign") ?? "";
+      if (link?.searchParams.get("utm_source") === "youtube" && link.searchParams.get("utm_medium") === "social" && reelPostOfCampaign(campaign))
+        trackedLink = `https://marvaroofing.com/?${new URLSearchParams({ utm_source: "youtube", utm_medium: "social", utm_campaign: campaign })}`;
+    }
     if (line && !SIGNOFF.test(line) && line !== KEYWORD_LINE.en && line !== KEYWORD_LINE.es) body.push(line);
   }
   if (!body.length || !firstLineHasTitle(body[0]!, hook)) body.unshift(fixCaps(hook, language));
@@ -122,8 +130,9 @@ export function finishShort(raw: YoutubeVideo): FinishedShort {
     .slice(0, 12)
     .join(" ");
   // The website line is a tracked link, so a lead from this Short is credited to YouTube and its roof system.
-  const contact = CONTACT[language].map((l) => (l === "marvaroofing.com" ? studioLink("youtube", topicFromText(`${v.title} ${v.description}`)) : l));
-  const description = [body.join("\n"), contact.join("\n"), tagsLine].join("\n\n");
+  const contact = CONTACT[language].map((l) => (l === "marvaroofing.com" ? trackedLink ?? studioLink("youtube", topicFromText(`${v.title} ${v.description}`)) : l));
+  const signoff = `\n\n${contact.join("\n")}\n\n${tagsLine}`;
+  const description = body.join("\n").slice(0, 5000 - signoff.length).trimEnd() + signoff;
 
   // George's approved tag set (Dec 4) comes from the Metricool draft and is kept as is.
   if (v.tags.length) return { title, description: description.slice(0, 5000), tags: v.tags, categoryId: SHORTS_CATEGORY, language };

@@ -5,10 +5,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Repository } from "./db/repository.ts";
 import {
-  CHANNELS, CHANNEL_LABEL, SEARCH_WORDS, channelOf, countReplies, finishReply, looksRelevant, neighborsLink, parseFeed, parseGroup,
+  CHANNELS, CHANNEL_LABEL, SEARCH_WORDS, channelOf, countReplies, finishReply, looksRelevant, neighborhoodReply, neighborsLink, parseFeed, parseGroup,
   replyPrompt, searchLink, REPLY_SYSTEM, type Channel, type Group, type LoggedReply, type ReplyDraft,
 } from "./domain/neighbors.ts";
-import type { Violation } from "./domain/rules.ts";
+import { PHONE, type Violation } from "./domain/rules.ts";
 import { readStormState, stormGroupPrompt, stormWhat, STORM_KEY, type Storm } from "./domain/storm.ts";
 import { cityFor } from "./domain/autopilot.ts";
 import { dayOf } from "./domain/planner.ts";
@@ -158,9 +158,8 @@ export class Neighbors {
 
   /** Writes a reply to a pasted post. Nothing is posted. */
   async draft(input: { text: string; channel: Channel; note?: string }): Promise<ReplyDraft & { problems: Violation[]; link: string }> {
-    if (!this.d.writer) throw new Error("Reply writing isn't set up (no Claude key).");
     if (input.text.trim().length < 10) throw new Error("Paste the post you want to answer first.");
-    const d = await this.d.writer.write(REPLY_SYSTEM, replyPrompt(input));
+    const d = this.d.writer ? await this.d.writer.write(REPLY_SYSTEM, replyPrompt(input)) : neighborhoodReply(input);
     const { reply, problems } = d.worthReplying ? finishReply(d) : { reply: "", problems: [] };
     return { ...d, reply, problems, link: neighborsLink(input.channel) };
   }
@@ -175,10 +174,14 @@ export class Neighbors {
 
   /** A post for local groups after a storm (a person posts it, only where the group allows business posts). */
   async stormDraft(): Promise<ReplyDraft & { problems: Violation[]; link: string }> {
-    if (!this.d.writer) throw new Error("Writing isn't set up (no Claude key).");
     const s = await this.storm();
     if (!s) throw new Error("No recent storm warning for the Valley.");
-    const d = await this.d.writer.write(REPLY_SYSTEM, stormGroupPrompt(s, cityFor(dayOf(this.now()), 0)));
+    const d: ReplyDraft = this.d.writer
+      ? await this.d.writer.write(REPLY_SYSTEM, stormGroupPrompt(s, cityFor(dayOf(this.now()), 0)))
+      : {
+          worthReplying: true, why: "The National Weather Service issued a local warning.", language: "en",
+          reply: `The National Weather Service issued a ${s.event.toLowerCase()} for ${s.counties.join(", ")}. From the ground, look for loose shingles or storm debris, and take photos of changes you can see safely. We're Marva Roofing in Edinburg. Call ${PHONE} if you'd like a free inspection.`,
+        };
     const { reply, problems } = finishReply({ ...d, worthReplying: true });
     return { ...d, worthReplying: true, reply, problems, link: neighborsLink("facebook_group") };
   }

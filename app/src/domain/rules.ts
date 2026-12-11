@@ -181,6 +181,7 @@ function normalizeTopicTag(tag: string): string {
 }
 
 export interface ComposeInput {
+  postId?: string;
   platform: Platform;
   language: Language;
   body: string;
@@ -221,7 +222,7 @@ export function gbpTracking(language: Language): string {
 }
 
 /** Builds the final post text: body + call to action + sign-off + hashtags, shaped for the platform. */
-export function composePost({ platform, language, body, topicTag, sitePath }: ComposeInput): string {
+export function composePost({ postId, platform, language, body, topicTag, sitePath }: ComposeInput): string {
   const rule = PLATFORM_RULES[platform];
   if (rule.maxChars === 0) return ""; // Stories carry no caption.
   // The topic tag fills the last hashtag spot. When the draft has none, or it repeats a tag that's
@@ -262,13 +263,15 @@ export function composePost({ platform, language, body, topicTag, sitePath }: Co
   if (platform === "youtube_short") {
     // Matches the approved YouTube Shorts finishing rules (reels/youtube-shorts-finish-rules.md).
     const s = SIGNOFF[language];
-    parts.push(`${s.ytPhone}\n${studioLink("youtube", topicFromText(`${topicTag} ${body}`))}\n${s.ytTagline}`);
+    parts.push(`${s.ytPhone}\n${studioLink("youtube", topicFromText(`${topicTag} ${body}`), postId)}\n${s.ytTagline}`);
     parts.push(["#Shorts", FIXED_TAGS[0], topic, FIXED_TAGS[1], "#956", FIXED_TAGS[2]].filter(Boolean).join(" "));
     return parts.join("\n\n");
   }
   // Facebook links are clickable: they carry the platform and roof system so Marva CRM can credit the lead
   // (George, Dec 9). Instagram and TikTok captions keep the plain name (links there aren't clickable).
-  const site = platform === "facebook_post" || platform === "facebook_reel" ? studioLink("facebook", topicFromText(`${topicTag} ${body}`)) : "marvaroofing.com";
+  const site = platform === "facebook_post" || platform === "facebook_reel"
+    ? studioLink("facebook", topicFromText(`${topicTag} ${body}`), platform === "facebook_reel" ? postId : undefined)
+    : "marvaroofing.com";
   parts.push(`${BRAND_LINE}\n${SIGNOFF[language].call} ${PHONE} | ${site}`);
   if (platform === "tiktok_video" || platform === "instagram_post" || platform === "instagram_reel")
     // George's TikTok set (Dec 4): the tags on Marva's best TikToks, plus one topic tag. TikTok and

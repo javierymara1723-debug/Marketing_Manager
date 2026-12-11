@@ -16,6 +16,8 @@ export interface DriveFile {
   createdTime: string;
   /** Drive's checksum of the bytes: two files with the same one are exact copies. */
   md5?: string | null;
+  /** Named subfolders between the intake folder and the file. */
+  folders?: string[];
 }
 
 const SCOPE = "https://www.googleapis.com/auth/drive.readonly";
@@ -62,18 +64,21 @@ export class DriveClient {
     if (!/^[A-Za-z0-9_-]+$/.test(folderId)) throw new Error("Bad folder id");
     const files: DriveFile[] = [];
     const seen = new Set<string>([folderId]);
-    let level = [folderId];
+    let level: { id: string; names: string[] }[] = [{ id: folderId, names: [] }];
     for (let depth = 0; level.length && depth <= maxDepth; depth++) {
-      const next: string[] = [];
+      const next: typeof level = [];
       for (const folder of level)
-        for (const f of await this.children(folder)) {
+        for (const f of await this.children(folder.id)) {
           if (f.mimeType === "application/vnd.google-apps.folder") {
             if (depth < maxDepth && !seen.has(f.id) && seen.size < maxFolders) {
               seen.add(f.id);
-              next.push(f.id);
+              next.push({ id: f.id, names: [...folder.names, f.name] });
             }
           } else if (f.mimeType.startsWith("image/") || f.mimeType.startsWith("video/"))
-            files.push({ id: f.id, name: f.name, mimeType: f.mimeType, size: f.size ? Number(f.size) : null, createdTime: f.createdTime, md5: f.md5Checksum ?? null });
+            files.push({
+              id: f.id, name: f.name, mimeType: f.mimeType, size: f.size ? Number(f.size) : null,
+              createdTime: f.createdTime, md5: f.md5Checksum ?? null, folders: folder.names,
+            });
         }
       level = next;
     }

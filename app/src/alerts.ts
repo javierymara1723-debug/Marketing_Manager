@@ -6,7 +6,7 @@
 
 import nodemailer from "nodemailer";
 import type { Repository } from "./db/repository.ts";
-import { ctDay, ctHour, instantAlerts, morningSummary, type AlertSnapshot } from "./domain/alerts.ts";
+import { ctDay, ctHour, footageShootList, instantAlerts, morningSummary, SHOOT_LIST_DAYS, type AlertSnapshot } from "./domain/alerts.ts";
 import { openToken, sealToken } from "./integrations/youtube.ts";
 
 export const ALERTS_KEY = "alerts";
@@ -163,6 +163,14 @@ export class Alerts {
         await this.send(m.subject, m.text);
         sent.summary = ctDay(now);
         out.push("morning summary");
+      }
+      if (!sent.shootList || now - Date.parse(sent.shootList) >= SHOOT_LIST_DAYS * DAY) {
+        const shootList = footageShootList(snap);
+        if (shootList) {
+          await this.send(shootList.subject, shootList.text);
+          sent.shootList = new Date(now).toISOString();
+          out.push("weekly footage shoot list");
+        }
       }
       delete sent.error;
     } catch (err) {
