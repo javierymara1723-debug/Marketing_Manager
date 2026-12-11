@@ -492,8 +492,47 @@ function backupCard(b) {
 // Marva in local conversations (Facebook groups, Nextdoor, Reddit, Instagram). The Studio finds posts and
 // writes the reply; a person pastes it and taps "I posted it". The Studio never posts in groups itself:
 // no platform allows that for a business, and automated comments get Pages banned.
+// Nextdoor Business Page: automatic posts through Nextdoor's Publish API once Nextdoor approves Marva,
+// or today's text to paste by hand until then.
+function nextdoorCard(nd, copy, refresh) {
+  if (!nd) return null;
+  const act = (fn) => async (e) => { e.target.disabled = true; try { await fn(); } catch (err) { toast(err.message); } refresh(); };
+  const id = $("input", { type: "text", placeholder: "Client id", style: "flex:1;min-width:180px" });
+  const secret = $("input", { type: "password", placeholder: "Client secret", style: "flex:1;min-width:180px" });
+  const recent = nd.recent.length ? $("ul", { class: "small" }, nd.recent.map((r) => $("li", {}, `${r.day}: `, r.error ? $("span", { class: "error" }, r.error) : r.link ? $("a", { href: r.link, target: "_blank", rel: "noopener" }, "posted") : (r.how === "by_hand" ? "posted by hand" : "posted")))) : null;
+  return $("div", { class: "card" },
+    $("div", { style: "display:flex;gap:10px;align-items:center;flex-wrap:wrap" },
+      $("h3", { style: "margin:0" }, "Nextdoor Business Page"),
+      $("span", { class: "tag " + (nd.connected && nd.on ? "ok" : "warn") }, nd.connected ? (nd.on ? "Posting by itself" : "Paused") : "Not connected")),
+    $("p", { class: "muted small" }, `${nd.days} Central, one post: the newest English Facebook photo post that already went out, with a line saying who we are.`),
+    nd.connected ? [
+      $("p", {}, `Connected as ${nd.profileName}.`),
+      $("div", { style: "display:flex;gap:8px;flex-wrap:wrap" },
+        $("button", { class: "btn", onclick: act(() => api("PUT", "/api/nextdoor", { on: !nd.on })) }, nd.on ? "Pause Nextdoor posts" : "Start Nextdoor posts"),
+        $("button", { class: "btn", onclick: act(async () => { if (confirm("Disconnect Nextdoor?")) await api("POST", "/api/nextdoor/disconnect"); }) }, "Disconnect")),
+    ] : [
+      nd.today ? $("div", { class: "finding" },
+        nd.today.mediaId && $("img", { src: `/api/media/${nd.today.mediaId}/thumb`, alt: "", style: "width:72px;height:72px;object-fit:cover;border-radius:6px" }),
+        $("div", { style: "flex:1" },
+          $("b", {}, "Today's Nextdoor post"),
+          $("div", { class: "small", style: "white-space:pre-wrap" }, nd.today.text),
+          $("div", { style: "display:flex;gap:8px;flex-wrap:wrap;margin-top:6px" },
+            $("button", { class: "btn small primary", onclick: () => copy(nd.today.text, "Post") }, "Copy text"),
+            nd.today.mediaId && $("a", { class: "btn small", style: "text-decoration:none", href: `/api/media/${nd.today.mediaId}/thumb`, download: "nextdoor-photo.jpg" }, "Save photo"),
+            $("button", { class: "btn small", onclick: act(async () => { await api("POST", "/api/nextdoor/posted", { postId: nd.today.postId }); toast("Counted."); }) }, "I posted it on Nextdoor"))))
+        : $("p", { class: "muted small" }, "Nothing to post by hand right now. On posting days, today's text shows here."),
+      $("details", { class: "legend" },
+        $("summary", {}, "Connect Nextdoor so it posts by itself"),
+        $("p", { class: "small" }, "1. Apply at forms.gle/i2hHc4A9noKJRBGW9 (Nextdoor's Publishing API form). For Redirect URI enter: ", $("code", {}, nd.redirectUri)),
+        $("p", { class: "small" }, "2. When Nextdoor emails a client id and client secret, paste them here and click Save."),
+        $("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, id, secret, $("button", { class: "btn", onclick: act(async () => { await api("POST", "/api/nextdoor/app", { clientId: id.value, clientSecret: secret.value }); toast("Saved. Now click Connect Nextdoor."); }) }, "Save")),
+        nd.hasApp && $("p", {}, "3. ", $("a", { class: "btn primary", style: "text-decoration:none", href: "/nextdoor/connect" }, "Connect Nextdoor"), $("span", { class: "muted small" }, " Sign in with the account that owns the Marva Business Page."))),
+    ],
+    recent);
+}
+
 async function neighborsView() {
-  const v = await api("GET", "/api/neighbors");
+  const [v, nd] = await Promise.all([api("GET", "/api/neighbors"), api("GET", "/api/nextdoor").catch(() => null)]);
   S.nb = S.nb || { text: "", channel: "facebook_group", note: "", draft: null, foundId: null, url: "" };
   const nb = S.nb;
   const CH = Object.fromEntries(v.channels.map((c) => [c.id, c]));
@@ -610,7 +649,7 @@ async function neighborsView() {
   return $("div", { class: "res" },
     $("h2", {}, "Neighbors"),
     $("p", { class: "muted small" }, "Be the helpful roofer in local groups. About 10 minutes a day: find posts about roofs, let the Studio write a short helpful reply in English or Spanish, paste it, and tap I posted it. The Studio never posts in groups by itself, because Facebook, Reddit and Nextdoor ban businesses that automate comments."),
-    storm, step1, step2, step3, week, settings);
+    storm, step1, step2, step3, nextdoorCard(nd, copy, refresh), week, settings);
 }
 
 // ---------------------------------------------------------------- what's working
