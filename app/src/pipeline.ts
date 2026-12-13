@@ -4,7 +4,7 @@
 import type { Repository } from "./db/repository.ts";
 import { RuleError, type Studio } from "./domain/studio.ts";
 import type { MediaItem, Post } from "./domain/types.ts";
-import { hookStyleOf, reelPostingSlot, type ReelRenderRecipe } from "./domain/reelRecipe.ts";
+import { hookStyleOf, isSilentReel, reelPostingSlot, SILENT_REEL, type ReelRenderRecipe } from "./domain/reelRecipe.ts";
 import { PLATFORM_INFO, youtubeTitle, type Language, type Platform } from "./domain/rules.ts";
 import { pickTitle } from "./domain/titlePick.ts";
 import {
@@ -72,6 +72,8 @@ export interface PipelineDeps {
   writer: DraftWriter;
   metricool: Pick<MetricoolClient, "createPost" | "getStatus">;
   log?: (msg: string) => void;
+  /** Demo and tests only: lets the simple cut (no voice) through. Never set in production: a reel without a voice over is never sent. */
+  silentReelsOk?: boolean;
   /** Approved-style reels (voice, music, intro/outro). Without it, reels fall back to the simple cut. */
   reels?: {
     make(input: {
@@ -733,6 +735,15 @@ export class Pipeline {
     }
   }
 
+  /** Throws away a not-yet-approved reel that has no voice over and makes it again (its footage is freed first). */
+  private async remakeSilent(post: Post): Promise<Post> {
+    const old = post.mediaRef!.slice(4);
+    if (!this.replaced.has(old)) await this.d.reels?.release?.(old).catch(() => {});
+    this.replaced.add(old);
+    this.log(`post ${post.id}: reel had no voice over, making it again`);
+    return this.prepareMedia(await this.d.studio.setMediaRef(post.id, null));
+  }
+
   /** Logs what footage is left for reels that failed for lack of it (run at start, to see the real numbers). */
   async footageReport(): Promise<void> {
     const reels = this.d.reels;
@@ -769,6 +780,8 @@ export class Pipeline {
     const post = await this.d.repo.getPost(postId);
     if (!post) throw new Error("Post not found");
     let durationSeconds: number | undefined;
+    // A reel without a voice over never goes out (George, Dec 13 2026).
+    if (!this.d.silentReelsOk && isSilentReel(post)) throw new Error(SILENT_REEL);
     if (post.mediaRef?.startsWith("job:")) {
       const job = await this.d.renderer.job(post.mediaRef.slice(4));
       if (job.status !== "done") throw new Error(job.status === "failed" ? `The video failed to render: ${job.error}` : "The video is still rendering.");
@@ -784,6 +797,7 @@ export class Pipeline {
       {
         studio: this.d.studio, repo: this.d.repo, metricool: this.d.metricool, publishMedia: (ref, platform) => this.d.renderer.publishRef(ref, platform === "instagram_post" ? "instagram" : undefined),
         pickYoutubeTitle: this.d.titles ? (p) => this.pickYoutubeTitle(p) : undefined,
+        silentReelsOk: this.d.silentReelsOk,
       },
       postId,
     );
@@ -828,7 +842,11 @@ export class Pipeline {
         ["quality", () => this.recheckLibrary()],
         ["renders", async () => {
           for (const status of ["ready_for_review", "needs_fix"] as const)
-            for (const p of await this.d.repo.listPosts(status)) if (!p.mediaRef && !p.error) await this.prepareMedia(p);
+            for (const p of await this.d.repo.listPosts(status)) {
+              if (!p.mediaRef && !p.error) await this.prepareMedia(p);
+              // A reel made without a voice over (Dec 11-13 2026) and not sent yet is made again with the voice.
+              else if (!this.d.silentReelsOk && this.d.reels && isSilentReel(p)) await this.remakeSilent(p);
+            }
         }],
         ["metricool", () => syncStatuses({ studio: this.d.studio, repo: this.d.repo, metricool: this.d.metricool })],
       ];

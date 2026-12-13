@@ -102,6 +102,13 @@ the first campaign seen in the tab. A signed CRM `lead.created` event for a new 
 that post. Existing contacts, direct calls, and messages may still have topic or platform attribution.
 YouTube displays ordinary Shorts description links as text.
 
+Every reel has a voice over (vidIQ voices: Chris in English, Francisco in Spanish; `VIDIQ_API_KEY`).
+A reel is never made or sent without one: with no voice connected `ReelMaker.make` fails with a
+plain reason, an empty voice stops the reel, approval and the Metricool send both refuse a reel
+whose recipe has no voice, and a waiting silent reel is made again on the next tick. Claude writes
+the spoken script when `ANTHROPIC_API_KEY` is set; otherwise the checked caption is read
+(`app/src/reels/localBody.ts`).
+
 Google Business "Learn more" links carry `utm_source=google&utm_medium=organic&utm_campaign=gbp_post`
 so Google Analytics can count visits from Studio posts.
 

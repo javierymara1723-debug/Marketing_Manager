@@ -198,3 +198,10 @@ test("graphMailer gets an app token, then calls sendMail for the mailbox", async
   const denied = (async () => (n++ === 0 ? new Response(JSON.stringify({ access_token: "tok" }), { status: 200 }) : new Response(JSON.stringify({ error: { code: "ErrorAccessDenied", message: "Access is denied." } }), { status: 403 }))) as unknown as typeof fetch;
   await assert.rejects(graphMailer(denied)({ via: "office365", tenantId: "t", clientId: "c", password: "x", from: "a@b.co", to: ["c@d.co"], subject: "s", text: "t" }), /Mail\.Send/);
 });
+
+test("an alert goes out when the reel voice isn't connected, since no reel is made without it", () => {
+  assert.ok(!instantAlerts(snap({ voice: true })).some((a) => a.key === "voice-off"));
+  assert.ok(!instantAlerts(snap()).some((a) => a.key === "voice-off"));
+  const off = instantAlerts(snap({ voice: false })).find((a) => a.key === "voice-off");
+  assert.match(off!.title, /voice over isn't connected/);
+});

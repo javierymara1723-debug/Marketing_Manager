@@ -7,11 +7,10 @@ import type { Language } from "../domain/rules.ts";
 import { checkBody, isBlocking } from "../domain/rules.ts";
 import { applySpanishGlossary, SPANISH_GLOSSARY } from "../domain/glossary.ts";
 import { hookStyleOf, type ReelRenderRecipe } from "../domain/reelRecipe.ts";
-import { DEFAULT_REEL_RULES, ReelRulesSchema } from "../domain/reelRules.ts";
 import type { MediaItem } from "../domain/types.ts";
 import type { MarvaReelPlan, ShotMoment, SourceInfo } from "../integrations/renderer.ts";
 import type { Word } from "../integrations/vidiq.ts";
-import { localBody, LOCAL_BODY_SECONDS, silentBodyWav } from "./localBody.ts";
+import { localScriptWriter } from "./localBody.ts";
 
 /** Fixed Drive files (REQUIRED intro/outro masters folder, logo, MusicForSocial). */
 export const KIT_FILES = {
@@ -25,7 +24,10 @@ export const KIT_KEY = "reel_kit";
 export const USAGE_KEY = "clip_usage";
 export const MUSIC_KEY = "music_usage";
 export const VOICE_KEY = "reel_voices";
-const LOCAL_TRACK_KEY = "reel_local_track";
+export const NO_VOICE = "Reels need a voice over, and the vidIQ voice isn't connected (VIDIQ_API_KEY), so this reel was not made or sent.";
+/** A usable voice over: a real audio track of at least 3 seconds with timed words. */
+export const hasVoice = (v: { sourceId?: string; seconds?: number; words?: unknown[] }) =>
+  !!v.sourceId && Number.isFinite(v.seconds) && (v.seconds ?? 0) >= 3 && Array.isArray(v.words) && v.words.length >= 5;
 /** Longest hold: English sections wait 90 days. */
 export const REUSE_DAYS = 90;
 /** Days before a section can come back in the same language. George, Dec 6: Spanish may reuse after 14 days. */
@@ -381,19 +383,6 @@ export class ReelMaker {
     return t;
   }
 
-  private localTrack?: Promise<Pick<Src, "sourceId" | "seconds">>;
-
-  private async loadLocalTrack() {
-    const track = await this.d.settings.get(LOCAL_TRACK_KEY) as Pick<Src, "sourceId" | "seconds"> | null;
-    if (track?.sourceId && track.seconds === LOCAL_BODY_SECONDS) return track;
-    const source = await this.d.renderer.upload(silentBodyWav());
-    if (!source.isAudio || Math.abs(source.duration - LOCAL_BODY_SECONDS) > 0.02)
-      throw new Error("The renderer could not read the local reel timing track.");
-    const uploaded = { sourceId: source.sourceId, seconds: source.duration };
-    await this.d.settings.set(LOCAL_TRACK_KEY, uploaded);
-    return uploaded;
-  }
-
   private pendingMoments = new Map<string, Promise<ShotMoment[] | null>>();
 
   private async shotMoments(media: MediaItem[]): Promise<MomentIndex> {
@@ -434,29 +423,26 @@ export class ReelMaker {
       const now = this.now();
       pickShots(media, rough, language, usage, now, twinOf(usage, media, language, now), { openings: reelOpenings(usage) });
     };
-    const { writer, voice: voiceProvider } = this.d;
-    const useVoice = !!(writer && voiceProvider);
+    const { voice: voiceProvider } = this.d;
+    // George's approved reel style has a voice over. Never render (or send) a reel without one: fail so it is held and remade.
+    if (!voiceProvider) throw new Error(NO_VOICE);
+    // Claude writes the script when it is connected; otherwise the checked caption becomes the spoken script.
+    const writer = this.d.writer ?? localScriptWriter;
     let saved: { script: Script; sourceId: string; seconds: number; words: Word[]; voiceName?: string };
-    if (useVoice) {
-      // Keyed by the words, so a retry with different footage reuses its paid voice.
-      const cacheKey = `${language}|${input.caption}|${input.hook}`;
-      const voices = ((await this.d.settings.get(VOICE_KEY)) ?? {}) as Record<string, typeof saved>;
-      const existing = voices[cacheKey];
-      if (existing) {
-        saved = existing;
-      } else {
-        const script = await writeScript(writer, { language, facts, caption: input.caption, hook: input.hook, guide: input.guide });
-        preflight(script.script.split(/\s+/).length / 2.6);
-        const vo = await voiceProvider.speak(script.script, language);
-        const up = await this.d.renderer.upload(await this.download(vo.audioUrl));
-        saved = { script, sourceId: up.sourceId, seconds: up.duration, words: vo.words, voiceName: vo.voiceName };
-        await this.d.settings.set(VOICE_KEY, Object.fromEntries([...Object.entries(voices).slice(-50), [cacheKey, saved]]));
-      }
+    // Keyed by the words, so a retry with different footage reuses its paid voice.
+    const cacheKey = `${language}|${input.caption}|${input.hook}`;
+    const voices = ((await this.d.settings.get(VOICE_KEY)) ?? {}) as Record<string, typeof saved>;
+    const existing = voices[cacheKey];
+    if (existing && hasVoice(existing)) {
+      saved = existing;
     } else {
-      const body = localBody(language, input.caption, input.hook);
-      // Persist just the one timing track; the text and timecodes are cheap to derive again.
-      this.localTrack ??= this.loadLocalTrack().catch((err) => { this.localTrack = undefined; throw err; });
-      saved = { ...body, ...await this.localTrack };
+      const script = await writeScript(writer, { language, facts, caption: input.caption, hook: input.hook, guide: input.guide });
+      preflight(script.script.split(/\s+/).length / 2.6);
+      const vo = await voiceProvider.speak(script.script, language);
+      const up = await this.d.renderer.upload(await this.download(vo.audioUrl));
+      saved = { script, sourceId: up.sourceId, seconds: up.duration, words: vo.words, voiceName: vo.voiceName };
+      if (!up.isAudio || !hasVoice(saved)) throw new Error("The voice over came back empty or too short, so the reel was not made.");
+      await this.d.settings.set(VOICE_KEY, Object.fromEntries([...Object.entries(voices).slice(-50), [cacheKey, saved]]));
     }
     const script = saved.script;
     const words = saved.words;
@@ -491,16 +477,13 @@ export class ReelMaker {
         : fresh;
       const twin = twinOf(usage, media, language, now);
       const { shots, used } = pickShots(media, needs, language, usage, now, twin, { moments, openings: reelOpenings(usage) });
-      const hookSeconds = ReelRulesSchema.shape.hookSeconds.safeParse(input.hookSeconds).data ?? DEFAULT_REEL_RULES.hookSeconds;
       const plan: MarvaReelPlan = {
         kind: "marva_reel",
         introSourceId: kit.intro.sourceId, outroSourceId: kit.outro.sourceId, logoSourceId: kit.logo.sourceId,
         voiceSourceId: voice.sourceId, musicSourceId: music.sourceId,
         beatPeriod: Math.min(1.5, Math.max(0.25, music.beatPeriod)), musicPhase: Math.max(0, music.beatPhase), musicVolume: 0.2,
         shots, cuts, words, hook: script.hook,
-        hookUntil: useVoice
-          ? Math.min(4, Math.max(1.5, words.find((w) => /[.!?]$/.test(w[2]))?.[1] ?? 3))
-          : hookSeconds,
+        hookUntil: Math.min(4, Math.max(1.5, words.find((w) => /[.!?]$/.test(w[2]))?.[1] ?? 3)),
         introText: "¡QUÉ DICE MI GENTE!", outroText: "¡PURO 956!", endLines: ["marvaroofing.com", "956-217-9989"],
       };
       const jobId = await this.d.renderer.submit(plan);
@@ -508,12 +491,12 @@ export class ReelMaker {
       if (input.onRecipe) {
         const opening = media.find((m) => m.sourceId === shots[0]?.sourceId);
         input.onRecipe({
-          hookStyle: hookStyleOf(useVoice ? script.script : script.hook.replace(/\n/g, " ")),
+          hookStyle: hookStyleOf(script.script),
           durationSeconds: Math.round((kit.intro.seconds + 0.12 + voice.duration + 0.25 + kit.outro.seconds) * 1000) / 1000,
           cutCount: shots.length - 1,
           openingShot: opening ? { mediaId: opening.id, kind: opening.kind, start: shots[0]!.start } : null,
           musicTrack: music.name,
-          voice: saved.voiceName ?? null,
+          voice: saved.voiceName ?? "vidIQ",
         });
       }
       return jobId;

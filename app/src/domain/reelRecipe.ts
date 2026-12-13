@@ -37,3 +37,8 @@ export function reelPostingSlot(iso: string | null): string | null {
   const time = Date.parse(iso ?? "");
   return Number.isFinite(time) ? clock.format(time) : null;
 }
+
+export const SILENT_REEL = "This reel has no voice over, so it was not sent. Use \"Make it again\" to remake it with the voice.";
+/** A reel whose recipe says it was rendered without a voice. Reels from before recipes existed (Dec 11 2026) were all voiced. */
+export const isSilentReel = (post: { mediaRef?: string | null; reelRecipe?: { voice: string | null } | null }) =>
+  !!post.mediaRef?.startsWith("job:") && !!post.reelRecipe && !post.reelRecipe.voice;

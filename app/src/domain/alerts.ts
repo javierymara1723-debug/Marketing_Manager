@@ -24,6 +24,8 @@ export interface AlertSnapshot {
   disk: { percent: number; limitPercent: number; alarmPercent: number } | null;
   leads: { total: number; bySource: { label: string; leads: number }[] } | null;
   credits: number | null;
+  /** False when the reel voice (vidIQ) isn't connected: no reel is made without a voice over. */
+  voice?: boolean;
 }
 
 export interface Alert { key: string; title: string; detail: string }
@@ -65,6 +67,8 @@ export function instantAlerts(s: AlertSnapshot): Alert[] {
     out.push({ key: "drive-signin", title: "Google Drive backups stopped", detail: `${s.backup.last.error}\nIn the Studio, open Alerts & storage and click Reconnect Google Drive.` });
   if (s.disk && s.disk.percent >= s.disk.alarmPercent)
     out.push({ key: "disk-full", title: `Video server disk is ${s.disk.percent}% full`, detail: "The cleanup has nothing more it can safely delete. Reels will stop being made when the disk is full. Reply to this email or open a Claude chat to decide what to remove, or upgrade the VPS disk in Hostinger." });
+  if (s.voice === false)
+    out.push({ key: "voice-off", title: "Reels are stopped: the voice over isn't connected", detail: "The Studio never sends a reel without a voice over, so no reels are being made (photo posts keep going). In Hostinger hPanel, set VIDIQ_API_KEY for the Studio app again, or open a Claude chat to fix it." });
   if (s.credits !== null && s.credits < CREDITS_LOW)
     out.push({ key: "credits-low", title: `vidIQ credits are low (${s.credits} left)`, detail: "Each reel uses about 30 credits per language. When they run out, reels stop being made (photo posts keep going). Top up in vidIQ." });
   return out;

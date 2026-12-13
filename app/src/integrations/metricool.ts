@@ -7,6 +7,7 @@ import type { Repository } from "../db/repository.ts";
 import { checkPost, videoTitle, youtubeTitle, type Platform } from "../domain/rules.ts";
 import { checkPlatformMedia, PLATFORM_RULES } from "../domain/platformRules.ts";
 import { dayOf, zonedTime } from "../domain/planner.ts";
+import { isSilentReel, SILENT_REEL } from "../domain/reelRecipe.ts";
 import { statRequests, type StatRow } from "./metricoolStats.ts";
 
 export const TIMEZONE = "America/Chicago";
@@ -325,6 +326,8 @@ export async function sendApproved(
     publishMedia: (mediaRef: string, platform?: Platform) => Promise<string>;
     /** YouTube Shorts only: the vidIQ-picked title (core words, no suffix), or null to keep the post's own. Never blocks a send. */
     pickYoutubeTitle?: (post: Post) => Promise<string | null>;
+    /** Demo and tests only. In production a reel without a voice over is never sent. */
+    silentReelsOk?: boolean;
     now?: () => Date;
   },
   postId: string,
@@ -332,6 +335,8 @@ export async function sendApproved(
   const claimed = await deps.studio.markSending(postId);
   try {
     if (!claimed.mediaRef) throw new Error("This post has no finished media.");
+    // A reel without a voice over never goes out (George, Dec 13 2026): last check before Metricool.
+    if (!deps.silentReelsOk && isSilentReel(claimed)) throw new Error(SILENT_REEL);
     let ready = await deps.studio.setMediaUrl(postId, await deps.publishMedia(claimed.mediaRef, claimed.platform));
     const extra = await carouselAndAlt(deps, ready);
     if (ready.platform === "youtube_short" && deps.pickYoutubeTitle) {

@@ -7,7 +7,7 @@ import type { DraftRequest } from "../src/ai/drafts.ts";
 import type { MediaItem } from "../src/domain/types.ts";
 import type { ClipPlan } from "../src/integrations/renderer.ts";
 
-function harness() {
+function harness(over: { silentReelsOk?: boolean; reels?: ConstructorParameters<typeof Pipeline>[0]["reels"] } = { silentReelsOk: true }) {
   const repo = new MemoryRepository();
   const studio = new Studio(repo, () => new Date("2026-12-04T12:00:00Z"));
   const files = [
@@ -20,6 +20,8 @@ function harness() {
   const jobs = new Map<string, "queued" | "done">();
   let n = 0;
   const pipeline = new Pipeline({
+    // These tests use the simple cut (no voice). Production never lets one out: see the "no voice over" test.
+    ...over,
     studio, repo, folderId: "folder",
     drive: { listMedia: async () => files, download: async (id) => Buffer.from(id) },
     renderer: {
@@ -172,6 +174,52 @@ test("shared reels keep one render recipe and distinct website tags per platform
   assert.equal(sent.reelRecipe?.postingSlot, "08:30");
   assert.ok(h.sent[0].text.includes(`_reel_${fb!.id}`));
   assert.equal((await h.repo.getPost(yt!.id))?.reelRecipe?.postingSlot, null);
+});
+
+test("a reel with no voice over is never approved or sent to Metricool", async () => {
+  const h = harness({});
+  await h.pipeline.tick();
+  const video = (await h.repo.listMedia("selected")).find((m) => m.kind === "video")!;
+  const [fb, yt] = await h.pipeline.createPosts({ mediaIds: [video.id], platforms: ["facebook_reel", "youtube_short"], languages: ["en"], angle: null });
+  assert.equal(fb!.reelRecipe?.voice, null, "the simple cut has no voice");
+  h.jobs.set(fb!.mediaRef!.slice(4), "done");
+  await assert.rejects(h.pipeline.approveAndSend(fb!.id, "george", "2026-12-05T14:30:00.000Z"), /no voice over/);
+  assert.equal((await h.repo.getPost(fb!.id))!.status, "ready_for_review");
+  // One approved before the rule existed is stopped at the door and listed with the reason.
+  await h.studio.approve(yt!.id, "george", "2026-12-05T15:30:00.000Z");
+  const held = await h.pipeline.send(yt!.id);
+  assert.equal(held.status, "failed");
+  assert.match(held.error ?? "", /no voice over/);
+  assert.equal(h.sent.length, 0, "nothing reached Metricool");
+});
+
+test("a waiting reel that was made without a voice over is made again with the voice", async () => {
+  let voiced = false, made = 0;
+  const released: string[] = [];
+  const h = harness({
+    reels: {
+      make: async (input) => {
+        input.onRecipe?.({ hookStyle: "question", durationSeconds: 20, cutCount: 8, openingShot: null, musicTrack: "a.wav", voice: voiced ? "Chris" : null });
+        return `job_reel${++made}_aaaaaaaaaaaa`;
+      },
+      release: async (job) => void released.push(job),
+    },
+  });
+  await h.pipeline.tick();
+  const video = (await h.repo.listMedia("selected")).find((m) => m.kind === "video")!;
+  const [fb, yt] = await h.pipeline.createPosts({ mediaIds: [video.id], platforms: ["facebook_reel", "youtube_short"], languages: ["en"], angle: null });
+  assert.equal(fb!.mediaRef, "job:job_reel1_aaaaaaaaaaaa");
+  assert.equal(fb!.reelRecipe?.voice, null);
+  voiced = true; // the voice is connected again
+  await h.pipeline.tick();
+  const [fb2, yt2] = [await h.repo.getPost(fb!.id), await h.repo.getPost(yt!.id)];
+  assert.equal(fb2!.mediaRef, "job:job_reel2_aaaaaaaaaaaa");
+  assert.equal(yt2!.mediaRef, fb2!.mediaRef, "both places share the one new reel");
+  assert.equal(fb2!.reelRecipe?.voice, "Chris");
+  assert.deepEqual([...new Set(released)], ["job_reel1_aaaaaaaaaaaa"], "the silent reel's footage is freed");
+  assert.equal(made, 2);
+  await h.pipeline.tick();
+  assert.equal(made, 2, "a voiced reel is left alone");
 });
 
 test("reel rules change the cut: shorter clips, custom ending line", async () => {
