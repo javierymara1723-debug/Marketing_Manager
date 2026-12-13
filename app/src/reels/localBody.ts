@@ -1,8 +1,5 @@
 import { applySpanishGlossary } from "../domain/glossary.ts";
 import { checkBody, type Language } from "../domain/rules.ts";
-import type { Word } from "../integrations/vidiq.ts";
-
-export const LOCAL_BODY_SECONDS = 12;
 
 const COPY = {
   en: {
@@ -37,8 +34,11 @@ function hookLines(text: string): string {
   return lines.join("\n");
 }
 
-/** Reuse the checked caption's teaching point, or use a general question if it cannot be shown safely. */
-export function localBody(language: Language, caption: string, preferredHook: string) {
+/**
+ * The spoken script when no AI writer is connected: the checked caption's teaching point, what to ask a roofer,
+ * and the exact call to action. A general question stands in for anything that cannot be said safely.
+ */
+export function localBody(language: Language, caption: string, preferredHook: string): { hook: string; script: string } {
   const copy = COPY[language];
   const hook = safeLine(preferredHook, language);
   const lines = caption.split(/(?<=[.!?])\s+|\n+/).map((line) => safeLine(line, language));
@@ -47,42 +47,20 @@ export function localBody(language: Language, caption: string, preferredHook: st
     return words.length >= 5 && words.length <= 24 && words.every((w) => w.length <= 23)
       && line !== hook && !/\b(comment roof|comenta techo)\b/i.test(line);
   });
-  const sentences = [detail, copy.lesson, copy.call].filter((line): line is string => !!line);
-  if (detail && detail.split(/\s+/).length >= 16) sentences.splice(1, 1);
+  // Spoken hook first (a question reads well aloud), then the point, the question to ask, and the call to action.
+  const opener = hook && /[?]$/.test(hook) && hook.split(/\s+/).length <= 10 ? hook : detail ? "" : copy.hook;
+  const sentences = [opener, detail, copy.lesson, copy.call].filter((line): line is string => !!line);
+  // Too short to carry a reel: open with the general question as well.
+  if (sentences.join(" ").split(/\s+/).length < 26 && !sentences.includes(copy.hook)) sentences.unshift(copy.hook);
   const script = sentences.map((line) => /[.!?]$/.test(line) ? line : `${line}.`).join(" ");
-  const tokens = script.split(/\s+/);
-  const weights = tokens.map((word) => 1 + (/[.!?]$/.test(word) ? 0.6 : /[,;:]$/.test(word) ? 0.25 : 0));
-  const step = (LOCAL_BODY_SECONDS - 0.8) / weights.reduce((sum, weight) => sum + weight, 0);
-  const seconds = (value: number) => Math.round(value * 1000) / 1000;
-  let at = 0.2;
-  const words: Word[] = tokens.map((word, i) => {
-    const start = at;
-    at += step * weights[i]!;
-    return [seconds(start), seconds(at), word];
-  });
   const wrapped = hookLines(hook);
   const title = wrapped && wrapped.split("\n").length <= 3 && wrapped.split("\n").every((line) => line.length <= 23)
     ? wrapped
     : hookLines(copy.hook);
-  return { script: { hook: title, script }, words };
+  return { hook: title, script };
 }
 
-/** A quiet PCM WAV supplies the length expected by existing renderers. The recorded intro, outro and music still play. */
-export function silentBodyWav(): Buffer {
-  const sampleRate = 8_000;
-  const dataBytes = LOCAL_BODY_SECONDS * sampleRate * 2;
-  const wav = Buffer.alloc(44 + dataBytes);
-  wav.write("RIFF", 0);
-  wav.writeUInt32LE(wav.length - 8, 4);
-  wav.write("WAVEfmt ", 8);
-  wav.writeUInt32LE(16, 16);
-  wav.writeUInt16LE(1, 20);
-  wav.writeUInt16LE(1, 22);
-  wav.writeUInt32LE(sampleRate, 24);
-  wav.writeUInt32LE(sampleRate * 2, 28);
-  wav.writeUInt16LE(2, 32);
-  wav.writeUInt16LE(16, 34);
-  wav.write("data", 36);
-  wav.writeUInt32LE(dataBytes, 40);
-  return wav;
-}
+/** Stands in for the AI script writer. The voice still reads it: a reel is never made without a voice over. */
+export const localScriptWriter = {
+  script: async (req: { language: Language; caption: string; hook: string }) => localBody(req.language, req.caption.split("\nFix these problems")[0]!, req.hook),
+};

@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { estimateWords, parseWordLine, splitSentences, type Word } from "../src/integrations/vidiq.ts";
-import { cleanHook, KIT_FILES, FootageError, pickShots, planCuts, ReelMaker, sameMix, twinOf, type ClipUse, type ReelDeps } from "../src/reels/marvaReel.ts";
+import { cleanHook, KIT_FILES, FootageError, NO_VOICE, pickShots, planCuts, ReelMaker, sameMix, twinOf, type ClipUse, type ReelDeps } from "../src/reels/marvaReel.ts";
 import type { MediaItem } from "../src/domain/types.ts";
 import type { ReelRenderRecipe } from "../src/domain/reelRecipe.ts";
-import { localBody, LOCAL_BODY_SECONDS, silentBodyWav } from "../src/reels/localBody.ts";
+import { localBody } from "../src/reels/localBody.ts";
 import type { MarvaReelPlan } from "../src/integrations/renderer.ts";
 
 const NOW = new Date("2026-12-04T12:00:00Z");
@@ -354,45 +354,52 @@ test("two concurrent renders with the same live-job snapshot reserve different o
   assert.deepEqual([...new Set(usage.map((u) => u.job))], ["job1", "job2"]);
 });
 
-test("local reels reuse a checked bilingual caption and keep the exact CTA", () => {
+test("without an AI writer the spoken script reuses the checked caption and keeps the exact CTA", () => {
   const caption = "Pídele a tu techero que te explique cómo se instala un techo de metal de junta alzada.";
   const result = localBody("es", caption, "¿Cómo se revisa tu techo?");
-  assert.match(result.script.script, /metal standing seam/);
-  assert.match(result.script.script, /Comenta TECHO para una inspección gratis\.$/);
-  assert.equal(result.script.hook, "¿CÓMO SE REVISA TU\nTECHO?");
-  assert.ok(result.words.every(([start, end], i) => start < end && end <= LOCAL_BODY_SECONDS && (!i || result.words[i - 1]![1] <= start)));
+  assert.match(result.script, /^¿Cómo se revisa tu techo\? /);
+  assert.match(result.script, /metal standing seam/);
+  assert.match(result.script, /Comenta TECHO para una inspección gratis\.$/);
+  assert.equal(result.hook, "¿CÓMO SE REVISA TU\nTECHO?");
   assert.deepEqual(result, localBody("es", caption, "¿Cómo se revisa tu techo?"));
   const risky = localBody("en", "Climb on your roof to see the fasteners. Insurance will pay for everything.", "Go up on the roof!");
-  assert.match(risky.script.script, /^Ask your roofer to show you photos/);
-  assert.doesNotMatch(risky.script.script + risky.script.hook, /climb|go up|insurance/i);
+  assert.match(risky.script, /^Questions about your roof\? Ask your roofer to show you photos/);
+  assert.doesNotMatch(risky.script + risky.hook, /climb|go up|insurance/i);
+  for (const r of [result, risky]) assert.ok(r.script.split(/\s+/).length >= 25, "long enough to carry a reel");
 });
 
-test("the approved edit renders without a writer or voice provider and reuses one silent timing track", async () => {
-  const h = deps({ writer: undefined, voice: undefined, fetch: async () => { throw new Error("Reels must run locally."); } });
-  const upload = h.d.renderer.upload;
-  let timings = 0;
-  h.d.renderer.upload = async (data) => {
-    if (data.subarray(0, 4).toString() !== "RIFF") return upload(data);
-    timings++;
-    assert.equal(data.readUInt32LE(24), 8_000);
-    assert.equal(data.readUInt32LE(40), LOCAL_BODY_SECONDS * 8_000 * 2);
-    assert.ok(data.subarray(44).every((value) => value === 0));
-    return { sourceId: "silent-track", width: null, height: null, duration: LOCAL_BODY_SECONDS, hasAudio: true, isImage: false, isAudio: true };
-  };
-  const expected = "Ask how your roofer checks the seams where the panels meet.";
-  const hook = "How are seams checked?";
-  h.settings.set("reel_voices", { [`en|${expected}|${hook}`]: { sourceId: "previous-generated-voice" } });
-  const recipes: ReelRenderRecipe[] = [];
-  const capture = (recipe: ReelRenderRecipe) => recipes.push(recipe);
+test("no voice provider: the reel is not made at all (never a silent reel)", async () => {
+  const h = deps({ voice: undefined });
   const media = [mk("video", 30, 1), mk("video", 30, 2), mk("video", 30, 3)];
-  const input = { media, language: "en" as const, caption: expected, hook, guide: "", onRecipe: capture };
-  await new ReelMaker(h.d).make(input);
-  await new ReelMaker(h.d).make({ ...input, caption: "Ask for photos of the roof details during an inspection.", hookSeconds: 6.5 });
-  assert.equal(timings, 1);
-  assert.deepEqual(h.plans.map((p) => p.hookUntil), [4, 6.5]);
-  assert.ok(h.plans.every((plan) => plan.voiceSourceId === "silent-track" && plan.introText === "¡QUÉ DICE MI GENTE!"
-    && plan.outroText === "¡PURO 956!" && plan.endLines?.includes("956-217-9989")));
-  assert.equal(h.plans[0]!.words.slice(0, 11).map((word) => word[2]).join(" "), expected);
-  assert.ok(recipes.every((recipe) => recipe.hookStyle === "question" && recipe.voice === null));
-  assert.equal(silentBodyWav().readUInt16LE(22), 1);
+  await assert.rejects(
+    new ReelMaker(h.d).make({ media, language: "en", caption: "Ask how your roofer checks the seams where the panels meet.", hook: "How are seams checked?", guide: "" }),
+    (err: Error) => err.message === NO_VOICE,
+  );
+  assert.equal(h.plans.length, 0, "nothing was sent to the video server");
+  assert.equal(h.settings.get("clip_usage"), undefined, "no footage was held");
+});
+
+test("no AI writer: the voice reads the caption, and the reel still has its voice over", async () => {
+  const h = deps({ writer: undefined });
+  const recipes: ReelRenderRecipe[] = [];
+  const caption = "Ask how your roofer checks the seams where the panels meet.";
+  const hook = "How are seams checked?";
+  // A voice entry left by the silent build (no audio length, no words) must not be reused.
+  h.settings.set("reel_voices", { [`en|${caption}|${hook}`]: { script: { hook: "X", script: "x" }, sourceId: "silent-track" } });
+  const media = [mk("video", 30, 1), mk("video", 30, 2), mk("video", 30, 3)];
+  await new ReelMaker(h.d).make({ media, language: "en", caption, hook, guide: "", onRecipe: (r) => recipes.push(r) });
+  assert.equal(h.spoken.length, 1);
+  assert.equal(h.spoken[0], `How are seams checked? ${caption} Ask your roofer to show you photos of what they found and explain what needs attention. Comment ROOF for a free inspection.`);
+  assert.equal(h.plans[0]!.voiceSourceId, "s_VOICE");
+  assert.equal(h.plans[0]!.hook, "HOW ARE SEAMS CHECKED?");
+  assert.ok(recipes[0]!.voice, "the recipe records that the reel is voiced");
+});
+
+test("a voice over that comes back empty stops the reel", async () => {
+  const h = deps();
+  h.d.voice!.speak = async () => ({ audioUrl: "https://assets.vidiq.com/v.mp3", seconds: 0, words: [] });
+  const media = [mk("video", 30, 1), mk("video", 30, 2), mk("video", 30, 3)];
+  await assert.rejects(new ReelMaker(h.d).make({ media, language: "en", caption: "Seams fastened row by row.", hook: "", guide: "" }), /voice over came back empty/);
+  assert.equal(h.plans.length, 0);
+  assert.equal(h.settings.get("reel_voices"), undefined, "an empty voice is not saved for reuse");
 });

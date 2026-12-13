@@ -70,6 +70,8 @@ const pipeline = new Pipeline({
         : { keep: true, score: item.driveFileId === "f6" ? 72 : 90, description: DESCRIPTIONS[item.driveFileId] ?? item.name, roofSystem: "shingles", reason: null, privacyConcern: false, bakedInEdits: false },
   },
   writer: new StudioDraftWriter(),
+  // The demo has no video server or voice: its sample reels are the simple cut. Production never sends a reel without a voice over.
+  silentReelsOk: true,
   metricool: { createPost: async (p) => (sent.push(p), "demo-1"), getStatus: async () => "PENDING" },
   log: console.log,
 });
