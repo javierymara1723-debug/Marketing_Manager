@@ -47,7 +47,18 @@ export interface StorySlot {
   state: StoryState;
   notes: string[];
   startedAt: string;
+  /** What was sent to the video server, so a failed video can be made again without paying for a new voice. */
+  plan?: MarvaStoryPlan;
+  body?: string;
+  hook?: string;
+  /** Made a second time after the video failed (once only). */
+  retried?: boolean;
 }
+
+/** A story whose video failed and that is still far enough ahead to be made again (once). */
+export const canRetry = (s: StorySlot, now: number) =>
+  s.state === "held" && !s.retried && (s.notes[0] ?? "").startsWith("The video failed") && Date.parse(s.at) >= now + RETRY_LEAD_MINUTES * 60e3;
+export const RETRY_LEAD_MINUTES = 45;
 
 // ---------------------------------------------------------------- time, language, season
 
