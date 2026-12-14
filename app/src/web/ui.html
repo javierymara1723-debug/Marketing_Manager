@@ -1456,9 +1456,10 @@ async function libraryView() {
             act(() => api("PUT", `/api/media/${m.id}/roof-system`, { roofSystem: value }))(e);
           } }, $("option", { value: "", selected: !m.roofSystem }, "Unlabeled"),
           lib.roofSystems.map((s) => $("option", { value: s.id, selected: s.id === m.roofSystem }, s.label)))),
-        m.needsReview && m.driveFileId && !m.driveFileId.startsWith("upload:") && $("a", {
+        m.needsReview && m.driveFileId && !m.driveFileId.startsWith("upload:") && !m.driveFileId.startsWith("marva-photos:") && $("a", {
           class: "btn", href: `https://drive.google.com/open?id=${encodeURIComponent(m.driveFileId)}`, target: "_blank", rel: "noopener",
         }, "Open original in Drive"),
+        m.driveFileId && m.driveFileId.startsWith("marva-photos:") && $("p", { class: "small muted" }, "From a Marva Photos job (shared in its Marketing kit)"),
         m.status === "rejected" && $("button", { class: "btn", onclick: act(() => api("POST", `/api/media/${m.id}/override`, { keep: true })) }, m.needsReview ? "Approve file" : "Use it anyway"),
         m.status === "selected" && !m.usedAt && $("button", { class: "btn", onclick: act(() => dontUse(m.id)) }, "Don't use"),
         m.status === "failed" && $("button", { class: "btn", onclick: act(() => api("POST", `/api/media/${m.id}/retry`)) }, "Try again"))))),
