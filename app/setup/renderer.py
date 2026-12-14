@@ -900,17 +900,26 @@ def render_story(plan: dict, source_path, td: Path, out: Path) -> None:
     T, end_at, total, starts = STORY_XFADE, tl["endAt"], tl["total"], tl["starts"]
     shots = plan["shots"]
     clips = []
+    # Each photo is decoded and resized ONCE to the working size. Animating the original straight from a
+    # looped input decodes and resizes the full-size file on every frame: job photos (12-48 MP, some HEIC)
+    # made the first live stories take over 20 minutes on the video server (Dec 14, 2026).
+    still: dict[str, Path] = {}
+    for sh in shots:
+        if sh["sourceId"] not in still:
+            f = td / f"still{len(still):02d}.png"
+            _run(["ffmpeg", "-v", "error", "-y", "-i", str(source_path(sh["sourceId"])), "-frames:v", "1", "-vf",
+                  f"scale={W * 2}:{H * 2}:force_original_aspect_ratio=increase:flags=lanczos,crop={W * 2}:{H * 2}", str(f)], timeout=300)
+            still[sh["sourceId"]] = f
     for i, sh in enumerate(shots + [dict(shots[-1], motion="pullback")]):
         last = i == len(shots)
         if sh["fx"] < 0:
-            sh = dict(sh, **dict(zip(("fx", "fy"), focus_point(source_path(sh["sourceId"])))))
+            sh = dict(sh, **dict(zip(("fx", "fy"), focus_point(still[sh["sourceId"]]))))
         dur = (total - end_at) if last else (starts[i + 1] - starts[i] + T)
         z, x, y = _story_motion(sh["motion"], dur, sh["fx"], sh["fy"])
-        vf = (f"scale={W * 2}:{H * 2}:force_original_aspect_ratio=increase:flags=lanczos,crop={W * 2}:{H * 2},"
-              f"zoompan=z='{z}':x='{x}':y='{y}':d=1:s={W}x{H}:fps={FPS},{REEL_GRADE}"
+        vf = (f"zoompan=z='{z}':x='{x}':y='{y}':d=1:s={W}x{H}:fps={FPS},{REEL_GRADE}"
               + (",eq=brightness=-0.22:saturation=0.8,gblur=sigma=6" if last else "") + ",format=yuv420p")
         o = td / f"s{i:02d}.mp4"
-        _run(["ffmpeg", "-v", "error", "-y", "-loop", "1", "-i", str(source_path(sh["sourceId"])), "-an", "-vf", vf,
+        _run(["ffmpeg", "-v", "error", "-y", "-loop", "1", "-framerate", str(FPS), "-i", str(still[sh["sourceId"]]), "-an", "-vf", vf,
               "-t", f"{dur:.4f}", "-r", str(FPS), "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", str(o)])
         clips.append(o)
     # Moving transitions between photos (each one different).
