@@ -26,6 +26,9 @@ const NETWORK: Record<Platform, (p: Post) => Record<string, unknown>> = {
   facebook_reel: (p) => ({ facebookData: { type: "REEL", title: videoTitle(p.body, p.hook, p.title) } }),
   facebook_story: () => ({ facebookData: { type: "STORY" } }),
   instagram_post: () => ({ instagramData: { type: "POST", isAiGenerated: false } }),
+  // Stories (George, Dec 14 2026) are real job photos with music and words: nothing made by AI to label.
+  // Stories carry the AI voice, so they are marked like reels.
+  instagram_story: () => ({ instagramData: { type: "STORY", isAiGenerated: true } }),
   // Reels carry an AI voiceover: Meta asks for its "AI info" label on realistic AI audio (same as TikTok's isAigc).
   // One language a day goes out as a Trial Reel (shown to non-followers first), so followers don't see
   // the English and Spanish versions of the same clips back to back, and each reel tests new reach.

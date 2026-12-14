@@ -59,6 +59,15 @@ test("production wiring gives every reel a voice over", async () => {
   assert.doesNotMatch(server, /silentReelsOk/, "silentReelsOk is for the demo and tests only, never production");
 });
 
+// Tripwire (George, Dec 14 2026): stories have a voice over, same as reels. Do not delete or weaken this test.
+test("production wiring gives every story a voice over", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const server = await readFile(new URL("../src/server.ts", import.meta.url), "utf8");
+  const at = server.indexOf("new Stories({");
+  const stories = server.slice(at, server.indexOf("log:", at));
+  assert.match(stories, /\bvoice:\s*vidiqKey \? new VidiqVoice\(/, "server.ts must pass a voice to Stories: a story is never made without a voice over");
+});
+
 test("sessions: tampered or expired cookies are refused", () => {
   const s = makeSession("george", "k", 1000);
   assert.equal(readSession(`ss2_session=${s}`, "k", 2000), "george");
@@ -135,7 +144,8 @@ test("the Photo library accepts only known roof-system labels and records the re
 test("Instagram is off until Metricool shows it connected, and refused by the API while off", async () => {
   assert.ok(!enabledPlatforms("").includes("instagram_reel"));
   assert.ok(!enabledPlatforms("", new Set(["facebook"])).includes("instagram_post"));
-  assert.deepEqual(enabledPlatforms("", new Set(["instagram"])).filter((p) => p.startsWith("instagram")), ["instagram_post", "instagram_reel"]);
+  assert.ok(!enabledPlatforms("").includes("instagram_story"), "Instagram Stories are off too until Metricool shows Instagram");
+  assert.deepEqual(enabledPlatforms("", new Set(["instagram"])).filter((p) => p.startsWith("instagram")), ["instagram_post", "instagram_reel", "instagram_story"]);
   assert.deepEqual(enabledPlatforms("tiktok_video, instagram_reel"), ["instagram_reel", "tiktok_video"]);
   const { app, studio } = await setup();
   const cookie = `ss2_session=${makeSession("george", "s".repeat(32))}`;

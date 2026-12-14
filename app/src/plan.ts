@@ -5,6 +5,7 @@
 // and/or Spanish, for one or more platforms. Each language version takes one slot,
 // and all its platforms go out at that slot's time.
 // Planned = status "approved" with a time and not sent yet. Sending = pipeline.send.
+import { STORY_PLATFORMS } from "./domain/stories.ts";
 import { createHash, randomBytes } from "node:crypto";
 import type { Repository } from "./db/repository.ts";
 import type { Studio } from "./domain/studio.ts";
@@ -71,7 +72,7 @@ export function pieceResolver(posts: Post[], recorded: Record<string, string>): 
 
 function platformOf(r: MetricoolScheduled, network: string): Platform | null {
   if (network === "facebook") return r.facebookType === "REEL" ? "facebook_reel" : r.facebookType === "STORY" ? "facebook_story" : "facebook_post";
-  if (network === "instagram") return r.instagramType === "REEL" || r.instagramType === "TRIAL_REEL" ? "instagram_reel" : r.instagramType === "STORY" ? null : "instagram_post";
+  if (network === "instagram") return r.instagramType === "REEL" || r.instagramType === "TRIAL_REEL" ? "instagram_reel" : r.instagramType === "STORY" ? "instagram_story" : "instagram_post";
   return ({ gmb: "gbp_post", tiktok: "tiktok_video", youtube: "youtube_short", linkedin: "linkedin_post" } as Record<string, Platform>)[network] ?? null;
 }
 
@@ -131,6 +132,8 @@ export class Planner {
     const system = new Map(media.map((m) => [m.id, m.roofSystem]));
     const groups = new Map<string, Post[]>();
     for (const p of posts) {
+      // Stories (George, Dec 14 2026) don't show in a feed: they never crowd posts or take a slot.
+      if (STORY_PLATFORMS.includes(p.platform)) continue;
       const timed = p.status === "approved" ? !!p.scheduledFor : SENT.has(p.status) && !!p.scheduledFor;
       if (!timed) continue;
       const k = `${pid(p)}:${p.language}`;
@@ -158,7 +161,8 @@ export class Planner {
         // One post sent separately to several networks (same words, same time) counts once.
         for (const r of rows.filter((r) => !ours.has(r.id)).sort((a, b) => a.at.localeCompare(b.at))) {
           const at = Date.parse(r.at);
-          const platforms = r.networks.map((n) => platformOf(r, n)).filter((x): x is Platform => !!x);
+          const platforms = r.networks.map((n) => platformOf(r, n)).filter((x): x is Platform => !!x && !STORY_PLATFORMS.includes(x));
+          if (!platforms.length && r.networks.length) continue;
           const twin = r.text.trim() && others.find((o) => o.text.trim() === r.text.trim() && Math.abs(o.at! - at) < 15 * 60e3);
           if (twin) { twin.mcIds.push(r.id); twin.platforms.push(...platforms); continue; }
           const id = `mc:${r.uuid}`;

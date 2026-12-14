@@ -277,6 +277,58 @@ class RendererTest(unittest.TestCase):
                             "-of", "csv=p=0", str(self.r.render_path(data["jobId"]))], capture_output=True, text=True)
         self.assertAlmostEqual(float(a.stdout.strip()), info["duration"], delta=0.3)  # audio not sped up
 
+    def test_marva_story_is_made_of_photos(self):
+        # George, Dec 14 2026: stories are made of photos (not video), very animated, close-ups,
+        # and they have a voice over like reels ("they are just not that good without it").
+        v1, v2, img = self.media
+        run = lambda *a: subprocess.run(["ffmpeg", "-loglevel", "error", "-y", *a], check=True)  # noqa: E731
+        music, logo, voice = self.tmp / "smusic.wav", self.tmp / "slogo.png", self.tmp / "svoice.wav"
+        run("-f", "lavfi", "-i", "sine=frequency=220:duration=30", str(music))
+        run("-f", "lavfi", "-i", "sine=frequency=700:duration=8", str(voice))
+        run("-f", "lavfi", "-i", "color=c=green:size=300x300", "-frames:v", "1", str(logo))
+        quiet = self.tmp / "squiet.wav"
+        run("-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono", "-t", "8", "-c:a", "pcm_s16le", str(quiet))
+        photos = []
+        for i, c in enumerate(("red", "blue", "orange")):
+            f = self.tmp / f"p{i}.jpg"
+            run("-f", "lavfi", "-i", f"color=c={c}:size=1080x1350", "-frames:v", "1", str(f))
+            photos.append(f)
+        ids = {}
+        for k, f in [("music", music), ("logo", logo), ("voice", voice), ("quiet", quiet), ("v", v1),
+                     *[(f"p{i}", p) for i, p in enumerate(photos)]]:
+            status, data = self.c.upload(f)
+            self.assertEqual(status, 201, (k, data))
+            ids[k] = data["sourceId"]
+        shots = [{"sourceId": ids["p0"], "fx": 0.3, "fy": 0.7, "motion": "punch", "lines": ["IS YOUR ROOF", "HIDING DAMAGE?"], "green": 1},
+                 {"sourceId": ids["p1"], "fx": 0.6, "fy": 0.6, "motion": "closeup", "lines": ["CURLED SHINGLES?"]},
+                 {"sourceId": ids["p2"], "fx": 0.8, "fy": 0.4, "motion": "drift", "lines": ["CHECK FROM THE GROUND."]}]
+        plan = {"kind": "marva_story", "voiceSourceId": ids["voice"], "musicSourceId": ids["music"], "logoSourceId": ids["logo"],
+                "beatPeriod": 0.5, "cuts": [2.0, 4.0, 6.0], "shots": shots, "label": "HOMEOWNER TIP"}
+        refused = [dict(plan, shots=[dict(shots[0], sourceId=ids["v"]), *shots[1:]]),  # a video: photos only
+                   dict(plan, shots=shots[:2], cuts=[2.0, 4.0]),  # too few photos
+                   {k: v for k, v in plan.items() if k != "voiceSourceId"},  # no voice over
+                   dict(plan, voiceSourceId=ids["quiet"]),  # a silent voice over
+                   dict(plan, cuts=[2.0, 4.0])]  # one cut per photo
+        for bad in refused:
+            status, data = self.c.req("POST", "/jobs", json.dumps(bad).encode())
+            self.assertEqual(status, 422, data)
+        status, data = self.c.req("POST", "/jobs", json.dumps(refused[0]).encode())
+        self.assertIn("photos only", json.dumps(data))
+        status, data = self.c.req("POST", "/jobs", json.dumps(refused[3]).encode())
+        self.assertIn("never made without a voice over", json.dumps(data))
+        status, data = self.c.req("POST", "/jobs", json.dumps(plan).encode())
+        self.assertEqual(status, 202, data)
+        while self.r.run_one():
+            pass
+        status, job = self.c.req("GET", f"/jobs/{data['jobId']}")
+        self.assertEqual(job["status"], "done", job)
+        out = self.r.render_path(data["jobId"])
+        info = R.probe(out)
+        self.assertEqual((info["width"], info["height"], info["hasAudio"]), (1080, 1920, True))
+        self.assertAlmostEqual(info["duration"], R.STORY_VOICE_AT + 6.0 + R.STORY_END_SECONDS - 0.6 + R.STORY_TAIL, delta=0.3)
+        self.assertLessEqual(info["duration"], 60)  # Meta's story limit
+        self.assertIsNone(R.voice_check(out, info["duration"]))  # the voice is heard in the finished story
+
     def test_bad_upload_is_refused(self):
         bad = self.tmp / "bad.mp4"
         bad.write_bytes(b"not a video")

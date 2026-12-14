@@ -1,6 +1,7 @@
 // Wires the steps together: Drive -> selection -> drafts -> render -> approval -> Metricool.
 // Each step only moves items through Studio, so a crash at any point leaves
 // every item in a visible status that the next tick can pick up again.
+import { STORY_ANGLE } from "./domain/stories.ts";
 import type { Repository } from "./db/repository.ts";
 import { RuleError, type Studio } from "./domain/studio.ts";
 import type { MediaItem, Post } from "./domain/types.ts";
@@ -843,6 +844,7 @@ export class Pipeline {
         ["renders", async () => {
           for (const status of ["ready_for_review", "needs_fix"] as const)
             for (const p of await this.d.repo.listPosts(status)) {
+              if (p.draftAngle === STORY_ANGLE) continue;
               if (!p.mediaRef && !p.error) await this.prepareMedia(p);
               // A reel made without a voice over (Dec 11-13 2026) and not sent yet is made again with the voice.
               else if (!this.d.silentReelsOk && this.d.reels && isSilentReel(p)) await this.remakeSilent(p);
