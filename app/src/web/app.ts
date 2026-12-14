@@ -24,6 +24,7 @@ import type { ShortsFinisher } from "../shortsFinisher.ts";
 import type { Performance } from "../performance.ts";
 import type { Autopilot } from "../autopilot.ts";
 import type { LinkedInAutopilot } from "../linkedin.ts";
+import type { Stories } from "../stories.ts";
 import type { Leads } from "../leads.ts";
 import type { SocialInquiries } from "../socialInquiries.ts";
 import type { Neighbors } from "../neighbors.ts";
@@ -62,6 +63,8 @@ export interface AppDeps {
   autopilot?: Pick<Autopilot, "view" | "set" | "run">;
   /** LinkedIn company page posts, Tue to Fri (George, Dec 9). Optional. */
   linkedin?: Pick<LinkedInAutopilot, "view" | "set" | "run">;
+  /** Stories every 6 hours (George, Dec 14 2026). */
+  stories?: Pick<Stories, "view" | "set" | "run">;
   /** Leads from Marva CRM (signed lead.created events). Optional. */
   leads?: Pick<Leads, "receive" | "connect" | "view">;
   inquiries?: Pick<SocialInquiries, "run" | "view">;
@@ -209,7 +212,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   app.get("/api/me", async (req) => ({
     user: userOf(req),
-    platforms: enabledPlatforms().map((p) => ({ id: p, ...PLATFORM_INFO[p] })),
+    // Instagram Stories are made by the Stories schedule (Autopilot page), not in the guided flow.
+    platforms: enabledPlatforms().filter((p) => p !== "instagram_story").map((p) => ({ id: p, ...PLATFORM_INFO[p] })),
     postStatuses: POST_STATUSES.map((s) => ({ id: s, label: POST_STATUS_LABEL[s] })),
   }));
 
@@ -507,7 +511,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     await deps.refreshNetworks?.().catch(() => {});
     await deps.repo.setSetting(LAST_TICK_KEY, new Date().toISOString(), "cron").catch(() => {});
     // Autopilot runs beside the library work, not after it: that work can outlast the app's idle timeout.
-    const [youtube, results, , autopilot, linkedin, neighbors, nextdoor, inquiries, storage] = await Promise.all([
+    const [youtube, results, , autopilot, linkedin, neighbors, nextdoor, inquiries, storage, stories] = await Promise.all([
       deps.youtube?.finisher.run().catch((err: Error) => ({ error: err.message })) ?? null,
       deps.performance?.collect().catch((err: Error) => ({ error: err.message })) ?? null,
       deps.pipeline.tick().catch(() => {}),
@@ -522,8 +526,9 @@ export function buildApp(deps: AppDeps): FastifyInstance {
         disk: await (deps.storage?.run().catch((err: Error) => ({ error: err.message })) ?? null),
         alerts: await (deps.alerts?.run().catch((err: Error) => ({ error: err.message })) ?? null),
       }))(),
+      deps.stories?.run().catch((err: Error) => ({ error: err.message })) ?? null,
     ]);
-    return { ok: true, at: new Date().toISOString(), youtube, results, autopilot, linkedin, neighbors, nextdoor, inquiries, storage };
+    return { ok: true, at: new Date().toISOString(), youtube, results, autopilot, linkedin, neighbors, nextdoor, inquiries, storage, stories };
   });
 
   app.get("/api/storage", async (_req, reply) => (deps.storage ? deps.storage.view() : reply.code(404).send({ error: "Storage isn't set up." })));
@@ -572,6 +577,15 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const { on } = z.object({ on: z.boolean() }).parse(req.body);
     const settings = await deps.linkedin.set(on, userOf(req)!);
     if (on) void deps.linkedin.run(true);
+    return settings;
+  });
+
+  app.get("/api/stories", async (_req, reply) => (deps.stories ? deps.stories.view() : reply.code(404).send({ error: "Stories aren't set up." })));
+  app.put("/api/stories", async (req, reply) => {
+    if (!deps.stories) return reply.code(404).send({ error: "Stories aren't set up." });
+    const { on } = z.object({ on: z.boolean() }).parse(req.body);
+    const settings = await deps.stories.set({ on }, userOf(req)!);
+    if (on) void deps.stories.run();
     return settings;
   });
 

@@ -767,6 +767,216 @@ def render_reel(plan: dict, source_path, td: Path, out: Path) -> None:
           "-ar", "48000", "-movflags", "+faststart", str(out)])
 
 
+# ---------------------------------------------------------------- Marva story (George, Dec 14, 2026)
+# Instagram and Facebook Stories made from job PHOTOS, not video, and "very animated": every photo
+# zooms into a close-up of the detail the tip is about, a short shake on each cut, a moving
+# transition between photos, words that pop in line by line, and an end card with the logo and phone.
+# One language per story. The words are a homeowner tip; the Studio checks them before it asks for this.
+# George, Dec 14 2026: stories have a voice over too ("they are just not that good without it"). Each photo
+# changes when the voice starts its line, the last line plays over the end card, and, like a reel,
+# a story with a silent or missing voice track is refused (voice_check).
+
+STORY_MOTIONS = ("closeup", "punch", "drift", "pullback")
+STORY_TRANSITIONS = ("zoomin", "slideleft", "smoothup", "circleopen", "wiperight", "slideup")
+STORY_XFADE = 0.3
+STORY_END_SECONDS = 2.8
+STORY_VOICE_AT = 0.2
+STORY_TAIL = 0.9
+
+
+def validate_story(plan: dict, source_info) -> dict:
+    """Checks a story plan: 3 to 6 photos, each with a close-up point, a motion and 1 to 3 short lines."""
+    def src(key, want):
+        sid = plan.get(key)
+        info = source_info(sid) if isinstance(sid, str) and ID_RE.match(sid) else None
+        if not info or (want == "audio" and not info.get("hasAudio")) or (want == "image" and not info.get("isImage")):
+            raise PlanError(f"{key}: unknown or wrong kind of source.")
+        return sid, info
+    out = {"kind": "marva_story"}
+    out["voiceSourceId"], voice = src("voiceSourceId", "audio")
+    out["voiceSeconds"] = round(voice["duration"], 3)
+    if not 3 <= out["voiceSeconds"] <= 40:
+        raise PlanError("The story's voice over must be 3 to 40 seconds.")
+    out["musicSourceId"], music = src("musicSourceId", "audio")
+    out["logoSourceId"], _ = src("logoSourceId", "image")
+    try:
+        out["beatPeriod"] = float(plan.get("beatPeriod", 0.5))
+        out["musicPhase"] = float(plan.get("musicPhase", 0))
+        out["musicVolume"] = float(plan.get("musicVolume", 0.22))
+    except (TypeError, ValueError):
+        raise PlanError("Beat and music numbers must be numbers.")
+    if not 0.25 <= out["beatPeriod"] <= 1.5 or out["musicPhase"] < 0 or not 0 <= out["musicVolume"] <= 1:
+        raise PlanError("Beat period 0.25-1.5 s, phase 0 or more, music volume 0-1.")
+    shots = plan.get("shots")
+    if not isinstance(shots, list) or not 3 <= len(shots) <= 6:
+        raise PlanError("A story needs 3 to 6 photos.")
+    clean = []
+    for i, sh in enumerate(shots):
+        sid = sh.get("sourceId") if isinstance(sh, dict) else None
+        info = source_info(sid) if isinstance(sid, str) and ID_RE.match(sid) else None
+        if not info or not info.get("isImage"):
+            raise PlanError(f"Photo {i + 1}: a story is made of photos only.")
+        auto = sh.get("fx") is None or sh.get("fy") is None
+        try:
+            fx, fy = (-1.0, -1.0) if auto else (float(sh["fx"]), float(sh["fy"]))
+        except (TypeError, ValueError):
+            raise PlanError(f"Photo {i + 1}: the close-up point must be numbers.")
+        if not (auto or (0 <= fx <= 1 and 0 <= fy <= 1)) or sh.get("motion") not in STORY_MOTIONS:
+            raise PlanError(f"Photo {i + 1}: close-up point 0-1 and a known motion.")
+        lines = sh.get("lines")
+        if not isinstance(lines, list) or not 1 <= len(lines) <= 3:
+            raise PlanError(f"Photo {i + 1}: 1 to 3 lines of words.")
+        green = sh.get("green", len(lines) - 1)
+        clean.append({"sourceId": sid, "fx": round(fx, 3), "fy": round(fy, 3), "motion": sh["motion"],
+                      "lines": [_ass_text(x, 26) for x in lines],
+                      "green": green if isinstance(green, int) and 0 <= green < len(lines) else -1})
+    out["shots"] = clean
+    # cuts: on the voice's clock, when photo 2, 3... and the end card start (one per photo).
+    cuts = plan.get("cuts")
+    try:
+        cuts = [round(float(c), 3) for c in cuts] if isinstance(cuts, list) else None
+    except (TypeError, ValueError):
+        cuts = None
+    if not cuts or len(cuts) != len(clean) or cuts != sorted(cuts) or cuts[0] < 1.2 or cuts[-1] > out["voiceSeconds"] \
+            or any(b - a < 1.2 for a, b in zip(cuts, cuts[1:])):
+        raise PlanError("cuts: one rising time per photo, at least 1.2 s apart, inside the voice over.")
+    out["cuts"] = cuts
+    out["label"] = _ass_text(plan.get("label", "HOMEOWNER TIP"), 30)
+    out["endLines"] = [_ass_text(x, 30) for x in (plan.get("endLines") or ["FREE INSPECTION", "956-217-9989"])][:3]
+    total = STORY_VOICE_AT + max(out["voiceSeconds"], cuts[-1] + STORY_END_SECONDS - 0.6) + STORY_TAIL
+    if total > 45 or total > music["duration"] - out["musicPhase"]:
+        raise PlanError("Story too long for its music (45 s at most).")
+    out["duration"] = round(total, 3)
+    return out
+
+
+def focus_point(path: Path) -> tuple[float, float]:
+    """Where a close-up should land when the Studio didn't say: the most detailed spot, away from the edges."""
+    try:
+        import numpy as np
+        w, h = 48, 64
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},format=gray",
+                              "-frames:v", "1", "-f", "rawvideo", "-"], capture_output=True, timeout=60).stdout
+        g = np.frombuffer(raw, dtype=np.uint8).reshape(h, w).astype(np.float32)
+        e = np.abs(np.diff(g, axis=0))[:, :-1] + np.abs(np.diff(g, axis=1))[:-1, :]
+        k = np.ones((7, 7), np.float32) / 49
+        pad = np.pad(e, 3, mode="edge")
+        sm = sum(pad[i:i + e.shape[0], j:j + e.shape[1]] * k[i, j] for i in range(7) for j in range(7))
+        y0, y1, x0, x1 = int(e.shape[0] * 0.22), int(e.shape[0] * 0.78), int(e.shape[1] * 0.22), int(e.shape[1] * 0.78)
+        sub = sm[y0:y1, x0:x1]
+        yy, xx = np.unravel_index(int(np.argmax(sub)), sub.shape)
+        return round(float(x0 + xx + 0.5) / e.shape[1], 3), round(float(y0 + yy + 0.5) / e.shape[0], 3)
+    except Exception:  # noqa: BLE001 - a centre close-up is always fine
+        return 0.5, 0.5
+
+
+def _story_motion(kind: str, d: float, fx: float, fy: float):
+    """zoompan z/x/y: ease into a close-up of (fx, fy), with a short shake on the cut."""
+    p = f"min(it/{d:.3f},1)"
+    ease = f"(1-pow(1-{p},3))"
+    z = {"closeup": f"1.05+0.75*{ease}",
+         "punch": f"1.30+0.35*pow(1-min(it/0.3,1),3)+0.30*{p}",
+         "drift": f"1.45+0.12*{p}",
+         "pullback": f"1.90-0.70*{ease}"}[kind]
+    shake = "26*sin(it*95)*max(0,1-it/0.28)"
+    cx, cy = f"({fx}*iw-iw/zoom/2)", f"({fy}*ih-ih/zoom/2)"
+    if kind == "drift":  # slide in from the far side to the detail
+        start = 0.0 if fx > 0.5 else 1.0
+        cx = f"(({start}+({fx}-{start})*{ease})*iw-iw/zoom/2)"
+    x = f"max(0,min(iw-iw/zoom,{cx}+{shake}))"
+    y = f"max(0,min(ih-ih/zoom,{cy}))"
+    return z, x, y
+
+
+def story_timeline(plan: dict) -> dict:
+    """Photo k shows from starts[k] to starts[k+1]; the end card from endAt to total. Cuts follow the voice."""
+    starts = [0.0] + [round(STORY_VOICE_AT + c - 0.1, 3) for c in plan["cuts"]]
+    total = round(plan["duration"], 3)
+    return {"starts": starts, "endAt": starts[-1], "total": total}
+
+
+def render_story(plan: dict, source_path, td: Path, out: Path) -> None:
+    tl = story_timeline(plan)
+    T, end_at, total, starts = STORY_XFADE, tl["endAt"], tl["total"], tl["starts"]
+    shots = plan["shots"]
+    clips = []
+    for i, sh in enumerate(shots + [dict(shots[-1], motion="pullback")]):
+        last = i == len(shots)
+        if sh["fx"] < 0:
+            sh = dict(sh, **dict(zip(("fx", "fy"), focus_point(source_path(sh["sourceId"])))))
+        dur = (total - end_at) if last else (starts[i + 1] - starts[i] + T)
+        z, x, y = _story_motion(sh["motion"], dur, sh["fx"], sh["fy"])
+        vf = (f"scale={W * 2}:{H * 2}:force_original_aspect_ratio=increase:flags=lanczos,crop={W * 2}:{H * 2},"
+              f"zoompan=z='{z}':x='{x}':y='{y}':d=1:s={W}x{H}:fps={FPS},{REEL_GRADE}"
+              + (",eq=brightness=-0.22:saturation=0.8,gblur=sigma=6" if last else "") + ",format=yuv420p")
+        o = td / f"s{i:02d}.mp4"
+        _run(["ffmpeg", "-v", "error", "-y", "-loop", "1", "-i", str(source_path(sh["sourceId"])), "-an", "-vf", vf,
+              "-t", f"{dur:.4f}", "-r", str(FPS), "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", str(o)])
+        clips.append(o)
+    # Moving transitions between photos (each one different).
+    inputs, chain, prev = [], [], "[0:v]"
+    for c in clips:
+        inputs += ["-i", str(c)]
+    for k in range(1, len(clips)):
+        tr = STORY_TRANSITIONS[(k - 1) % len(STORY_TRANSITIONS)]
+        lab = f"[x{k}]"
+        chain.append(f"{prev}[{k}:v]xfade=transition={tr}:duration={T}:offset={starts[k]:.3f}{lab}")
+        prev = lab
+    base = td / "base.mp4"
+    _run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", ";".join(chain), "-map", prev,
+          "-t", f"{total:.3f}", "-r", str(FPS), "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", str(base)])
+
+    bounce = r"\fscx40\fscy40\t(0,140,\fscx112\fscy112)\t(140,240,\fscx100\fscy100)"
+    ass = ["[Script Info]", "ScriptType: v4.00+", f"PlayResX: {W}", f"PlayResY: {H}", "WrapStyle: 0", "", "[V4+ Styles]",
+           "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+           f"Style: Big,{REEL_FONT},100,&H00FFFFFF,&H00FFFFFF,&H00000000,&H78000000,0,0,0,0,100,100,0,0,1,8,5,5,50,50,0,1",
+           f"Style: Tag,{REEL_FONT},64,{REEL_GREEN},&H00FFFFFF,&H00000000,&H78000000,0,0,0,0,100,100,4,0,1,5,3,5,40,40,0,1",
+           f"Style: End,{REEL_FONT},92,&H00FFFFFF,&H00FFFFFF,&H00000000,&H78000000,0,0,0,0,100,100,0,0,1,7,4,5,40,40,0,1",
+           "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+           # The label slides in from the left and stays until the end card.
+           f"Dialogue: 2,{_ts(0.1)},{_ts(end_at)},Tag,,0,0,0,,{{\\move(-300,420,540,420,0,260)}}{plan['label']}"]
+    for i, sh in enumerate(shots):
+        a = starts[i] + (0.15 if i else 0.25)
+        b = starts[i + 1] - 0.05
+        n = len(sh["lines"])
+        for j, line in enumerate(sh["lines"]):
+            size = min(108, int(980 / (0.6 * max(len(line), 1))))
+            y = 1180 + (j - (n - 1) / 2) * size * 1.15
+            col = f"\\c{REEL_GREEN}" if j == sh["green"] else ""
+            ass.append(f"Dialogue: 1,{_ts(a + j * 0.18)},{_ts(b)},Big,,0,0,0,,"
+                       f"{{\\pos(540,{int(y)})\\fs{size}{col}{bounce}\\fad(0,120)}}{line}")
+    for j, line in enumerate(plan["endLines"]):
+        col = f"\\c{REEL_GREEN}" if j == 0 else ""
+        ass.append(f"Dialogue: 1,{_ts(end_at + 0.35 + j * 0.2)},{_ts(total)},End,,0,0,0,,"
+                   f"{{\\pos(540,{1180 + j * 125}){col}{bounce}}}{line}")
+    assp = td / "story.ass"
+    assp.write_text("\n".join(ass) + "\n", encoding="utf-8")
+
+    mus = td / "mix.wav"
+    ph = plan["musicPhase"]
+    # The voice on top, the music under it (louder before the voice starts and after it ends).
+    vo_end = STORY_VOICE_AT + plan["voiceSeconds"]
+    duck = f"volume='if(between(t,{STORY_VOICE_AT:.2f},{vo_end + 0.15:.2f}),{plan['musicVolume']},{min(1.0, plan['musicVolume'] * 3):.2f})':eval=frame"
+    _run(["ffmpeg", "-v", "error", "-y", "-i", str(source_path(plan["voiceSourceId"])), "-i", str(source_path(plan["musicSourceId"])), "-filter_complex",
+          f"[0:a]aresample=48000,aformat=channel_layouts=stereo,adelay={int(STORY_VOICE_AT * 1000)}:all=1[v];"
+          f"[1:a]aresample=48000,aformat=channel_layouts=stereo,atrim={ph}:{ph + total:.3f},asetpts=PTS-STARTPTS,{duck},"
+          f"afade=t=in:d=0.05,afade=t=out:st={total - 0.8:.3f}:d=0.8[m];"
+          f"[v][m]amix=inputs=2:normalize=0:duration=longest,atrim=0:{total:.3f}[a]",
+          "-map", "[a]", "-c:a", "pcm_s16le", str(mus)])
+
+    logo = str(source_path(plan["logoSourceId"]))
+    # Small logo bug through the tips; on the end card a big logo drops in with a bounce.
+    drop = f"(t-{end_at})"
+    fc = (f"[0:v]ass={esc(assp)}[c];[1:v]scale=150:150,format=rgba,colorchannelmixer=aa=0.92[bug];[2:v]scale=460:460,format=rgba[big];"
+          f"[c][bug]overlay=W-w-40:250:enable='lt(t,{end_at})'[c2];"
+          f"[c2][big]overlay=(W-w)/2:'560-220*max(0,1-{drop}/0.3)+28*sin(min({drop},0.6)*10.5)*max(0,1-{drop}/0.6)':"
+          f"enable='gte(t,{end_at})'[v]")
+    _run(["ffmpeg", "-v", "error", "-y", "-i", str(base), "-loop", "1", "-i", logo, "-loop", "1", "-i", logo, "-i", str(mus),
+          "-filter_complex", fc, "-map", "[v]", "-map", "3:a", "-t", f"{total:.3f}", "-c:v", "libx264", "-preset", "slow",
+          "-crf", "18", "-profile:v", "high", "-pix_fmt", "yuv420p", "-r", str(FPS), "-c:a", "aac", "-b:a", "192k",
+          "-ar", "48000", "-movflags", "+faststart", str(out)])
+
+
 class Store:
     def __init__(self, path: Path):
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
@@ -937,6 +1147,17 @@ class Renderer:
             self.moment_workers.release()
 
     def submit(self, plan: dict) -> str:
+        if plan.get("kind") == "marva_story":
+            clean = validate_story(plan, self.source_info)
+            problem = voice_check(self.source_path(clean["voiceSourceId"]), clean["voiceSeconds"])
+            if problem:
+                raise PlanError(f"voiceSourceId: {problem}")
+            self.touch(clean["voiceSourceId"], clean["musicSourceId"], clean["logoSourceId"], *[x["sourceId"] for x in clean["shots"]])
+            jid = secrets.token_urlsafe(18)
+            now = time.time()
+            self.store.q("INSERT INTO jobs VALUES (?,?,?,?,?,?,?)", (jid, json.dumps(clean), "queued", None, None, now, now))
+            self.wake.set()
+            return jid
         if plan.get("kind") == "marva_reel":
             clean = validate_reel(plan, self.source_info)
             problem = voice_check(self.source_path(clean["voiceSourceId"]), clean["voiceSeconds"])
@@ -1019,10 +1240,10 @@ class Renderer:
         jid, plan = rows[0][0], json.loads(rows[0][1])
         self.store.q("UPDATE jobs SET status='rendering', updated=? WHERE id=?", (time.time(), jid))
         try:
-            if plan.get("kind") == "marva_reel":
+            if plan.get("kind") in ("marva_reel", "marva_story"):
                 with tempfile.TemporaryDirectory(dir=self.cfg.data / "tmp") as td:
                     out = Path(td) / "out.mp4"
-                    render_reel(plan, self.source_path, Path(td), out)
+                    (render_story if plan["kind"] == "marva_story" else render_reel)(plan, self.source_path, Path(td), out)
                     shutil.move(str(out), self.render_path(jid))
                 self.store.q("UPDATE jobs SET status='done', updated=? WHERE id=?", (time.time(), jid))
                 return True
@@ -1114,7 +1335,7 @@ def make_handler(r: Renderer, nonces: NonceCache):
         def do_GET(self):
             path = self.path.split("?")[0]
             if path == "/health":
-                return self.send_json(200, {"ok": True, "version": 2, "features": ["inspect", "storage", "moments", "voicecheck"], "commit": deployed_commit()})
+                return self.send_json(200, {"ok": True, "version": 2, "features": ["inspect", "storage", "moments", "voicecheck", "story"], "commit": deployed_commit()})
             m = re.fullmatch(r"/out/([0-9a-f]{32})\.(mp4|jpg)", path)
             if m:
                 return self.send_file(r.cfg.data / "out" / f"{m.group(1)}.{m.group(2)}")

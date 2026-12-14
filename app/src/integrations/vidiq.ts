@@ -143,7 +143,7 @@ export class VidiqVoice {
     throw new Error("vidIQ took too long.");
   }
   /** Voices the script one sentence per line, so vidIQ reports when each sentence starts. */
-  async speak(script: string, language: "en" | "es"): Promise<{ audioUrl: string; seconds: number; words: Word[]; voiceName: string }> {
+  async speak(script: string, language: "en" | "es"): Promise<{ audioUrl: string; seconds: number; words: Word[]; voiceName: string; lineStarts: number[] }> {
     await this.connect();
     const lines = splitSentences(script);
     const r = await this.finish(await this.c.call("vidiq_voiceover_generate", { scriptLines: lines, voiceId: VOICES[language] }));
@@ -153,7 +153,11 @@ export class VidiqVoice {
     const timed = lines.map((text, i) => ({ text, start: Number.isFinite(starts[i]) ? starts[i]! : NaN }));
     // Exact word times when the account has transcription; otherwise spread each sentence's words over its time.
     const words = await this.words(r.audioUrl).catch(() => estimateWords(timed, seconds));
-    return { audioUrl: r.audioUrl, seconds, words, voiceName: VOICE_NAMES[language] };
+    // When each sentence starts (vidIQ's own times; spread by length when it sent none). Stories cut photos on these.
+    const total = lines.reduce((n, l) => n + l.length + 2, 0) || 1;
+    let at = 0;
+    const lineStarts = timed.map((l) => { const guess = (at / total) * seconds; at += l.text.length + 2; return Number.isFinite(l.start) ? l.start : guess; });
+    return { audioUrl: r.audioUrl, seconds, words, voiceName: VOICE_NAMES[language], lineStarts };
   }
   async words(audioUrl: string): Promise<Word[]> {
     await this.connect();

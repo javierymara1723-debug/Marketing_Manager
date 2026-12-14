@@ -15,6 +15,7 @@ export const PLATFORMS = [
   "facebook_story",
   "instagram_post",
   "instagram_reel",
+  "instagram_story",
   "tiktok_video",
   "youtube_short",
   "gbp_post",
@@ -36,7 +37,7 @@ export const PLATFORM_INFO: Record<Platform, { label: string; maxChars: number; 
   Object.fromEntries(
     PLATFORMS.map((p) => {
       const r = PLATFORM_RULES[p];
-      return [p, { label: r.label, maxChars: r.maxChars, video: r.media === "video" || p === "facebook_story", hashtags: r.hashtags.use > 0 }];
+      return [p, { label: r.label, maxChars: r.maxChars, video: r.media === "video" || p === "facebook_story" || p === "instagram_story", hashtags: r.hashtags.use > 0 }];
     }),
   ) as Record<Platform, { label: string; maxChars: number; video: boolean; hashtags: boolean }>;
 

@@ -217,13 +217,14 @@ const LOOK = {
   facebook_story: { mark: "f", color: "#6b4fd8", note: "24-hour story, no text" },
   instagram_post: { mark: "IG", color: "#d62976", note: "Photo and text on Instagram" },
   instagram_reel: { mark: "IG", color: "#d62976", note: "Short video on Instagram" },
+  instagram_story: { mark: "IG", color: "#8a3ab9", note: "24-hour story, no text" },
   tiktok_video: { mark: "♪", color: "#111111", note: "Short video on TikTok" },
   youtube_short: { mark: "▶", color: "#ff0000", note: "Short video on YouTube" },
   gbp_post: { mark: "G", color: "#34a853", note: "Shows on Google Maps and Search" },
   linkedin_post: { mark: "in", color: "#0a66c2", note: "Company page, for business owners and new hires" },
 };
 const PHOTO_ONLY = ["gbp_post", "instagram_post", "linkedin_post"];
-const VIDEO_PLATFORMS = ["facebook_reel", "tiktok_video", "youtube_short", "instagram_reel", "facebook_story"];
+const VIDEO_PLATFORMS = ["facebook_reel", "tiktok_video", "youtube_short", "instagram_reel", "facebook_story", "instagram_story"];
 const LANGS = { en: "English", es: "Español" };
 const TOPICS = ["Hail damage", "New roof", "Roof repair", "Free inspection", "Before and after", "Our crew at work", "Metal roof", "Storm season"];
 
@@ -332,6 +333,7 @@ function stormCard(st) {
 async function autopilotView() {
   const a = await api("GET", "/api/autopilot");
   const li = await api("GET", "/api/linkedin").catch(() => null);
+  const st = await api("GET", "/api/stories").catch(() => null);
   const s = a.settings;
   const toggle = async (e) => {
     const on = !s.on;
@@ -360,6 +362,7 @@ async function autopilotView() {
         " Instagram showcase: one extra Instagram post a day with the best finished shingle, metal or commercial roof photos. It takes turns: a photo post, then a photo reel with voice and music (about 30 credits)."),
     ),
     linkedinCard(li),
+    storiesCard(st),
     stormCard(a.storm),
     $("div", { class: "card" }, $("h3", {}, "Fresh footage left"),
       $("p", { class: "muted small" }, "Photos and videos not used yet. A reel needs about 30 seconds of video. Systems with nothing left are skipped until new files are added to the Drive folder."),
@@ -379,6 +382,38 @@ async function autopilotView() {
       d.skipped.length ? $("p", { class: "muted small" }, "Left out: " + d.skipped.map((x) => `${x.label} (${x.why})`).join(" · ")) : null))
       : $("div", { class: "card empty" }, s.on ? "Tomorrow's posts are being made. Check back in a few minutes." : "Nothing yet. Click Start autopilot."),
     $("p", { class: "muted small" }, "To take back one post that's already in Metricool, delete it in Metricool's calendar."));
+}
+
+// Stories every 6 hours (George, Dec 14 2026): photos with motion, a voice over, English and Spanish taking turns.
+function storiesCard(st) {
+  if (!st) return null;
+  const on = st.settings.on;
+  const STATE = { making: ["Being made", ""], sent: ["Sent to Metricool", "ok"], partly_sent: ["Partly sent", "warn"], held: ["Held back", "warn"], skipped: ["Skipped", "warn"] };
+  const when = (iso) => new Date(iso).toLocaleString("en-US", { timeZone: "America/Chicago", weekday: "short", hour: "numeric", minute: "2-digit" });
+  const lang = (l) => (l === "es" ? "Spanish" : "English");
+  const toggle = async (e) => {
+    e.target.disabled = true;
+    try { await api("PUT", "/api/stories", { on: !on }); toast(on ? "Stories are stopped." : "Stories are on. The next one is made up to 12 hours ahead."); } catch (err) { toast(err.message); }
+    show(true);
+  };
+  const days = Math.floor(st.photosLeft / st.perDay);
+  return $("div", { class: "card" },
+    $("div", { style: "display:flex;gap:10px;align-items:center;flex-wrap:wrap" },
+      $("h3", { style: "margin:0" }, "Stories every 6 hours"),
+      $("span", { class: "tag " + (on ? "ok" : "warn") }, on ? "On" : "Off"),
+      $("span", { style: "flex:1" }),
+      $("button", { class: "btn " + (on ? "" : "primary"), onclick: toggle }, on ? "Stop stories" : "Start stories")),
+    $("p", { class: "muted small" }, "An Instagram and Facebook Story at 12 AM, 6 AM, 12 PM and 6 PM. Four job photos with close-ups and motion, a homeowner tip read by the voice over, and music under it. English and Spanish take turns. A photo is used in a story only once in 90 days."),
+    !st.voice && $("p", { class: "error small" }, "The voice over (vidIQ) isn't connected, so stories are held. A story always has a voice over."),
+    $("p", { class: "small" + (days < 7 ? " error" : "") }, `${st.photosLeft} photos left for stories (about ${days} days at ${st.perDay} a day). Add job photos to the Drive folder to keep them going.`),
+    $("p", { class: "small" }, "Next: " + st.next.map((x) => `${when(x.at)} ${lang(x.lang)}`).join(" · ")),
+    st.slots.length ? st.slots.map((x) => $("div", { class: "finding" },
+      $("span", { class: "tag " + STATE[x.state][1] }, STATE[x.state][0]),
+      $("div", {},
+        $("b", {}, `${when(x.at)} · ${lang(x.lang)} · ${x.label}`),
+        x.mediaIds.length ? $("div", { style: "display:flex;gap:4px;margin:4px 0" }, x.mediaIds.map((id) => $("img", { src: `/api/media/${id}/thumb`, alt: "", loading: "lazy", style: "width:48px;height:48px;object-fit:cover;border-radius:4px" }))) : null,
+        x.words && $("div", { class: "small" }, x.words),
+        x.notes.map((n) => $("div", { class: "error small" }, n))))) : $("p", { class: "muted small" }, on ? "The first story is made up to 12 hours before its time." : "Click Start stories."));
 }
 
 // ---------------------------------------------------------------- video storage
@@ -1100,7 +1135,7 @@ function postEditor(pr, nextIdx) {
       warns.length > 0 && $("div", { class: "problems warn" }, $("strong", {}, "Double-check:"), $("ul", {}, warns.map((v) => $("li", {}, v.message)))),
       !p.violations.length && $("div", { class: "good" }, "✓ Follows the posting rules"),
       vid && $("div", { style: "margin:12px 0" }, $("strong", {}, "On-screen hook"), $("span", { class: "muted small" }, " (big text in the first seconds)"), hook),
-      p.platform === "facebook_story" ? $("p", { class: "muted" }, "Stories post the video only, with no text.") : [$("strong", {}, "Caption"), text,
+      (p.platform === "facebook_story" || p.platform === "instagram_story") ? $("p", { class: "muted" }, "Stories post the video only, with no text.") : [$("strong", {}, "Caption"), text,
         $("div", { class: "row", style: "margin-top:10px" }, $("span", { class: "muted small" }, "Hashtag #"), tag, save)],
       $("details", { class: "final" }, $("summary", {}, "See exactly what will post (with phone number and hashtags)"), $("pre", {}, p.text)),
       $("div", { class: "row", style: "margin-top:16px" },

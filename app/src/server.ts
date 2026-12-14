@@ -23,6 +23,7 @@ import { SocialInquiries } from "./socialInquiries.ts";
 import { Performance } from "./performance.ts";
 import { Autopilot } from "./autopilot.ts";
 import { LinkedInAutopilot } from "./linkedin.ts";
+import { Stories } from "./stories.ts";
 import { Neighbors } from "./neighbors.ts";
 import { NextdoorPoster } from "./nextdoor.ts";
 import { NWS_ALERTS_URL } from "./domain/storm.ts";
@@ -199,6 +200,22 @@ export async function start() {
     },
   });
   const linkedin = new LinkedInAutopilot({ repo, pipeline, studio, planner, log: (m) => console.log(`[linkedin] ${m}`) });
+  // Stories every 6 hours (George, Dec 14 2026): job photos, animated by the video server, music only (his choice).
+  const stories = new Stories({
+    repo, studio, pipeline, renderer,
+    // Stories have the same vidIQ voice as reels (George, Dec 14 2026). Without the key every story is held.
+    voice: vidiqKey ? new VidiqVoice(new VidiqClient(vidiqKey)) : undefined,
+    kit: async () => { const kit = await reels.kit(); return { logoSourceId: kit.logo.sourceId, music: await reels.music(kit) }; },
+    // Today's forecast for McAllen from the National Weather Service (free, no key).
+    forecast: async () => {
+      const get = (url: string) => fetch(url, { headers: { "User-Agent": "MarvaSocialStudio/2.0", Accept: "application/geo+json" }, signal: AbortSignal.timeout(15_000) })
+        .then((r) => { if (!r.ok) throw new Error(`weather.gov ${r.status}`); return r.json() as Promise<{ properties?: { forecast?: string } }>; });
+      const point = await get("https://api.weather.gov/points/26.2034,-98.2300");
+      if (!point.properties?.forecast) throw new Error("weather.gov gave no forecast link");
+      return get(point.properties.forecast);
+    },
+    log: (m) => console.log(`[stories] ${m}`),
+  });
   // Instagram is offered only while Metricool shows it connected; read at start and on every tick.
   const refreshNetworks = () => metricool.connectedNetworks().then(
     (n) => { setConnectedNetworks(n); return n; },
@@ -208,7 +225,7 @@ export async function start() {
   const users = parseUsers(need("APP_USERS"));
   if (users.size === 0) throw new Error("APP_USERS has no users");
   const app = buildApp({
-    studio, repo, pipeline, users, planner, performance, autopilot, linkedin, refreshNetworks, leads, neighbors, nextdoor, inquiries, storage, backup, alerts,
+    studio, repo, pipeline, users, planner, performance, autopilot, linkedin, stories, refreshNetworks, leads, neighbors, nextdoor, inquiries, storage, backup, alerts,
     youtube: { oauth, finisher },
     preview: (ref) => renderer.previewRequest(ref),
     sessionSecret: need("SESSION_SECRET"),
@@ -248,7 +265,7 @@ export async function start() {
   await app.listen({ port, host: "0.0.0.0" });
   console.log(`Marva Social Studio 2 on :${port}`);
   const minutes = Number(process.env.TICK_MINUTES ?? 5);
-  if (minutes > 0) setInterval(() => { void refreshNetworks(); void pipeline.tick(); void autopilot.run(); void linkedin.run(); void neighbors.scan().catch(() => {}); void nextdoor.run().catch(() => {}); void backup.run().then(() => storage.run()).catch((err) => console.log(`[storage] ${(err as Error).message}`)); void alerts.run().catch(() => {}); }, minutes * 60e3).unref();
+  if (minutes > 0) setInterval(() => { void refreshNetworks(); void pipeline.tick(); void autopilot.run(); void linkedin.run(); void stories.run(); void neighbors.scan().catch(() => {}); void nextdoor.run().catch(() => {}); void backup.run().then(() => storage.run()).catch((err) => console.log(`[storage] ${(err as Error).message}`)); void alerts.run().catch(() => {}); }, minutes * 60e3).unref();
   void pipeline.tick();
   void pipeline.footageReport().catch((err) => console.log(`[pipeline] footage report: ${(err as Error).message}`));
   const ytMinutes = Number(process.env.YOUTUBE_FINISH_MINUTES ?? 30);

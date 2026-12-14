@@ -1,4 +1,5 @@
 // Client for renderer v2 on the VPS. Same HMAC scheme as renderer/renderer.py.
+import type { MarvaStoryPlan } from "../domain/stories.ts";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import type { ImageInput } from "../ai/claude.ts";
 import type { Inspection } from "../domain/mediaQuality.ts";
@@ -135,7 +136,7 @@ export class RendererClient {
     }
   }
 
-  submit(plan: ClipPlan | MarvaReelPlan) {
+  submit(plan: ClipPlan | MarvaReelPlan | MarvaStoryPlan) {
     return this.call<{ jobId: string }>("POST", "/jobs", plan).then((d) => d.jobId);
   }
   job(jobId: string) {

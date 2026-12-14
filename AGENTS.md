@@ -37,6 +37,9 @@ several places, and all of them stay:
   has no voice.
 - `app/src/server.ts` must pass a `voice` to `ReelMaker`. `silentReelsOk` is for the demo and the
   tests only.
+- Stories have a voice over too (George, Dec 14, 2026): `Stories` (`app/src/stories.ts`) holds a story
+  when no voice is connected, the video server refuses a `marva_story` with a silent voice track, and
+  `app/src/server.ts` must pass a `voice` to `Stories` (tripwire test in `app/test/web.test.ts`).
 - The hourly watchdog (`.github/workflows/watchdog.yml`) fails when the voice is not connected or
   the video server lost its voice check.
 

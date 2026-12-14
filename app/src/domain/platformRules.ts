@@ -120,6 +120,23 @@ export const PLATFORM_RULES: Record<Platform, PlatformRule> = {
     cta: null,
     writing: "Facebook Story: no caption. Anything to say goes on the video itself.",
   },
+  instagram_story: {
+    label: "Instagram Story",
+    network: "instagram",
+    maxChars: 0, // Stories carry no caption.
+    bodyTarget: { minSentences: 0, maxSentences: 0, maxChars: 0 },
+    titleMax: 0,
+    hashtags: { use: 0, max: 0 },
+    links: "none",
+    phoneInText: false,
+    emoji: false,
+    media: "photo-or-video",
+    videoSeconds: { min: 3, max: 60 }, // Instagram Graph API stories: video up to 60 s.
+    aspect: "9:16",
+    maxPerDay: 10, // Instagram allows 100 API-published items a day; stories are 4 a day (George, Dec 14 2026).
+    cta: null,
+    writing: "Instagram Story: no caption. Anything to say goes on the video itself.",
+  },
   instagram_post: {
     label: "Instagram post",
     network: "instagram",
