@@ -4,6 +4,7 @@ import { ClaudeScriptWriter } from "./ai/drafts.ts";
 import { vidiqCredits, vidiqHealth, VidiqClient, VidiqVoice } from "./integrations/vidiq.ts";
 import { KIT_FILES, ReelMaker } from "./reels/marvaReel.ts";
 import { localScriptWriter } from "./reels/localBody.ts";
+import { reelVoiceConfigured } from "./domain/reelRecipe.ts";
 import { StudioDraftWriter } from "./ai/studioDrafts.ts";
 import { RulesMediaJudge } from "./ai/selection.ts";
 import { createPool, migrate, MysqlRepository } from "./db/mysql.ts";
@@ -104,7 +105,7 @@ export async function start() {
   const drive = new DriveClient(JSON.parse(need("GOOGLE_SERVICE_ACCOUNT_B64").trim().startsWith("{") ? need("GOOGLE_SERVICE_ACCOUNT_B64") : Buffer.from(need("GOOGLE_SERVICE_ACCOUNT_B64").trim(), "base64").toString()));
   // Every reel has a voice over (George's approved style). The voice is vidIQ (Chris in English, Francisco in Spanish).
   // Without VIDIQ_API_KEY no reel is made at all: it fails with a plain reason instead of going out silent.
-  const vidiqKey = process.env.VIDIQ_API_KEY?.trim();
+  const vidiqKey = reelVoiceConfigured() ? process.env.VIDIQ_API_KEY!.trim() : undefined;
   if (!vidiqKey) console.error("[reels] VIDIQ_API_KEY is not set: reels will NOT be made until it is (a reel is never sent without a voice over).");
   // Claude writes the spoken script when its key is set; if that call fails, the checked caption is read instead.
   const claudeScripts = process.env.ANTHROPIC_API_KEY?.trim() ? new ClaudeScriptWriter(new ClaudeClient()) : null;

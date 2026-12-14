@@ -4,6 +4,7 @@ import type { Alerts } from "../alerts.ts";
 import { DRIVE_FILE_SCOPE } from "../integrations/driveBackup.ts";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { DEPLOY_MARKER } from "../version.ts";
+import { reelVoiceConfigured } from "../domain/reelRecipe.ts";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -124,7 +125,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   app.get("/health", async () => {
     const last = await deps.repo.getSetting(LAST_TICK_KEY).catch(() => null);
     const tickMinutesAgo = typeof last === "string" ? Math.round((Date.now() - Date.parse(last)) / 60e3) : null;
-    return { ok: true, build: DEPLOY_MARKER, tickMinutesAgo };
+    // reelVoice false = no reel is being made (a reel never goes out without a voice over); the watchdog emails on it.
+    return { ok: true, build: DEPLOY_MARKER, tickMinutesAgo, reelVoice: reelVoiceConfigured() };
   });
 
   // One-time VPS install for renderer v2 (Dec 2026). The script carries RENDERER_SECRET from this

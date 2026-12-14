@@ -252,6 +252,18 @@ class RendererTest(unittest.TestCase):
         bad = dict(plan, cuts=[2.0])
         status, _ = self.c.req("POST", "/jobs", json.dumps(bad).encode())
         self.assertEqual(status, 422)
+        # A reel is never made without a voice over: a silent track (like the Dec 11-13, 2026 timing track) is refused.
+        quiet = self.tmp / "quiet.wav"
+        run("-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono", "-t", "12", "-c:a", "pcm_s16le", str(quiet))
+        blip = self.tmp / "blip.wav"  # one second of sound in twelve is not a voice over either
+        run("-f", "lavfi", "-i", "sine=frequency=700:duration=1", "-af", "apad=whole_dur=12", str(blip))
+        for f in (quiet, blip):
+            status, up = self.c.upload(f)
+            self.assertEqual(status, 201, up)
+            status, data = self.c.req("POST", "/jobs", json.dumps(dict(plan, voiceSourceId=up["sourceId"])).encode())
+            self.assertEqual(status, 422, data)
+            self.assertIn("never made without a voice over", json.dumps(data))
+        self.assertIsNone(R.voice_check(wavs["voice"], 6))
         status, data = self.c.req("POST", "/jobs", json.dumps(plan).encode())
         self.assertEqual(status, 202, data)
         while self.r.run_one():
