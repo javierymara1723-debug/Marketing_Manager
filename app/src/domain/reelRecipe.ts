@@ -42,3 +42,6 @@ export const SILENT_REEL = "This reel has no voice over, so it was not sent. Use
 /** A reel whose recipe says it was rendered without a voice. Reels from before recipes existed (Dec 11 2026) were all voiced. */
 export const isSilentReel = (post: { mediaRef?: string | null; reelRecipe?: { voice: string | null } | null }) =>
   !!post.mediaRef?.startsWith("job:") && !!post.reelRecipe && !post.reelRecipe.voice;
+
+/** Is the reel voice connected? One answer for the wiring, the alerts and the public /health line the outside watchdog reads. */
+export const reelVoiceConfigured = (env: Record<string, string | undefined> = process.env) => !!env.VIDIQ_API_KEY?.trim();

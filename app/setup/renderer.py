@@ -232,6 +232,29 @@ def probe(path: Path) -> dict:
     }
 
 
+VOICE_MIN_DB = -45.0     # a spoken track averages about -20 dB; a silent placeholder reads -91 dB
+VOICE_MIN_SHARE = 0.4    # at least this much of the track must be audible (speech has short pauses)
+
+
+def voice_check(path: Path, duration: float) -> str | None:
+    """Why this track can't be a reel's voice over (it is silent or nearly so), or None when someone is speaking in it.
+    George's rule (Dec 13, 2026): a reel is never made without a voice over, so the video server checks the sound itself."""
+    out = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-vn", "-af", "silencedetect=noise=-40dB:d=0.4,volumedetect", "-f", "null", "-"],
+        capture_output=True, text=True, timeout=120,
+    )
+    if out.returncode != 0:
+        return "the voice over track could not be read."
+    mean = re.search(r"mean_volume:\s*(-?[\d.]+|-inf) dB", out.stderr)
+    level = float("-inf") if not mean or mean.group(1) == "-inf" else float(mean.group(1))
+    quiet = sum(float(x) for x in re.findall(r"silence_duration:\s*([\d.]+)", out.stderr))
+    audible = max(0.0, duration - quiet)
+    if level < VOICE_MIN_DB or audible < max(2.0, duration * VOICE_MIN_SHARE):
+        return (f"the voice over track is silent or nearly silent ({'no sound' if level == float('-inf') else f'{level:.0f} dB'}, "
+                f"{audible:.1f} of {duration:.1f} s audible). A reel is never made without a voice over.")
+    return None
+
+
 def beat_grid(path: Path) -> dict:
     """Tempo of a music track (same method as the approved reels): spectral-flux onsets,
     autocorrelation over 70-180 BPM, then the beat phase. Empty if numpy is missing."""
@@ -916,6 +939,9 @@ class Renderer:
     def submit(self, plan: dict) -> str:
         if plan.get("kind") == "marva_reel":
             clean = validate_reel(plan, self.source_info)
+            problem = voice_check(self.source_path(clean["voiceSourceId"]), clean["voiceSeconds"])
+            if problem:
+                raise PlanError(f"voiceSourceId: {problem}")
             self.touch(*[v for k, v in clean.items() if k.endswith("SourceId")], *[x["sourceId"] for x in clean.get("shots", [])])
             jid = secrets.token_urlsafe(18)
             now = time.time()
@@ -1088,7 +1114,7 @@ def make_handler(r: Renderer, nonces: NonceCache):
         def do_GET(self):
             path = self.path.split("?")[0]
             if path == "/health":
-                return self.send_json(200, {"ok": True, "version": 2, "features": ["inspect", "storage", "moments"], "commit": deployed_commit()})
+                return self.send_json(200, {"ok": True, "version": 2, "features": ["inspect", "storage", "moments", "voicecheck"], "commit": deployed_commit()})
             m = re.fullmatch(r"/out/([0-9a-f]{32})\.(mp4|jpg)", path)
             if m:
                 return self.send_file(r.cfg.data / "out" / f"{m.group(1)}.{m.group(2)}")

@@ -486,7 +486,15 @@ export class ReelMaker {
         hookUntil: Math.min(4, Math.max(1.5, words.find((w) => /[.!?]$/.test(w[2]))?.[1] ?? 3)),
         introText: "¡QUÉ DICE MI GENTE!", outroText: "¡PURO 956!", endLines: ["marvaroofing.com", "956-217-9989"],
       };
-      const jobId = await this.d.renderer.submit(plan);
+      const jobId = await this.d.renderer.submit(plan).catch(async (err: Error) => {
+        // The video server listens to the voice track and refuses a silent one. Forget that voice, so "Make it again" buys a new one.
+        if (/voice over/i.test(err.message)) {
+          const kept = ((await this.d.settings.get(VOICE_KEY)) ?? {}) as Record<string, unknown>;
+          delete kept[cacheKey];
+          await this.d.settings.set(VOICE_KEY, kept);
+        }
+        throw err;
+      });
       await this.d.settings.set(USAGE_KEY, [...usage, ...used.map((u) => ({ ...u, job: jobId, pending: true }))]);
       if (input.onRecipe) {
         const opening = media.find((m) => m.sourceId === shots[0]?.sourceId);

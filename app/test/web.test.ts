@@ -36,6 +36,27 @@ test("public /health shows which build is live (proof a GitHub deploy went out)"
   const body = res.json();
   assert.equal(body.ok, true);
   assert.equal(body.build, (await import("../src/version.ts")).DEPLOY_MARKER);
+  // The outside watchdog reads this: false means no reels are being made (a reel never goes out without a voice over).
+  assert.equal(typeof body.reelVoice, "boolean");
+});
+
+test("the reel voice counts as connected only with a real vidIQ key", async () => {
+  const { reelVoiceConfigured } = await import("../src/domain/reelRecipe.ts");
+  assert.equal(reelVoiceConfigured({ VIDIQ_API_KEY: "abc" }), true);
+  assert.equal(reelVoiceConfigured({ VIDIQ_API_KEY: "  " }), false);
+  assert.equal(reelVoiceConfigured({}), false);
+});
+
+// Tripwire (George, Dec 13 2026): reels went out silent for three days after a change removed the voice from
+// the production wiring and rewrote the tests to expect silence. Do not delete or weaken this test to get green.
+// If the voice provider really has to change, keep a voice wired here and get George's OK first.
+test("production wiring gives every reel a voice over", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const server = await readFile(new URL("../src/server.ts", import.meta.url), "utf8");
+  const maker = server.slice(server.indexOf("new ReelMaker({"), server.indexOf("});", server.indexOf("new ReelMaker({")));
+  assert.match(maker, /\bvoice:\s*vidiqKey \? new VidiqVoice\(/, "server.ts must pass a voice to ReelMaker: a reel is never made without a voice over");
+  assert.match(maker, /\bwriter:/, "server.ts must pass a script writer to ReelMaker");
+  assert.doesNotMatch(server, /silentReelsOk/, "silentReelsOk is for the demo and tests only, never production");
 });
 
 test("sessions: tampered or expired cookies are refused", () => {

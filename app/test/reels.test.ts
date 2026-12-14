@@ -403,3 +403,15 @@ test("a voice over that comes back empty stops the reel", async () => {
   assert.equal(h.plans.length, 0);
   assert.equal(h.settings.get("reel_voices"), undefined, "an empty voice is not saved for reuse");
 });
+
+test("a voice the video server hears as silent stops the reel and is not kept for reuse", async () => {
+  const h = deps();
+  h.d.renderer.submit = async () => { throw new Error("voiceSourceId: the voice over track is silent or nearly silent (no sound, 0.0 of 17.8 s audible). A reel is never made without a voice over."); };
+  const media = [mk("video", 30, 1), mk("video", 30, 2), mk("video", 30, 3)];
+  const input = { media, language: "en" as const, caption: "Seams fastened row by row.", hook: "", guide: "" };
+  await assert.rejects(new ReelMaker(h.d).make(input), /never made without a voice over/);
+  assert.deepEqual(h.settings.get("reel_voices"), {}, "the bad voice is forgotten");
+  assert.equal(h.settings.get("clip_usage"), undefined, "no footage is held");
+  await assert.rejects(new ReelMaker(h.d).make(input), /never made without a voice over/);
+  assert.equal(h.spoken.length, 2, "the next try asks for a fresh voice");
+});

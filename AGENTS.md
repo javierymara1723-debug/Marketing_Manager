@@ -1,0 +1,63 @@
+# Rules for anyone (or any AI tool) changing this code
+
+This repository runs Marva Roofing's Social Studio. It makes posts and reels and sends them to
+Metricool on its own, every day, with nobody approving each one. A mistake here goes public.
+
+Read this before you change anything. These are George's standing rules. A pull request that breaks
+one of them must not be merged, even when every test is green.
+
+## 1. What gets posted does not change as a side effect
+
+George approves changes to what gets posted (Dec 6, 2026). If your change alters how a post or reel
+looks, sounds or reads, or removes or swaps an outside service the Studio depends on (the vidIQ
+voice, Claude writing, Metricool, YouTube finishing, Google Drive, the CRM), then:
+
+- say so in plain words in the first lines of the pull request description, and
+- get George's yes before it merges.
+
+Why this rule is first: on Dec 11, 2026 a large change removed the reel voice over and the script
+writer from `app/src/server.ts`, and rewrote the tests to expect a silent track. Every test passed.
+Reels went out with no voice for three days before anyone noticed.
+
+## 2. Never delete or weaken a test to get green
+
+Some tests are George's rules written as code (they say so in a comment). If one fails, the change
+is wrong, not the test. If you believe a rule should change, stop and ask George.
+
+## 3. Every reel has a voice over
+
+A reel is never made or sent without a voice over (George, Dec 13, 2026). This is enforced in
+several places, and all of them stay:
+
+- `ReelMaker.make` (`app/src/reels/marvaReel.ts`) fails when no voice is connected or the voice
+  comes back empty.
+- The video server (`renderer/renderer.py`, `voice_check`) listens to the voice track and refuses
+  a silent one.
+- Approval (`Pipeline.approve`) and the Metricool send (`sendApproved`) refuse a reel whose recipe
+  has no voice.
+- `app/src/server.ts` must pass a `voice` to `ReelMaker`. `silentReelsOk` is for the demo and the
+  tests only.
+- The hourly watchdog (`.github/workflows/watchdog.yml`) fails when the voice is not connected or
+  the video server lost its voice check.
+
+## 4. Other standing rules
+
+- Safety: no post tells people to climb or get on their roof. Say to look from the ground or call
+  for a free inspection (Dec 9, 2026).
+- Insurance (Texas): never name insurance companies, never promise insurance pays, never say Marva
+  files or handles claims or covers deductibles.
+- Spanish: "synthetic underlayment" is "papel sintético", and "standing seam" stays in English
+  (`app/src/domain/glossary.ts`).
+- The English and Spanish versions of a reel never use the same clip order or the same opening
+  shot. This is enforced when the reel is edited, before it renders (Dec 7 and Dec 9, 2026).
+- Reels keep the approved style: George's recorded intro and outro, MusicForSocial music, the Marva
+  logo and phone number, raw job footage only.
+- Anything office staff use is a simple guided 1-2-3-4 flow.
+
+## 5. Deploys
+
+Everything deploys from GitHub (Dec 8, 2026). Pushing to the deploy branch
+`claude/project-thread-9akcdl` puts the Studio live within minutes, and the video server installs
+the newest commit whose `renderer` check passed. Hostinger does not wait for tests, so merge only
+after the Tests workflow is green. `app/setup/renderer.py` must stay an exact copy of
+`renderer/renderer.py`.

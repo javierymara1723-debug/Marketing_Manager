@@ -107,7 +107,11 @@ A reel is never made or sent without one: with no voice connected `ReelMaker.mak
 plain reason, an empty voice stops the reel, approval and the Metricool send both refuse a reel
 whose recipe has no voice, and a waiting silent reel is made again on the next tick. Claude writes
 the spoken script when `ANTHROPIC_API_KEY` is set; otherwise the checked caption is read
-(`app/src/reels/localBody.ts`).
+(`app/src/reels/localBody.ts`). The video server also listens to the voice track itself
+(`voice_check` in `renderer/renderer.py`) and refuses a silent or nearly silent one, whatever the
+app sends. Public `/health` reports `reelVoice`, and the hourly watchdog fails when it is false or
+when the video server no longer lists the `voicecheck` feature. `AGENTS.md` holds George's standing
+rules for anyone changing the code.
 
 Google Business "Learn more" links carry `utm_source=google&utm_medium=organic&utm_campaign=gbp_post`
 so Google Analytics can count visits from Studio posts.

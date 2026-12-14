@@ -1,6 +1,7 @@
 name: Studio watchdog
 # Outside check, independent of the Studio and the VPS (George, Dec 10, 2026): every hour, is the Studio up and
-# is the VPS still waking it every 10 minutes? If not, this run fails and GitHub emails the repository owner.
+# is the VPS still waking it every 10 minutes? Is the reel voice over connected, and does the video server still
+# refuse a silent voice track? If not, this run fails and GitHub emails the repository owner.
 on:
   schedule:
     - cron: "17 * * * *"
@@ -22,7 +23,27 @@ jobs:
             echo "::error::The VPS hasn't woken the Studio for $ago minutes: posting, YouTube finishing and alerts are paused. Check the VPS in Hostinger (is it running?) and its crontab."
             exit 1
           fi
-      - name: Video server answers
+      # George, Dec 13, 2026: reels went out with no voice over for three days and nobody was told. These two steps
+      # check from outside that the voice is connected and that the video server still refuses a silent voice track.
+      - name: Reels have their voice over connected
+        if: always()
         run: |
-          curl -fsS --max-time 60 --retry 3 --retry-delay 20 https://video.marvaroofing.com/v2/health || {
+          set -euo pipefail
+          body=$(curl -fsS --max-time 60 --retry 3 --retry-delay 20 "https://studio-staging.marvaroofing.com/health?v=$(date +%s)")
+          voice=$(echo "$body" | jq -r '.reelVoice // "unknown"')
+          echo "reelVoice: $voice"
+          if [ "$voice" = "false" ]; then
+            echo "::error::The reel voice over is not connected (VIDIQ_API_KEY is missing in the Studio's Hostinger settings). The Studio never sends a reel without a voice, so NO reels are being made until it is set again."
+            exit 1
+          fi
+      - name: Video server answers and checks the voice track
+        if: always()
+        run: |
+          set -euo pipefail
+          vs=$(curl -fsS --max-time 60 --retry 3 --retry-delay 20 https://video.marvaroofing.com/v2/health) || {
             echo "::error::The video server (video.marvaroofing.com) is not answering: no reels or photos can be prepared."; exit 1; }
+          echo "$vs"
+          if ! echo "$vs" | jq -e '.features | index("voicecheck")' >/dev/null; then
+            echo "::error::The video server is running a build without the silent-voice check (voicecheck). Reels could be rendered without a voice over. Check journalctl -u marva-autodeploy on the VPS."
+            exit 1
+          fi
