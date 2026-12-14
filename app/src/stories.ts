@@ -200,6 +200,7 @@ export class Stories {
       const hold = async (note: string) => {
         slot.state = "held";
         slot.notes = [note];
+        this.log(`${slot.at}: held (${note})`);
         for (const p of posts) if (["ready_for_review", "needs_fix"].includes(p.status)) await this.d.studio.reject(p.id, ACTOR, note).catch(() => {});
         held += posts.length;
         changed = true;
