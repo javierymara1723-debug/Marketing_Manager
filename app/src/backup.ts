@@ -49,7 +49,7 @@ export function captionFile(posts: Post[], photos: MediaItem[] = []): string {
     .sort((a, b) => (a.scheduledFor ?? "").localeCompare(b.scheduledFor ?? "") || a.platform.localeCompare(b.platform))
     .flatMap((p) => [`== ${p.platform} (${p.language.toUpperCase()}) ${p.scheduledFor ? ctTime(p.scheduledFor) + " CT" : ""}`.trim(), p.title ? `Title: ${p.title}` : null, p.text || p.body, ""])
     .filter((x): x is string => x !== null);
-  if (photos.length) lines.push("Original photos in Drive:", ...photos.map((m) => `${m.name}: https://drive.google.com/file/d/${m.driveFileId}/view`));
+  if (photos.length) lines.push("Original photos in Drive:", ...photos.map((m) => m.driveFileId.startsWith("marva-photos:") ? `${m.name}: in Marva Photos` : `${m.name}: https://drive.google.com/file/d/${m.driveFileId}/view`));
   return lines.join("\n");
 }
 

@@ -10,6 +10,7 @@ import { RulesMediaJudge } from "./ai/selection.ts";
 import { createPool, migrate, MysqlRepository } from "./db/mysql.ts";
 import { Studio } from "./domain/studio.ts";
 import { DriveClient } from "./integrations/drive.ts";
+import { MarvaPhotosClient, withMarvaPhotos } from "./integrations/marvaPhotos.ts";
 import { MetricoolClient } from "./integrations/metricool.ts";
 import { RendererClient } from "./integrations/renderer.ts";
 import { Pipeline } from "./pipeline.ts";
@@ -103,7 +104,11 @@ export async function start() {
   const repo = new MysqlRepository(pool);
   const studio = new Studio(repo);
   const renderer = new RendererClient({ baseUrl: need("RENDERER_URL").replace(/\/$/, ""), secret: need("RENDERER_SECRET") });
-  const drive = new DriveClient(JSON.parse(need("GOOGLE_SERVICE_ACCOUNT_B64").trim().startsWith("{") ? need("GOOGLE_SERVICE_ACCOUNT_B64") : Buffer.from(need("GOOGLE_SERVICE_ACCOUNT_B64").trim(), "base64").toString()));
+  const driveInbox = new DriveClient(JSON.parse(need("GOOGLE_SERVICE_ACCOUNT_B64").trim().startsWith("{") ? need("GOOGLE_SERVICE_ACCOUNT_B64") : Buffer.from(need("GOOGLE_SERVICE_ACCOUNT_B64").trim(), "base64").toString()));
+  // Marva Photos jobs the office shared with the Studio join the Drive inbox (same checks; autopilot may use them, George Dec 14, 2026).
+  // Read through the CRM with the Studio's CRM receiver id and secret (set up for leads, created below).
+  const marvaPhotos = new MarvaPhotosClient({ credentials: () => leads.crmCredentials(), log: (m) => console.log(`[marva-photos] ${m}`) });
+  const drive = withMarvaPhotos(driveInbox, marvaPhotos, need("DRIVE_FOLDER_ID").trim(), (m) => console.log(`[marva-photos] ${m}`));
   // Every reel has a voice over (George's approved style). The voice is vidIQ (Chris in English, Francisco in Spanish).
   // Without VIDIQ_API_KEY no reel is made at all: it fails with a plain reason instead of going out silent.
   const vidiqKey = reelVoiceConfigured() ? process.env.VIDIQ_API_KEY!.trim() : undefined;
