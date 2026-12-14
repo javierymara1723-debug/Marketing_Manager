@@ -205,10 +205,12 @@ export class Stories {
         changed = true;
       };
       if (!on) { await hold("Stories were turned off before this one was sent."); continue; }
-      const job = slot.jobId ? await this.d.renderer.job(slot.jobId).catch(() => null) : null;
+      let jobError = "";
+      const job = slot.jobId ? await this.d.renderer.job(slot.jobId).catch((err: Error) => { jobError = err.message; return null; }) : null;
       if (job?.status === "failed") { await hold(`The video failed: ${job.error ?? "unknown error"}`); continue; }
       if (job?.status !== "done") {
-        if (Date.parse(slot.at) < now + 10 * 60e3) await hold("The video wasn't finished in time.");
+        if (Date.parse(slot.at) < now + 10 * 60e3) await hold(`The video wasn't finished in time${jobError ? ` (${jobError})` : job ? ` (${job.status})` : ""}.`);
+        else this.log(`${slot.at}: video ${slot.jobId} ${job ? job.status : `unreadable: ${jobError || "no job"}`}`);
         continue;
       }
       if (Date.parse(slot.at) < now + 10 * 60e3) { await hold("The video finished after its posting time."); continue; }
