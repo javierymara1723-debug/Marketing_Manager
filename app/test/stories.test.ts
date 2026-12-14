@@ -98,7 +98,7 @@ test("photos change when the voice starts their words; the end card comes with t
 
 // ---------------------------------------------------------------- the service
 
-function fakeService(opts: { voice: boolean }) {
+function fakeService(opts: { voice: boolean; jobStatus?: () => string }) {
   const settings = new Map<string, unknown>();
   const posts = new Map<string, any>();
   const submitted: any[] = [];
@@ -109,7 +109,7 @@ function fakeService(opts: { voice: boolean }) {
     getMedia: async (id: string) => photos.find((p) => p.id === id) ?? null,
     getPost: async (id: string) => posts.get(id) ?? null,
   };
-  let n = 0;
+  let n = 0, speaks = 0;
   const now = T0 - 8 * 3600e3;
   const stories = new Stories({
     repo: repo as any,
@@ -127,15 +127,15 @@ function fakeService(opts: { voice: boolean }) {
     },
     renderer: {
       submit: async (plan) => { submitted.push(plan); return `job${submitted.length}`; },
-      job: async () => ({ status: "done", error: null }),
+      job: async () => ({ status: opts.jobStatus?.() ?? "done", error: "ffmpeg timed out" }),
       upload: async () => ({ sourceId: "voice-src", isAudio: true, duration: 11.7 }),
     },
-    voice: opts.voice ? { speak: async () => ({ audioUrl: "https://example.test/v.mp3", seconds: 11.7, lineStarts: [0, 2.1, 4.4, 6.7, 8.1, 9.5] }) } : undefined,
+    voice: opts.voice ? { speak: async () => ({ spoken: speaks++,  audioUrl: "https://example.test/v.mp3", seconds: 11.7, lineStarts: [0, 2.1, 4.4, 6.7, 8.1, 9.5] }) } : undefined,
     fetch: (async () => new Response(new Uint8Array([1, 2, 3]))) as typeof fetch,
     kit: async () => ({ logoSourceId: "logo", music: { sourceId: "music", beatPeriod: 0.5, beatPhase: 0 } }),
     now: () => now,
   });
-  return { stories, submitted, posts };
+  return { stories, submitted, posts, speaks: () => speaks };
 }
 
 test("a story is never made without a voice over", async () => {
@@ -162,4 +162,22 @@ test("with the voice, the story is rendered on its voice and posted to both stor
   const slot = Object.values(await stories.slots())[0]!;
   assert.equal(slot.state, "making");
   assert.equal(slot.lang, storyLanguage(Date.parse(slot.at)));
+});
+
+test("a story whose video failed is made once more from its plan, without paying for a new voice", async () => {
+  process.env.ENABLED_PLATFORMS = "facebook_story,instagram_story";
+  const { stories, submitted, posts, speaks } = fakeService({ voice: true, jobStatus: () => "failed" });
+  await stories.run(); // made
+  await stories.run(); // video failed -> held -> made again
+  let slot = Object.values(await stories.slots())[0]!;
+  assert.equal(slot.state, "making");
+  assert.equal(slot.retried, true);
+  assert.equal(submitted.length, 2);
+  assert.deepEqual(submitted[1], submitted[0], "same plan, same voice");
+  assert.equal(speaks(), 1, "one voice over bought");
+  assert.equal(posts.size, 4, "the held posts were rejected and new ones made");
+  await stories.run(); // fails again -> stays held (the next story time is made instead)
+  slot = (await stories.slots())[slot.at]!;
+  assert.equal(slot.state, "held");
+  assert.equal(submitted.filter((p) => JSON.stringify(p) === JSON.stringify(submitted[0])).length, 2);
 });

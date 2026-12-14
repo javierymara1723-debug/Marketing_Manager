@@ -12,7 +12,7 @@ import { enabledPlatforms } from "./domain/enabled.ts";
 import { addDays, dayOf, TOPICS, type Topic } from "./domain/planner.ts";
 import { readStormState, STORM_KEY } from "./domain/storm.ts";
 import {
-  checkStoryLines, chooseStory, storyCuts, storyScript, MAKE_AHEAD_HOURS, MIN_LEAD_MINUTES, PHOTO_REUSE_DAYS, readStorySettings, STORIES_KEY, STORY_ANGLE, STORY_PLATFORMS,
+  canRetry, checkStoryLines, chooseStory, storyCuts, storyScript, MAKE_AHEAD_HOURS, MIN_LEAD_MINUTES, PHOTO_REUSE_DAYS, readStorySettings, STORIES_KEY, STORY_ANGLE, STORY_PLATFORMS,
   STORY_SLOTS_KEY, storyLanguage, storyLines, storyPlan, storyTimes, weatherFrom, whyLabel, type MarvaStoryPlan, type StoryPhoto, type StorySettings, type StorySlot,
 } from "./domain/stories.ts";
 import { STORY_TIPS, type Weather } from "./domain/storyTips.ts";
@@ -91,7 +91,7 @@ export class Stories {
     try {
       const s = await this.settings();
       const done = await this.finish(s.on);
-      const made = s.on ? await this.makeNext() : null;
+      const made = s.on ? (await this.retry()) ?? (await this.makeNext()) : null;
       return { made, ...done };
     } catch (err) {
       this.log(`stories: ${(err as Error).message}`);
@@ -120,9 +120,13 @@ export class Stories {
   private async makeNext(): Promise<string | null> {
     const now = this.now();
     const slots = await this.slots();
-    const at = storyTimes(now + MIN_LEAD_MINUTES * 60e3, now + MAKE_AHEAD_HOURS * 3600e3).find((t) => !slots[new Date(t).toISOString()]);
+    // A time with no story yet, or one whose video failed before its plan was kept (made again from the start).
+    const free = (t: number) => { const x = slots[new Date(t).toISOString()]; return !x || (canRetry(x, now) && !x.plan); };
+    const at = storyTimes(now + MIN_LEAD_MINUTES * 60e3, now + MAKE_AHEAD_HOURS * 3600e3).find(free);
     if (at === undefined) return null;
     const key = new Date(at).toISOString();
+    const again = !!slots[key];
+    if (again) delete slots[key];
     const lang = storyLanguage(at);
     const photos = await this.photos();
     const choice = chooseStory({ at, history: Object.values(slots), photos, weather: await this.weather() });
@@ -133,7 +137,7 @@ export class Stories {
       this.log(`${key}: skipped (${choice.skip})`);
       return key;
     }
-    const slot: StorySlot = { ...base, topic: choice.topic, tipId: choice.tip.id, why: choice.why, mediaIds: choice.photos, state: "making" };
+    const slot: StorySlot = { ...base, topic: choice.topic, tipId: choice.tip.id, why: choice.why, mediaIds: choice.photos, state: "making", ...(again ? { retried: true } : {}) };
     slots[key] = slot;
     await this.save(slots);
     try {
@@ -158,20 +162,14 @@ export class Stories {
       const cuts = storyCuts(said.shots, vo.lineStarts, up.duration);
       if (!cuts) throw new Error("The voice over's timing didn't fit the photos, so the story was not made.");
       const n = Object.values(slots).filter((x) => x.state !== "skipped").length;
-      slot.jobId = await this.d.renderer.submit(storyPlan({
+      slot.plan = storyPlan({
         sourceIds: items.map((m) => m.sourceId!), lines, lang, music: kit.music, logoSourceId: kit.logoSourceId, voiceSourceId: up.sourceId, cuts, n,
-      }));
-      // The Studio posts: one per place, same video, no caption (stories carry none).
-      const on = enabledPlatforms();
-      for (const platform of STORY_PLATFORMS.filter((p) => on.includes(p))) {
-        const post = await this.d.studio.createPost({ mediaIds: choice.photos, platform, language: lang });
-        slot.postIds.push(post.id);
-        const drafted = await this.d.studio.applyDraft(post.id, { body: lines.map((l) => l.join(" ")).join("\n"), topicTag: "", hook: lines[0]!.join(" "), angle: STORY_ANGLE });
-        if (drafted.status !== "ready_for_review") throw new Error(drafted.violations.filter((v) => v.severity === "block").map((v) => v.message).join(" ") || drafted.error || "a check failed.");
-        await this.d.studio.setMediaRef(post.id, `job:${slot.jobId}`);
-      }
-      if (!slot.postIds.length) throw new Error("No story places are connected in Metricool.");
-      this.log(`${key}: making ${lang} ${choice.topic} (${choice.why}, tip ${choice.tip.id})`);
+      });
+      slot.body = lines.map((l) => l.join(" ")).join("\n");
+      slot.hook = lines[0]!.join(" ");
+      slot.jobId = await this.d.renderer.submit(slot.plan);
+      await this.makePosts(slot);
+      this.log(`${key}: making ${lang} ${choice.topic} (${choice.why}, tip ${choice.tip.id})${again ? " again" : ""}`);
     } catch (err) {
       slot.state = "held";
       slot.notes = [(err as Error).message];
@@ -180,6 +178,40 @@ export class Stories {
     slots[key] = slot;
     await this.save(slots);
     return key;
+  }
+
+  /** The Studio posts: one per place, same video, no caption (stories carry none). */
+  private async makePosts(slot: StorySlot) {
+    const on = enabledPlatforms();
+    for (const platform of STORY_PLATFORMS.filter((p) => on.includes(p))) {
+      const post = await this.d.studio.createPost({ mediaIds: slot.mediaIds, platform, language: slot.lang });
+      slot.postIds.push(post.id);
+      const drafted = await this.d.studio.applyDraft(post.id, { body: slot.body ?? "", topicTag: "", hook: slot.hook, angle: STORY_ANGLE });
+      if (drafted.status !== "ready_for_review") throw new Error(drafted.violations.filter((v) => v.severity === "block").map((v) => v.message).join(" ") || drafted.error || "a check failed.");
+      await this.d.studio.setMediaRef(post.id, `job:${slot.jobId}`);
+    }
+    if (!slot.postIds.length) throw new Error("No story places are connected in Metricool.");
+  }
+
+  /** A story whose video failed is rendered once more from its saved plan (same words, photos and paid voice). */
+  private async retry(): Promise<string | null> {
+    const now = this.now();
+    const slots = await this.slots();
+    const slot = Object.values(slots).sort((a, b) => a.at.localeCompare(b.at)).find((x) => canRetry(x, now) && x.plan);
+    if (!slot) return null;
+    const failed = slot.notes[0];
+    Object.assign(slot, { state: "making", retried: true, postIds: [], notes: [] });
+    try {
+      slot.jobId = await this.d.renderer.submit(slot.plan!);
+      await this.makePosts(slot);
+      this.log(`${slot.at}: making again (${failed})`);
+    } catch (err) {
+      slot.state = "held";
+      slot.notes = [(err as Error).message];
+      this.log(`${slot.at}: held (${(err as Error).message})`);
+    }
+    await this.save(slots);
+    return slot.at;
   }
 
   /** Photos that can be in a story, by roof system. */
