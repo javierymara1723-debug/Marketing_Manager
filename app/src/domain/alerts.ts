@@ -14,7 +14,7 @@ export interface AlertSnapshot {
     reelsPerDay?: number;
     days: {
       day: string;
-      pieces: { label: string; kind: string; state: string; showcase?: boolean; topic?: Topic }[];
+      pieces: { label: string; kind: string; state: string; showcase?: boolean; pin?: boolean; topic?: Topic }[];
       skipped: { label: string; why: string }[];
     }[];
     stock: { label: string; videoSeconds: number; photos: number; topic?: Topic; reelBatches?: number }[];
@@ -137,7 +137,7 @@ export function morningSummary(s: AlertSnapshot): { subject: string; text: strin
     lines.push(`TODAY (${today})`);
     if (!ap.on) lines.push("Autopilot is OFF. Nothing is being made by itself.");
     else if (!t || !t.pieces.length) lines.push("Autopilot made nothing for today.");
-    else lines.push(`Autopilot planned: ${t.pieces.map((p) => `${p.label} ${p.showcase ? "showcase" : p.kind}${p.state === "held" ? " (held back)" : ""}`).join(", ")}.`);
+    else lines.push(`Autopilot planned: ${t.pieces.map((p) => `${p.label} ${p.showcase ? "showcase" : p.pin ? "Pinterest pin" : p.kind}${p.state === "held" ? " (held back)" : ""}`).join(", ")}.`);
     if (t?.skipped.length) lines.push(`Left out: ${t.skipped.map((x) => `${x.label} (${x.why})`).join("; ")}`);
     const low = ap.stock.filter((x) => x.topic !== "tips" && x.videoSeconds < REEL_MIN_SECONDS);
     if (low.length) lines.push("", "FOOTAGE RUNNING LOW (add new videos to the Drive folder):", ...low.map((x) => `- ${x.label}: ${x.videoSeconds} s of fresh video, ${x.photos} photos`));

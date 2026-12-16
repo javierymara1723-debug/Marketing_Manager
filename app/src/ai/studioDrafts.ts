@@ -205,7 +205,7 @@ function writeBody(ctx: Context, lang: Language, kind: BodyKind, allowedPages: r
 
   const tips = rotate(TIPS[topic], seed);
   const preferred = tips.find((tip) => tip.match.test(outline ?? angle));
-  const showcase = /^(A short showcase reel|An Instagram showcase photo post) /.test(angle);
+  const showcase = /^(A short showcase reel|An Instagram showcase photo post|A Pinterest pin) /.test(angle);
   const ordered = showcase ? rotate(FINISHED, seed) : preferred ? [preferred, ...tips.filter((tip) => tip !== preferred)] : tips;
 
   const drafts = ordered.flatMap((tip) => {

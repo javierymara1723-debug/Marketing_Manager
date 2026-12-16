@@ -142,7 +142,7 @@ export function leadsByTopic(leads: Lead[], now: number, days: number): Partial<
 
 /** Tracking tags for a Studio link: the platform, roof system, and, where possible, the reel. */
 export const STUDIO_UTM_SOURCE: Record<string, string> = {
-  facebook: "facebook", instagram: "instagram", tiktok: "tiktok", youtube: "youtube", linkedin: "linkedin", gbp: "google",
+  facebook: "facebook", instagram: "instagram", tiktok: "tiktok", youtube: "youtube", linkedin: "linkedin", gbp: "google", pinterest: "pinterest",
 };
 export function studioUtm(network: keyof typeof STUDIO_UTM_SOURCE, topic: Topic | null, postId?: string | null): string {
   const medium = network === "gbp" ? "organic" : "social";

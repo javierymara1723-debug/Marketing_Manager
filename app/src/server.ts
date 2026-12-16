@@ -159,6 +159,8 @@ export async function start() {
     // Storm days: NWS active warnings for Hidalgo, Cameron, Willacy and Starr counties (free, no key; NWS asks for a User-Agent).
     alerts: () => fetch(NWS_ALERTS_URL, { headers: { "User-Agent": "MarvaSocialStudio/2.0", Accept: "application/geo+json" }, signal: AbortSignal.timeout(15_000) })
       .then((r) => { if (!r.ok) throw new Error(`weather.gov ${r.status}`); return r.json(); }),
+    // Pinterest boards (George, Dec 16 2026: one finished-job pin a day, on the board for its roof system).
+    pinterestBoards: () => metricool.pinterestBoards(),
     log: (m) => console.log(`[autopilot] ${m}`),
   });
   const nextdoor = new NextdoorPoster({

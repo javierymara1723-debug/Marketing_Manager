@@ -72,6 +72,18 @@ Metricool. A post that breaks a rule can't be approved or sent.
 - Metricool: provider `linkedin` (company page urn:li:organization:67328938), `linkedinData: { type: "post", previewIncluded: false }`.
 - ON since Dec 9 2026 (George approved, chose automatic). LinkedIn autopilot (app/src/linkedin.ts, plan in app/src/domain/linkedin.ts): Tue commercial job, Wed facility tip, Thu hiring (EN/ES alternating weeks), Fri customer care, 11 AM CT, made from noon the day before. Stop/Start on the Autopilot page.
 
+## Pinterest (on since Dec 16 2026)
+
+George's plan (Dec 16, approved on a card): finished-job photos only, one pin a day.
+
+- Autopilot picks one finished photo a day (same "finished, score 70+" check as the Instagram showcase), not pinned in the last 90 days, a different roof system than the last pin when possible, about 8:05 PM Central. English and Spanish take turns by day (opposite to the showcase).
+- Board per roof system, matched by name: Shingle -> "Shingles Roof System", Metal -> "Standing Seam Metal Roof System", Flat/TPO -> a board with Flat, TPO or Commercial in its name. No board, no pin for that system.
+- Title (Pinterest's 100-character field): search words + Valley city + "| Marva Roofing", e.g. "New Metal Roof in McAllen, TX | Marva Roofing".
+- Description: up to 500 characters, no hashtags (they no longer help on Pinterest), no emoji, no links in the text; phone and marvaroofing.com in the sign-off.
+- Link: the roof system's marvaroofing.com page with utm_source=pinterest, utm_campaign=studio_<system>, utm_content=pin_<language>.
+- Only while Metricool shows Pinterest on the brand; Autopilot page has a Pinterest box to turn it off.
+- Metricool: boards from GET /v2/scheduler/boards/pinterest; post field pinterestData {boardId, pinTitle, pinLink}.
+
 ## Sources
 - LinkedIn: news.linkedin.com/2026/authentic-content-and-conversations (Mar 2026); agilitypr.com "The LinkedIn link tax" (Aug 2026); socialinsider.io LinkedIn best practices 2026; news.designrush.com LinkedIn connection request limits
 - Google: support.google.com/business/answer/7213077 and /7342169

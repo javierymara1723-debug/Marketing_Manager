@@ -11,11 +11,16 @@ import { enabledPlatforms } from "./domain/enabled.ts";
 import { addDays, dayIssues, dayOf, LEAD_MINUTES, slotTimes, TOPIC_LABEL, type PlanEntry, type Topic } from "./domain/planner.ts";
 import {
   angleFor, assignTimes, cityFor, CAROUSEL_MIN_STOCK, CAROUSEL_PHOTOS, AUTOPILOT_DAYS_KEY, AUTOPILOT_KEY, AUTOPILOT_SLOTS, AUTO_TOPICS, BUILD_FROM_HOUR, chooseTopics, LANGS, LEARN_AFTER_DAYS,
-  freshReelBatches, MAKING_HOURS, ONE_LANGUAGE_PLATFORMS, pickShowcase, SHOWCASE_REUSE_DAYS, SHOWCASE_SLOTS, showcaseAngle, showcaseLanguage, onlyLanguage, PHOTO_PLATFORMS, postsPerPiece, TOP_UP_EVERY_MINUTES, TOP_UP_UNTIL_HOUR, platformsWithin, readSettings, REEL_MAX_CLIPS, REEL_PLATFORMS, scoresFromGroups, stockBySystem,
+  freshReelBatches, MAKING_HOURS, pickPin, pinAngle, pinLanguage, PIN_REUSE_DAYS, PIN_SLOTS, ONE_LANGUAGE_PLATFORMS, pickShowcase, SHOWCASE_REUSE_DAYS, SHOWCASE_SLOTS, showcaseAngle, showcaseLanguage, onlyLanguage, PHOTO_PLATFORMS, postsPerPiece, TOP_UP_EVERY_MINUTES, TOP_UP_UNTIL_HOUR, platformsWithin, readSettings, REEL_MAX_CLIPS, REEL_PLATFORMS, scoresFromGroups, stockBySystem,
   STORM_DAYS_KEY, type AutoDay, type AutoPiece, type AutopilotSettings, type Choice,
 } from "./domain/autopilot.ts";
 import { readStormState, stormAngle, stormPostTime, stormsFrom, STORM_GAP_HOURS, STORM_KEY, STORM_LAST, STORM_PHOTO, type Storm } from "./domain/storm.ts";
 import { zonedTime } from "./domain/planner.ts";
+import { pinnableTopics, type PinBoard } from "./domain/pinterest.ts";
+
+/** Pieces on top of the roof-system pieces: the Instagram showcase and the Pinterest pin. */
+const isExtra = (p: AutoPiece) => !!(p.showcase || p.pin);
+const extraPlatforms = (p: AutoPiece): Platform[] => (p.pin ? ["pinterest_pin"] : [p.kind === "reel" ? "instagram_reel" : "instagram_post"]);
 
 export const ACTOR = "autopilot";
 const KEEP_DAYS = 45;
@@ -30,6 +35,8 @@ export interface AutopilotDeps {
     mediaState(post: Post): Promise<{ state: "waiting" | "rendering" | "done" | "failed"; error: string | null }>;
     send(postId: string): Promise<Post>;
   };
+  /** Marva's Pinterest boards (Metricool). Optional: no pins without it. */
+  pinterestBoards?: () => Promise<PinBoard[]>;
   planner: {
     dayLineup(day: string): Promise<PlanEntry[]>;
     adopt(postIds: string[], at: Partial<Record<Language, string>>, topic: Topic, actor: string): Promise<{ approved: Post[]; errors: { post: Post; error: string }[] }>;
@@ -63,7 +70,7 @@ export class Autopilot {
     return readSettings(await this.d.repo.getSetting(AUTOPILOT_KEY).catch(() => null));
   }
 
-  async set(change: Partial<Pick<AutopilotSettings, "on" | "topicsPerDay" | "reelsPerDay" | "showcase">>, actor: string): Promise<AutopilotSettings> {
+  async set(change: Partial<Pick<AutopilotSettings, "on" | "topicsPerDay" | "reelsPerDay" | "showcase" | "pinterest">>, actor: string): Promise<AutopilotSettings> {
     const cur = await this.settings();
     const next = readSettings({
       ...cur, ...change,
@@ -124,8 +131,9 @@ export class Autopilot {
 
   /** Fewer systems made than wanted (files for the others may arrive or get sorted later in the day). */
   private short(d: AutoDay, s: AutopilotSettings) {
-    return d.pieces.filter((p) => p.state !== "held" && !p.showcase).length < s.topicsPerDay
-      || (s.showcase && !d.pieces.some((p) => p.showcase && p.state !== "held"));
+    return d.pieces.filter((p) => p.state !== "held" && !isExtra(p)).length < s.topicsPerDay
+      || (s.showcase && !d.pieces.some((p) => p.showcase && p.state !== "held"))
+      || (this.pinsOn(s) && !d.pieces.some((p) => p.pin && p.state !== "held"));
   }
 
   /**
@@ -139,7 +147,7 @@ export class Autopilot {
     const lastReel: Partial<Record<Topic, string>> = {};
     for (const d of Object.values(days).sort((a, b) => a.day.localeCompare(b.day)))
       for (const p of d.pieces) {
-        if (p.state === "held" || p.showcase) continue;
+        if (p.state === "held" || isExtra(p)) continue;
         lastUsed[p.topic] = d.day;
         if (p.kind === "reel") lastReel[p.topic] = d.day;
       }
@@ -151,12 +159,12 @@ export class Autopilot {
     if (this.d.leadsByTopic) scores = withLeads(scores, await this.d.leadsByTopic().catch(() => ({})));
     const pickable = await this.d.pipeline.pickable();
     const stock = stockBySystem(pickable);
-    const kept = have?.pieces.filter((p) => p.state !== "held" && !p.showcase) ?? [];
+    const kept = have?.pieces.filter((p) => p.state !== "held" && !isExtra(p)) ?? [];
     const { picked, skipped } = chooseTopics({
       stock, lastUsed, lastReel, scores,
       topicsPerDay: s.topicsPerDay - kept.length,
       reelsPerDay: Math.max(0, s.reelsPerDay - kept.filter((p) => p.kind === "reel").length),
-      exclude: have?.pieces.filter((p) => !p.showcase).map((p) => p.topic),
+      exclude: have?.pieces.filter((p) => !isExtra(p)).map((p) => p.topic),
     });
 
     // Times: the free autopilot slots, around what's already on the day.
@@ -166,8 +174,9 @@ export class Autopilot {
       if (p.state === "making")
         for (const lang of LANGS)
           if (p.at[lang]) {
-            const platforms = p.showcase ? [p.kind === "reel" ? "instagram_reel" as Platform : "instagram_post" as Platform] : (p.kind === "reel" ? REEL_PLATFORMS : PHOTO_PLATFORMS).filter((x) => !ONE_LANGUAGE_PLATFORMS.includes(x) || !p.onlyLang || p.onlyLang === lang);
-            lineup.push({ id: `auto-${p.showcase ? "show-" : ""}${p.topic}:${lang}`, piece: `auto-${p.showcase ? "show-" : ""}${p.topic}`, lang, topic: p.topic, media: p.mediaIds, platforms, at: Date.parse(p.at[lang]!), fixed: false });
+            const platforms = isExtra(p) ? extraPlatforms(p) : (p.kind === "reel" ? REEL_PLATFORMS : PHOTO_PLATFORMS).filter((x) => !ONE_LANGUAGE_PLATFORMS.includes(x) || !p.onlyLang || p.onlyLang === lang);
+            const pre = p.pin ? "pin-" : p.showcase ? "show-" : "";
+            lineup.push({ id: `auto-${pre}${p.topic}:${lang}`, piece: `auto-${pre}${p.topic}`, lang, topic: p.topic, media: p.mediaIds, platforms, at: Date.parse(p.at[lang]!), fixed: false });
           }
     const earliest = now + LEAD_MINUTES * 60e3;
     const free = slotTimes(day, AUTOPILOT_SLOTS).filter((t) => t >= earliest && !lineup.some((e) => Math.abs(e.at! - t) < 30 * 60e3));
@@ -192,7 +201,7 @@ export class Autopilot {
         }
       }
     }
-    let photos = have?.pieces.filter((p) => p.kind === "photo" && !p.showcase).length ?? 0;
+    let photos = have?.pieces.filter((p) => p.kind === "photo" && !isExtra(p)).length ?? 0;
     for (const c of picked) {
       const st = stock.get(c.topic)!;
       const media = c.kind === "reel"
@@ -219,7 +228,7 @@ export class Autopilot {
     }
     // How many pieces each system has had, so its talking points rotate.
     const made: Partial<Record<Topic, number>> = {};
-    for (const d of Object.values(days)) for (const x of d.pieces) if (!x.showcase) made[x.topic] = (made[x.topic] ?? 0) + 1;
+    for (const d of Object.values(days)) for (const x of d.pieces) if (!isExtra(x)) made[x.topic] = (made[x.topic] ?? 0) + 1;
     const record: AutoDay = have
       ? { ...have, toppedAt: new Date(now).toISOString(), skipped }
       : { day, builtAt: new Date(now).toISOString(), pieces: [], skipped, how: scores ? "results" : "rotation" };
@@ -248,6 +257,16 @@ export class Autopilot {
     }
     if (showPiece && "skip" in showPiece) skipped.push({ topic: "other", why: `Instagram showcase: ${showPiece.skip}` });
     else if (showPiece) record.pieces.push(showPiece);
+    // The day's Pinterest pin (George, Dec 16 2026), last so it never takes a photo or time from the others.
+    if (this.pinsOn(s) && !have?.pieces.some((p) => p.pin && p.state !== "held")) {
+      const placed = [...lineup];
+      for (const p of record.pieces)
+        for (const lang of LANGS)
+          if (p.at[lang]) placed.push({ id: `new-${p.topic}-${p.kind}:${lang}`, piece: `new-${p.topic}-${p.kind}`, lang, topic: p.topic, media: p.mediaIds, platforms: isExtra(p) ? extraPlatforms(p) : [], at: Date.parse(p.at[lang]!), fixed: false });
+      const pin = await this.placePin(day, days, placed, new Set(record.pieces.flatMap((p) => p.mediaIds))).catch((err: Error) => ({ skip: `couldn't start: ${err.message}` }));
+      if ("skip" in pin) skipped.push({ topic: "other", why: `Pinterest pin: ${pin.skip}` });
+      else record.pieces.push(pin);
+    }
     days[day] = record;
     await this.saveDays(days);
     this.log(`${have ? "topped up" : "built"} ${day}: ${record.pieces.map((p) => `${p.topic} ${p.kind}`).join(", ") || "nothing"}; skipped ${skipped.map((x) => x.topic).join(", ") || "none"}`);
@@ -278,6 +297,33 @@ export class Autopilot {
     const posts = await this.d.pipeline.startPosts({ mediaIds: pick.mediaIds, platforms: [pick.platform], languages: [lang], angle: showcaseAngle(pick.topic, pick.kind, cityFor(day, 7)) });
     return {
       topic: pick.topic, kind: pick.kind, showcase: true, onlyLang: lang, mediaIds: pick.mediaIds, postIds: posts.map((x) => x.id),
+      at: { [lang]: new Date(at).toISOString() }, state: "making", notes: [], startedAt: new Date(this.now()).toISOString(),
+    };
+  }
+
+  /** Pins go out while Autopilot's Pinterest box is ticked and Metricool shows Pinterest connected. */
+  private pinsOn(s: AutopilotSettings): boolean {
+    return s.pinterest && !!this.d.pinterestBoards && !!this.d.pipeline.showcasable && enabledPlatforms().includes("pinterest_pin");
+  }
+
+  /** The day's pin: a finished photo of a roof system Marva has a board for, at an evening time that keeps the rules. */
+  private async placePin(day: string, days: Record<string, AutoDay>, lineup: PlanEntry[], taken: Set<string>): Promise<AutoPiece | { skip: string }> {
+    const topics = pinnableTopics(await this.d.pinterestBoards!());
+    if (!topics.length) return { skip: "no Pinterest board matches a roof system (names with Shingle, Metal, Flat or TPO)." };
+    const since = addDays(day, -PIN_REUSE_DAYS);
+    const past = Object.values(days).filter((d) => d.day >= since && d.day !== day).sort((a, b) => a.day.localeCompare(b.day)).flatMap((d) => d.pieces.filter((p) => p.pin && p.state !== "held"));
+    const pick = pickPin({ photos: await this.d.pipeline.showcasable!(), topics, pinned: new Set(past.flatMap((p) => p.mediaIds)), lastTopic: past.at(-1)?.topic ?? null, taken });
+    if (!pick) return { skip: `no finished photo good enough for the boards Marva has (or all pinned in the last ${PIN_REUSE_DAYS} days).` };
+    const lang = pinLanguage(day);
+    const earliest = this.now() + LEAD_MINUTES * 60e3;
+    const piece = `pin-${pick.topic}`;
+    const before = dayIssues(lineup).length;
+    const at = slotTimes(day, PIN_SLOTS).find((t) => t >= earliest
+      && dayIssues([...lineup, { id: `${piece}:${lang}`, piece, lang, topic: pick.topic, media: [pick.mediaId], platforms: ["pinterest_pin"], at: t, fixed: false }]).length === before);
+    if (at === undefined) return { skip: "no free time left on the day that keeps the posting rules." };
+    const posts = await this.d.pipeline.startPosts({ mediaIds: [pick.mediaId], platforms: ["pinterest_pin"], languages: [lang], angle: pinAngle(pick.topic, cityFor(day, 9)) });
+    return {
+      topic: pick.topic, kind: "photo", pin: true, onlyLang: lang, mediaIds: [pick.mediaId], postIds: posts.map((x) => x.id),
       at: { [lang]: new Date(at).toISOString() }, state: "making", notes: [], startedAt: new Date(this.now()).toISOString(),
     };
   }

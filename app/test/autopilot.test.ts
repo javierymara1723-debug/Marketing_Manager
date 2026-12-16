@@ -86,7 +86,7 @@ test("settings are clamped and off by default", () => {
 
 const NOW = Date.parse("2026-12-07T19:00:00Z"); // 1 PM Central, Monday
 
-async function setup(opts: { badSpanish?: boolean; failVideo?: boolean; finished?: number } = {}) {
+async function setup(opts: { badSpanish?: boolean; failVideo?: boolean; finished?: number; boards?: { id: string; name: string }[] } = {}) {
   const repo = new MemoryRepository();
   let now = NOW;
   const studio = new Studio(repo, () => new Date(now));
@@ -110,6 +110,7 @@ async function setup(opts: { badSpanish?: boolean; failVideo?: boolean; finished
   const autopilot = new Autopilot({
     repo,
     now: () => now,
+    pinterestBoards: opts.boards ? async () => opts.boards! : undefined,
     planner,
     pipeline: {
       pickable: async () => (await repo.listMedia("selected")).map((m) => ({ ...m, similar: 0 })),
@@ -350,4 +351,64 @@ test("Valley cities take turns: each piece of a day names a different city, the 
   assert.equal(new Set(day).size, 5);
   assert.notEqual(cityFor("2026-12-11", 0), cityFor("2026-12-10", 0));
   assert.match(angleFor("metal", "photo", 0, "Pharr"), /Name Pharr .* first line/);
+});
+
+// ---------------------------------------------------------------- Pinterest (George, Dec 16 2026)
+
+test("Pinterest in autopilot: one finished-job pin a day, on Pinterest only, in the evening, not the showcase's photo", async () => {
+  try {
+    setConnectedNetworks(["facebook", "tiktok", "youtube", "gmb", "instagram", "pinterest"]);
+    const boards = [{ id: "111", name: "Shingles Roof System" }, { id: "222", name: "Standing Seam Metal Roof System" }];
+    const { autopilot, started, repo } = await setup({ finished: 6, boards });
+    await autopilot.set({ on: true }, "george");
+    await autopilot.run();
+    const v = await autopilot.view();
+    const pins = v.days[0].pieces.filter((p) => p.pin);
+    assert.equal(pins.length, 1, JSON.stringify(v.days[0].skipped));
+    const pin = pins[0]!;
+    assert.equal(pin.topic, "metal");
+    assert.equal(pin.mediaIds.length, 1);
+    // Dec 8: the showcase is English, so the pin is Spanish.
+    assert.equal(pin.onlyLang, "es");
+    assert.equal(fmt(Date.parse(pin.at.es!)), "8:05 PM");
+    const show = v.days[0].pieces.find((p) => p.showcase)!;
+    assert.ok(!show.mediaIds.includes(pin.mediaIds[0]!));
+    const s = started.find((x) => x.platforms.includes("pinterest_pin"))!;
+    assert.deepEqual(s.platforms, ["pinterest_pin"]);
+    assert.match(s.angle!, /^A Pinterest pin of a finished metal roof/);
+    // No other piece goes to Pinterest, and the 5 roof systems are still made.
+    assert.equal(started.filter((x) => x.platforms.includes("pinterest_pin")).length, 1);
+    assert.equal(v.days[0].pieces.filter((p) => !p.pin && !p.showcase).length, 5);
+    await autopilot.run();
+    const sentPins = (await repo.listPosts()).filter((p) => p.platform === "pinterest_pin");
+    assert.deepEqual(sentPins.map((p) => [p.language, p.status]), [["es", "scheduled"]]);
+    // Not pinned again the next day.
+    await autopilot.build("2026-12-09", await autopilot.settings());
+    const next = (await autopilot.days())["2026-12-09"]!.pieces.find((p) => p.pin)!;
+    assert.notEqual(next.mediaIds[0], pin.mediaIds[0]);
+    // Box unticked: no pin.
+    await autopilot.set({ pinterest: false }, "george");
+    await autopilot.build("2026-12-10", await autopilot.settings());
+    assert.ok(!(await autopilot.days())["2026-12-10"]!.pieces.some((p) => p.pin));
+  } finally {
+    setConnectedNetworks(null);
+  }
+});
+
+test("Pinterest: no pin while Metricool doesn't show Pinterest, or no board fits the finished photos", async () => {
+  try {
+    setConnectedNetworks(["facebook", "tiktok", "youtube", "gmb", "instagram"]);
+    const a = await setup({ finished: 2, boards: [{ id: "1", name: "Standing Seam Metal Roof System" }] });
+    await a.autopilot.set({ on: true }, "george");
+    await a.autopilot.run();
+    assert.ok(!a.started.some((x) => x.platforms.includes("pinterest_pin")));
+    setConnectedNetworks(["facebook", "pinterest"]);
+    const b = await setup({ finished: 2, boards: [{ id: "1", name: "Ideas for the House" }] });
+    await b.autopilot.set({ on: true }, "george");
+    await b.autopilot.run();
+    assert.ok(!b.started.some((x) => x.platforms.includes("pinterest_pin")));
+    assert.match(JSON.stringify((await b.autopilot.days())["2026-12-08"]!.skipped), /Pinterest pin: no Pinterest board matches/);
+  } finally {
+    setConnectedNetworks(null);
+  }
 });
