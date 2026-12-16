@@ -5,6 +5,7 @@
 //   Wednesday commercial roof tip    (English)
 //   Thursday  sales hiring           (English one week, Spanish the next)
 //   Friday    customer care          (English)
+//   Monday    sales hiring, extra, during the recruiting campaign (until HIRING_CAMPAIGN_END)
 // Outreach to people (invites, messages, comments) is NOT automated: LinkedIn bans tools for that.
 // Pure functions only; app/src/linkedin.ts runs it.
 import type { Language } from "./rules.ts";
@@ -32,7 +33,14 @@ export function weekday(day: string): number {
   return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
 }
 
+/**
+ * Sales recruiting campaign (George, Dec 16 2026: "we hire/train/support ... for a successful sales
+ * career"): an extra hiring post every Monday until this day.
+ */
+export const HIRING_CAMPAIGN_END = "2027-01-15";
+
 export function pillarFor(day: string): Pillar | null {
+  if (weekday(day) === 1 && day <= HIRING_CAMPAIGN_END) return "hiring";
   return BY_WEEKDAY[weekday(day)] ?? null;
 }
 
@@ -48,7 +56,10 @@ export function isoWeek(day: string): number {
 
 /** Business readers on LinkedIn read in English; hiring posts alternate so Spanish speakers see them too. */
 export function languageFor(day: string, pillar: Pillar): Language {
-  return pillar === "hiring" && isoWeek(day) % 2 === 0 ? "es" : "en";
+  if (pillar !== "hiring") return "en";
+  // Monday campaign posts take the other language than that week's Thursday, so both go out each week.
+  const es = isoWeek(day) % 2 === 0;
+  return (weekday(day) === 1 ? !es : es) ? "es" : "en";
 }
 
 /**
@@ -75,7 +86,7 @@ export function angleFor(pillar: Pillar): string {
     case "tip":
       return "LinkedIn, one practical tip for facility managers about the kind of commercial roof in the photo (drains and scuppers, ponding water, seams, penetrations, coatings, maintenance before storm season). Teach one thing they can notice from the ground or from inside the building (never on the roof), and say a roofer should check the rest.";
     case "hiring":
-      return "LinkedIn, hiring roofing sales reps in the Rio Grande Valley. Use the photo as the setting (the crew, a job, a roof). Say who fits: honest, shows up, likes helping people make a big decision; no roofing experience needed, Marva trains on roof systems, inspections and photo reports; bilingual is a plus. Never mention pay, commission, benefits or numbers. Don't say how to apply; the app adds it.";
+      return "LinkedIn, hiring roofing sales reps in the Rio Grande Valley. The main message (George's words): Marva hires, trains and supports you for a successful sales career; say it in the first two lines. Use the photo as the setting (the crew, a job, a roof). Say who fits: honest, shows up, likes helping people make a big decision; no roofing experience needed, Marva trains on roof systems, inspections and photo reports; bilingual is a plus. The job pays commission (George, Dec 16) and covers the whole Rio Grande Valley; you may say it is commission-based, but never give amounts, ranges, benefits or any other numbers. Don't say how to apply; the app adds it.";
     case "care":
       return "LinkedIn, how Marva takes care of customers, using what the photo shows (a clean finished job, the crew at work, a detail done right). Mention that every customer gets photos of what Marva found and fixed. Don't claim any practice the photo doesn't show, and no customer names or addresses.";
   }
@@ -87,7 +98,9 @@ export function topicFor(pillar: Pillar, roofSystem: string | null): Topic {
   return "tips";
 }
 
-const COMMERCIAL = /\b(commercial|warehouse|building|parapet|tpo|modified bitumen|mod[- ]?bit|flat roof|low[- ]slope|membrane|scupper|rooftop unit|hvac|coating|ponding|plaza|retail|church|school)\b/i;
+const COMMERCIAL = /\b(commercial|warehouse|parapet|tpo|modified bitumen|mod[- ]?bit|flat roof|low[- ]slope|membrane|scupper|rooftop unit|ponding|plaza|retail|church|school)\b/i;
+/** Homeowner roofs: a shingle house is never a commercial-day photo, whatever else the description says. */
+const RESIDENTIAL = /\b(shingles?|house|home|homes|residential|drip edge|tiles?|driveway|garage)\b/i;
 const PEOPLE = /\b(crew|worker|workers|roofer|roofers|installer|installers|team|technician|person|people|man|men)\b/i;
 
 export interface LinkedInMedia {
@@ -99,7 +112,9 @@ export interface LinkedInMedia {
 }
 
 export function isCommercial(m: LinkedInMedia): boolean {
-  return m.roofSystem === "flat" || m.roofSystem === "tpo" || COMMERCIAL.test(m.description ?? "");
+  if (m.roofSystem === "flat" || m.roofSystem === "tpo") return true;
+  if (m.roofSystem === "shingles" || m.roofSystem === "tile" || RESIDENTIAL.test(m.description ?? "")) return false;
+  return COMMERCIAL.test(m.description ?? "");
 }
 
 /**
