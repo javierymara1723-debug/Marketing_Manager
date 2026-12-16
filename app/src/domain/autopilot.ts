@@ -63,13 +63,15 @@ export interface AutopilotSettings {
   reelsPerDay: number;
   /** One Instagram showcase a day from finished-roof photos (see pickShowcase). */
   showcase: boolean;
+  /** One Pinterest pin a day from finished-job photos (George, Dec 16 2026; see pickPin). */
+  pinterest: boolean;
   /** When it was last turned on (ISO), for the learning phase. */
   since: string | null;
   changedBy: string | null;
   changedAt: string | null;
 }
 
-export const DEFAULT_SETTINGS: AutopilotSettings = { on: false, topicsPerDay: 5, reelsPerDay: 2, showcase: true, since: null, changedBy: null, changedAt: null };
+export const DEFAULT_SETTINGS: AutopilotSettings = { on: false, topicsPerDay: 5, reelsPerDay: 2, showcase: true, pinterest: true, since: null, changedBy: null, changedAt: null };
 
 export function readSettings(v: unknown): AutopilotSettings {
   const o = (v && typeof v === "object" ? v : {}) as Partial<AutopilotSettings>;
@@ -80,6 +82,7 @@ export function readSettings(v: unknown): AutopilotSettings {
     topicsPerDay,
     reelsPerDay: Math.min(topicsPerDay, n(o.reelsPerDay, DEFAULT_SETTINGS.reelsPerDay, 5)),
     showcase: o.showcase !== false,
+    pinterest: o.pinterest !== false,
     since: typeof o.since === "string" ? o.since : null,
     changedBy: typeof o.changedBy === "string" ? o.changedBy : null,
     changedAt: typeof o.changedAt === "string" ? o.changedAt : null,
@@ -100,6 +103,8 @@ export interface AutoPiece {
   onlyLang?: Language;
   /** The daily Instagram showcase of finished roofs (one language, Instagram only, on top of the systems). */
   showcase?: boolean;
+  /** The daily Pinterest pin of a finished job (George, Dec 16 2026): one language, Pinterest only. */
+  pin?: boolean;
   /** Storm-day post (George, Dec 9): the NWS warning it answers, e.g. "Severe Thunderstorm Warning". */
   storm?: string;
   /** Why something was held back, in plain words. */
@@ -472,4 +477,45 @@ export function showcaseAngle(topic: Topic, kind: ShowcaseKind, city?: string): 
   const what: Partial<Record<Topic, string>> = { shingles: "shingle roof", metal: "metal roof", flat: "commercial flat roof", tpo: "commercial TPO roof" };
   const lead = kind === "reel" ? "A short showcase reel made from photos" : "An Instagram showcase photo post";
   return `${lead} of a finished ${what[topic] ?? "roof"} by Marva Roofing. Show off the finished work: how it looks, the material and color, the clean lines. No how-to steps. Invite a DM for a free inspection.${cityLine(city)}`.slice(0, 450);
+}
+
+// ---------------------------------------------------------------- Pinterest pin
+
+/*
+ * Pinterest (George, Dec 16 2026): "just add finished photos, daily". One pin a day of a finished job,
+ * picked like the Instagram showcase (finished, score 70+), on the board for its roof system, in the
+ * evening when Pinterest is busiest. English and Spanish take turns by day (the other way round from the
+ * showcase, so the two don't say the same thing in the same language on the same day).
+ */
+export const PIN_SLOTS = ["20:05", "19:35", "21:05", "13:05"];
+/** A photo is pinned again only after this many days. */
+export const PIN_REUSE_DAYS = 90;
+export const pinLanguage = (day: string): Language => (showcaseLanguage(day) === "en" ? "es" : "en");
+
+/**
+ * The day's pin: one finished photo of a roof system that has a board, not pinned in the last
+ * PIN_REUSE_DAYS, from a different system than last time when another has one. Null when none fits.
+ */
+export function pickPin(input: {
+  photos: { id: string; kind: "photo" | "video"; roofSystem: string | null; score: number | null; description: string | null; sourceId: string | null }[];
+  /** Roof systems Marva has a board for. */
+  topics: Topic[];
+  pinned: Set<string>;
+  lastTopic: Topic | null;
+  /** Photos other pieces of the day use (pinned anyway only if nothing else is left). */
+  taken?: Set<string>;
+}): { topic: Topic; mediaId: string } | null {
+  const ok = input.photos.filter((m) => m.kind === "photo" && !!m.sourceId && input.topics.includes(m.roofSystem as Topic) && !input.pinned.has(m.id)
+    && (m.score ?? 0) >= SHOWCASE_MIN_SCORE && looksFinished(m.description));
+  if (!ok.length) return null;
+  const free = ok.filter((m) => !input.taken?.has(m.id));
+  const pool = free.length ? free : ok;
+  pool.sort((a, b) => Number(a.roofSystem === input.lastTopic) - Number(b.roofSystem === input.lastTopic) || (b.score ?? 0) - (a.score ?? 0));
+  return { topic: pool[0]!.roofSystem as Topic, mediaId: pool[0]!.id };
+}
+
+/** Writing steer for a pin: show off the finished roof, in search words. */
+export function pinAngle(topic: Topic, city?: string): string {
+  const what: Partial<Record<Topic, string>> = { shingles: "shingle roof", metal: "metal roof", stone_coated: "stone coated metal roof", tile: "tile roof", flat: "commercial flat roof", tpo: "commercial TPO roof" };
+  return `A Pinterest pin of a finished ${what[topic] ?? "roof"} by Marva Roofing. Show off the finished work in the words people search: the roof type, the material and color, the Valley city. No how-to steps.${cityLine(city)}`.slice(0, 450);
 }

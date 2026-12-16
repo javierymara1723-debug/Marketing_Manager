@@ -20,6 +20,7 @@ export const PLATFORMS = [
   "youtube_short",
   "gbp_post",
   "linkedin_post",
+  "pinterest_pin",
 ] as const;
 export type Platform = (typeof PLATFORMS)[number];
 

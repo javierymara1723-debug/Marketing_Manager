@@ -9,6 +9,8 @@ import { checkPlatformMedia, PLATFORM_RULES } from "../domain/platformRules.ts";
 import { dayOf, zonedTime } from "../domain/planner.ts";
 import { isSilentReel, SILENT_REEL } from "../domain/reelRecipe.ts";
 import { statRequests, type StatRow } from "./metricoolStats.ts";
+import { boardFor, pinLink, pinTitle, type PinBoard } from "../domain/pinterest.ts";
+import { topicFromText, type Topic } from "../domain/planner.ts";
 
 export const TIMEZONE = "America/Chicago";
 
@@ -65,7 +67,16 @@ const NETWORK: Record<Platform, (p: Post) => Record<string, unknown>> = {
   gbp_post: () => ({ gmbData: { type: "publication" } }),
   // Marva's LinkedIn company page. No link preview: the text carries no links anyway.
   linkedin_post: () => ({ linkedinData: { type: "post", previewIncluded: false } }),
+  // Board, title and link come from sendApproved (pinterest.ts); without a board it never gets here.
+  pinterest_pin: () => ({ pinterestData: {} }),
 };
+
+/** Pinterest's own fields: the board for the roof system, a search title and the tracked page link. */
+export interface PinFields {
+  boardId: string;
+  pinTitle: string;
+  pinLink: string;
+}
 
 /** The language that goes out as an Instagram Trial Reel on a day: English on odd days, Spanish on even. */
 export function trialLanguage(day: string): "en" | "es" {
@@ -164,7 +175,8 @@ export function reelCoverMs(introSeconds: number | null | undefined, platform?: 
 }
 const COVER_STEP: Partial<Record<Platform, number>> = { tiktok_video: 0.8, youtube_short: 3.0, facebook_reel: 5.2, instagram_reel: 7.4 };
 
-export function buildPayload(post: Post, now: Date, extra: { media?: string[]; altText?: string[]; coverMs?: number } = {}): Record<string, unknown> {
+export function buildPayload(post: Post, now: Date, extra: { media?: string[]; altText?: string[]; coverMs?: number; pin?: PinFields } = {}): Record<string, unknown> {
+  if (post.platform === "pinterest_pin" && !extra.pin) throw new Error("Not sent. Pinterest needs a board for this roof system.");
   if (!post.mediaUrl) throw new Error("Post has no media URL.");
   assertSendable(post);
   const when = post.scheduledFor ?? new Date(now.getTime() + 24 * 3600e3).toISOString();
@@ -180,6 +192,8 @@ export function buildPayload(post: Post, now: Date, extra: { media?: string[]; a
     draft: post.scheduledFor === null,
     autoPublish: post.scheduledFor !== null,
     ...NETWORK[post.platform](post),
+    // Real job photos: nothing made by AI to declare.
+    ...(post.platform === "pinterest_pin" && extra.pin ? { pinterestData: { ...extra.pin, pinNewFormat: true, isAiGenerated: false } } : {}),
   };
 }
 
@@ -234,6 +248,17 @@ export class MetricoolClient {
     const text = await res.text();
     if (!res.ok) throw new MetricoolError(`Metricool ${res.status}: ${text.slice(0, 300)}`, res.status >= 500);
     return text ? JSON.parse(text) : null;
+  }
+
+  private boards: { at: number; list: PinBoard[] } | null = null;
+
+  /** Marva's Pinterest boards (read-only), kept 10 minutes. */
+  async pinterestBoards(): Promise<PinBoard[]> {
+    if (this.boards && Date.now() - this.boards.at < 10 * 60e3) return this.boards.list;
+    const data = await this.call("GET", "/v2/scheduler/boards/pinterest");
+    const list = parseBoards(data);
+    this.boards = { at: Date.now(), list };
+    return list;
   }
 
   async createPost(payload: Record<string, unknown>): Promise<string> {
@@ -319,12 +344,38 @@ export class MetricoolClient {
   }
 }
 
+/** Board list from Metricool, whatever the wrapper ({data: [...]}, a bare array, or {boards: [...]}). */
+export function parseBoards(data: unknown): PinBoard[] {
+  const d = data as any;
+  const rows: any[] = Array.isArray(d) ? d : Array.isArray(d?.data) ? d.data : Array.isArray(d?.boards) ? d.boards : Array.isArray(d?.data?.boards) ? d.data.boards : Array.isArray(d?.items) ? d.items : [];
+  return rows
+    .map((b) => ({ id: String(b?.id ?? b?.boardId ?? b?.board_id ?? ""), name: String(b?.name ?? b?.boardName ?? b?.title ?? "") }))
+    .filter((b) => b.id && b.name);
+}
+
+/** The roof system a post is about: its photo's sorted roof system, else the words in it. */
+async function topicOfPost(repo: Repository, post: Post): Promise<Topic | null> {
+  for (const id of post.mediaIds) {
+    const sys = (await repo.getMedia(id).catch(() => null))?.roofSystem;
+    if (sys && sys !== "other") return sys as Topic;
+  }
+  return topicFromText(`${post.topicTag} ${post.body}`);
+}
+
+/** Board, title and link for a pin. Throws a plain reason when Marva has no board for that roof system. */
+export async function pinFields(repo: Repository, boards: () => Promise<PinBoard[]>, post: Post): Promise<PinFields> {
+  const topic = await topicOfPost(repo, post);
+  const board = boardFor(topic, await boards());
+  if (!board) throw new Error(`No Pinterest board for ${topic ?? "this kind of"} roofs yet. Make one on Pinterest (for example "Flat & TPO Roof System") and send it again.`);
+  return { boardId: board.id, pinTitle: pinTitle(topic, post.language, post.body), pinLink: pinLink(topic, post.language) };
+}
+
 /** Sends one approved post. Only one sender can claim it (see Studio.markSending). */
 export async function sendApproved(
   deps: {
     studio: Studio;
     repo: Repository;
-    metricool: Pick<MetricoolClient, "createPost">;
+    metricool: Pick<MetricoolClient, "createPost"> & Partial<Pick<MetricoolClient, "pinterestBoards">>;
     /** Makes the approved media public and returns its URL (renderer publish). */
     publishMedia: (mediaRef: string, platform?: Platform) => Promise<string>;
     /** YouTube Shorts only: the vidIQ-picked title (core words, no suffix), or null to keep the post's own. Never blocks a send. */
@@ -341,7 +392,11 @@ export async function sendApproved(
     // A reel without a voice over never goes out (George, Dec 13 2026): last check before Metricool.
     if (!deps.silentReelsOk && isSilentReel(claimed)) throw new Error(SILENT_REEL);
     let ready = await deps.studio.setMediaUrl(postId, await deps.publishMedia(claimed.mediaRef, claimed.platform));
-    const extra = await carouselAndAlt(deps, ready);
+    const extra: Parameters<typeof buildPayload>[2] = await carouselAndAlt(deps, ready);
+    if (ready.platform === "pinterest_pin") {
+      if (!deps.metricool.pinterestBoards) throw new Error("Pinterest boards can't be read.");
+      extra.pin = await pinFields(deps.repo, () => deps.metricool.pinterestBoards!(), ready);
+    }
     if (ready.platform === "youtube_short" && deps.pickYoutubeTitle) {
       const picked = await deps.pickYoutubeTitle(ready).catch(() => null);
       if (picked && picked !== ready.title) ready = await deps.studio.setTitleWhileSending(postId, picked).catch(() => ready);

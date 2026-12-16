@@ -24,6 +24,8 @@ export function enabledPlatforms(value = process.env.ENABLED_PLATFORMS, nets: Se
   return PLATFORMS.filter((p) => {
     const net = PLATFORM_RULES[p].network;
     if (net === "linkedin") return LINKEDIN_APPROVED;
+    // George approved one finished-job pin a day on Dec 16 2026; offered while Metricool shows Pinterest connected.
+    if (net === "pinterest") return !!nets?.has("pinterest");
     return net !== "instagram" || !!nets?.has("instagram");
   });
 }

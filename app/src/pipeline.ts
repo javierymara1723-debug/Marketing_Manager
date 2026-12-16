@@ -71,7 +71,7 @@ export interface PipelineDeps {
   };
   judge: MediaJudge;
   writer: DraftWriter;
-  metricool: Pick<MetricoolClient, "createPost" | "getStatus">;
+  metricool: Pick<MetricoolClient, "createPost" | "getStatus"> & Partial<Pick<MetricoolClient, "pinterestBoards">>;
   log?: (msg: string) => void;
   /** Demo and tests only: lets the simple cut (no voice) through. Never set in production: a reel without a voice over is never sent. */
   silentReelsOk?: boolean;

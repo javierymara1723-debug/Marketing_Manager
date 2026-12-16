@@ -8,7 +8,7 @@ import type { Platform } from "./rules.ts";
 export interface PlatformRule {
   label: string;
   /** Metricool provider network. */
-  network: "facebook" | "instagram" | "tiktok" | "youtube" | "gmb" | "linkedin";
+  network: "facebook" | "instagram" | "tiktok" | "youtube" | "gmb" | "linkedin" | "pinterest";
   /** Hard limit on the text sent (caption / description / post text). 0 = no text is sent. */
   maxChars: number;
   /** Marva's target for the written body, well under the hard limit. */
@@ -64,6 +64,12 @@ const MESSAGE_CTA = {
 const DM_CTA = {
   en: "Send us a DM for a free inspection.",
   es: "Mándanos un DM para una inspección gratis.",
+};
+
+// Pinterest has no messages to answer: the pin itself links to the roof page, and the ask is a free inspection.
+const PIN_CTA = {
+  en: "Ask for a free roof inspection.",
+  es: "Pide tu inspección de techo gratis.",
 };
 
 export const PLATFORM_RULES: Record<Platform, PlatformRule> = {
@@ -252,6 +258,27 @@ export const PLATFORM_RULES: Record<Platform, PlatformRule> = {
     cta: LINKEDIN_CTA,
     writing:
       "LinkedIn post (Marva's company page): written for property managers, facility managers, building owners and general contractors in the Rio Grande Valley, in a plain professional voice. First line is a short, specific statement a facility manager would stop for (it shows before \"see more\"). Tie it to work here: name the Rio Grande Valley or a Valley city (McAllen, Edinburg, Mission, Pharr, Harlingen, Brownsville, Weslaco) in the first two lines. Then 3 to 6 short lines that teach one practical thing about commercial roofs (drains, ponding water, membranes, penetrations, maintenance, budgeting) or show the job in the photo, with short paragraphs and blank lines between them. At most 2 emoji. No links, no hype, no \"agree?\" or \"comment below\", no asking people to like or share. If the owner's idea is about hiring or customer service, write that instead, still only from what the photo shows.",
+  },
+  // Researched Dec 16 2026: Pinterest is a search engine. Pins rank on the title, the description's first
+  // words and the board; hashtags no longer help. Description limit 500 characters, title 100. The link
+  // goes in Metricool's pinLink field (pinterest.ts), not in the text. George (Dec 16): finished-job photos only, daily.
+  pinterest_pin: {
+    label: "Pinterest pin",
+    network: "pinterest",
+    maxChars: 500, // Pinterest's description limit.
+    bodyTarget: { minSentences: 1, maxSentences: 3, maxChars: 300 },
+    titleMax: 100,
+    hashtags: { use: 0, max: 0 },
+    links: "plain-site",
+    phoneInText: true,
+    emoji: false,
+    media: "photo",
+    videoSeconds: null,
+    aspect: null,
+    maxPerDay: 1, // One pin a day (George, Dec 16 2026).
+    cta: PIN_CTA,
+    writing:
+      "Pinterest pin description: 1 to 3 plain sentences about the finished roof in the photo. Start with the words a homeowner would search (new metal roof, shingle roof replacement, commercial roof, the Valley city). No hashtags, no emoji, no links.",
   },
 };
 
