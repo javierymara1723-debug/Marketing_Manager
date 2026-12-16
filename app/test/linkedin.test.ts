@@ -73,7 +73,7 @@ import { LinkedInAutopilot } from "../src/linkedin.ts";
 import type { Language, Platform } from "../src/domain/rules.ts";
 
 test("LinkedIn week: Tue job, Wed tip, Thu hiring, Fri care; nothing Sat to Mon; hiring switches language weekly", () => {
-  assert.deepEqual(["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12", "2026-12-13"].map(pillarFor), [null, "proof", "tip", "hiring", "care", null, null]);
+  assert.deepEqual(["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12", "2026-12-13"].map(pillarFor), ["hiring", "proof", "tip", "hiring", "care", null, null]);
   assert.notEqual(languageFor("2026-12-10", "hiring"), languageFor("2026-12-17", "hiring"));
   assert.equal(languageFor("2026-12-08", "proof"), "en");
   assert.equal(isoWeek("2026-12-10"), 50);
@@ -175,4 +175,18 @@ test("LinkedIn posts must tie to the Rio Grande Valley (George, Dec 9: the goal 
     assert.ok(!rules(checkPlatformText("linkedin_post", ok, ok)).includes("valley-place"), ok);
   // Other platforms don't need it.
   assert.ok(!rules(checkPlatformText("facebook_post", plain, plain)).includes("valley-place"));
+});
+
+import { isCommercial } from "../src/domain/linkedin.ts";
+test("recruiting campaign: Monday hiring posts in the other language, until Jan 15 (George, Dec 16)", () => {
+  assert.equal(pillarFor("2026-12-21"), "hiring");
+  assert.equal(pillarFor("2027-01-18"), null);
+  assert.notEqual(languageFor("2026-12-21", "hiring"), languageFor("2026-12-24", "hiring"));
+});
+test("a shingle house is never a commercial-day photo", () => {
+  const m = (roofSystem: string | null, description: string) => ({ id: "x", kind: "photo" as const, roofSystem, description, score: 90 });
+  assert.equal(isCommercial(m("shingles", "Shingle roof on a two-story building with drip edge")), false);
+  assert.equal(isCommercial(m(null, "Architectural shingles on a house next to a commercial plaza")), false);
+  assert.equal(isCommercial(m("flat", "White membrane with parapet")), true);
+  assert.equal(isCommercial(m(null, "Warehouse roof with a scupper and ponding water")), true);
 });
