@@ -92,7 +92,7 @@ test("LinkedIn photos: commercial roofs on Tue/Wed, people at work first for hir
 
 test("LinkedIn hiring and care posts get their own ask and hashtags, still no links", () => {
   const hire = composePost({ platform: "linkedin_post", language: "es", body, topicTag: "Empleo" });
-  assert.match(hire, /Mándanos un mensaje aquí en LinkedIn o llama al 956-217-9989 y pregunta por George Villegas\./);
+  assert.match(hire, /Aplica en marvaroofing\.com\/unete-a-nuestro-equipo o llama al 956-217-9989 y pregunta por George Villegas\./);
   assert.match(hire, /#Empleo #Ventas #RGV$/);
   assert.doesNotMatch(hire, /evaluación/);
   const care = composePost({ platform: "linkedin_post", language: "en", body, topicTag: "CustomerService" });

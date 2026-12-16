@@ -197,10 +197,11 @@ const SIGNOFF = {
 } as const;
 
 const LINKEDIN_ASK = {
-  // George (Dec 16): apply every way; he does the interviews.
+  // George (Dec 16): applications must land in the CRM's hiring app for onboarding, so people apply on the
+  // website's Join Our Team form (it feeds the CRM) or by phone (the receptionist logs job inquiries). George interviews.
   hiring: {
-    en: "Interested? Send us a message here on LinkedIn or call 956-217-9989 and ask for George Villegas.",
-    es: "¿Te interesa? Mándanos un mensaje aquí en LinkedIn o llama al 956-217-9989 y pregunta por George Villegas.",
+    en: "Apply at marvaroofing.com/join-our-team or call 956-217-9989 and ask for George Villegas.",
+    es: "Aplica en marvaroofing.com/unete-a-nuestro-equipo o llama al 956-217-9989 y pregunta por George Villegas.",
   },
   care: {
     en: "Questions about your roof? Send us a message. We answer in English or Spanish.",
