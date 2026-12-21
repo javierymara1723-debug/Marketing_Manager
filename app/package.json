@@ -16,10 +16,10 @@
   "license": "UNLICENSED",
   "dependencies": {
     "@anthropic-ai/sdk": "^1.17.0",
-    "fastify": "^5.12.8",
+    "fastify": "5.12.10",
     "jpeg-js": "^0.4.4",
-    "mysql2": "^3.26.1",
-    "nodemailer": "^8.0.11",
+    "mysql2": "3.26.5",
+    "nodemailer": "10.6.8",
     "zod": "^4.6.7"
   },
   "devDependencies": {
