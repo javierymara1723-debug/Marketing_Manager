@@ -28,7 +28,7 @@ const KEEP_DAYS = 45;
 export interface AutopilotDeps {
   repo: Repository;
   pipeline: {
-    pickable(): Promise<(MediaItem & { similar: number })[]>;
+    pickable(): Promise<(MediaItem & { similar: number; footage?: { state: "ok" | "waiting" | "no"; standingSeam: boolean } })[]>;
     /** Every selected file, used or not (one per look-alike group), for the Instagram showcase. */
     showcasable?(): Promise<MediaItem[]>;
     startPosts(input: { mediaIds: string[]; platforms: Platform[]; languages: Language[]; angle: string | null; skip?: { platform: Platform; language: Language }[] }): Promise<Post[]>;

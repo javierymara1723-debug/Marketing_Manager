@@ -147,7 +147,7 @@ export function freshReelBatches(stock: Stock): number {
 }
 
 /** Files grouped by roof system; "tips" gets photos with no system (or "other"). */
-export function stockBySystem(media: { id: string; kind: "photo" | "video"; roofSystem: string | null; duration: number | null; score: number | null }[]): Map<Topic, Stock> {
+export function stockBySystem(media: { id: string; kind: "photo" | "video"; roofSystem: string | null; duration: number | null; score: number | null; footage?: { state: "ok" | "waiting" | "no"; standingSeam: boolean } }[]): Map<Topic, Stock> {
   const out = new Map<Topic, Stock>();
   for (const t of AUTO_TOPICS) out.set(t, { videos: [], photos: [] });
   for (const m of media) {
@@ -156,6 +156,8 @@ export function stockBySystem(media: { id: string; kind: "photo" | "video"; roof
     if (m.kind === "video") {
       // A video with no system only makes sense in a reel about that system: leave it out of tips.
       if (t === "tips") continue;
+      // Only clips the Studio has looked at and that show this roof. Metal posts talk about standing seam, so metal clips must be standing seam.
+      if (m.footage && (m.footage.state !== "ok" || (t === "metal" && !m.footage.standingSeam))) continue;
       s.videos.push({ id: m.id, seconds: m.duration ?? 0, score: m.score ?? 0 });
     } else s.photos.push({ id: m.id, score: m.score ?? 0 });
   }

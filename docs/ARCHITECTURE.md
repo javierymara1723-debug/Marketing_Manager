@@ -52,7 +52,8 @@ reason a file needs attention and offers a review control.
    on a clip that has cuts or lacks camera tags. Rules: `app/src/domain/mediaQuality.ts`.
 3. Duplicates across the library (`app/src/domain/duplicates.ts`): same photo, a still grabbed from
    a video, a Live Photo's motion clip, the same video again. The copy in a post or the bigger/longer one stays.
-4. The Studio uses measured quality and unambiguous folder and file labels. Review new footage
+4. The Studio uses measured quality and unambiguous folder and file labels. Claude then looks at frames
+   of each picked clip, corrects its roof-system label, and keeps clips that do not show it out of reels. Review new footage
    in the Photo library or put footage someone already reviewed in a Drive subfolder named
    `Reviewed for posting`. The Studio still checks file quality and looks for a roof-system label.
 

@@ -18,6 +18,7 @@ async function setup() {
     thumb: async () => Buffer.from("JPEG"),
     approveAndSend: async (id: string, actor: string) => (calls.push(`approve ${id} ${actor}`), (await repo.getPost(id))!),
     send: async (id: string) => (await repo.getPost(id))!,
+    setRoofSystem: (id: string, system: string | null, actor: string) => studio.setRoofSystem(id, system, actor),
     tick: async () => void calls.push("tick"),
     reanalyze: async (id: string) => (await repo.getMedia(id))!,
   };
@@ -66,6 +67,15 @@ test("production wiring gives every story a voice over", async () => {
   const at = server.indexOf("new Stories({");
   const stories = server.slice(at, server.indexOf("log:", at));
   assert.match(stories, /\bvoice:\s*vidiqKey \? new VidiqVoice\(/, "server.ts must pass a voice to Stories: a story is never made without a voice over");
+});
+
+// Tripwire (George, Dec 22 2026): standing seam reels showed metal deck because nothing looked at the clips.
+// Do not delete or weaken this test.
+test("production wiring looks at every clip before a reel uses it", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const server = await readFile(new URL("../src/server.ts", import.meta.url), "utf8");
+  const at = server.indexOf("new Pipeline({");
+  assert.match(server.slice(at, server.indexOf("});", at)), /\bfootage:\s*claudeKey \? new ClaudeFootageLooker\(new ClaudeClient\(\)\) : blindLooker/, "server.ts must pass a footage looker to Pipeline");
 });
 
 test("sessions: tampered or expired cookies are refused", () => {

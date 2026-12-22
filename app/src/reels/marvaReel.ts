@@ -10,6 +10,7 @@ import { hookStyleOf, type ReelRenderRecipe } from "../domain/reelRecipe.ts";
 import type { MediaItem } from "../domain/types.ts";
 import type { MarvaReelPlan, ShotMoment, SourceInfo } from "../integrations/renderer.ts";
 import type { Word } from "../integrations/vidiq.ts";
+import { mentionsStandingSeam } from "../domain/footage.ts";
 import { localScriptWriter } from "./localBody.ts";
 
 /** Fixed Drive files (REQUIRED intro/outro masters folder, logo, MusicForSocial). */
@@ -68,7 +69,7 @@ export const ScriptSchema = z.object({
   script: z.string().describe("The voiceover, 4 to 5 short spoken sentences, 40 to 55 words, ending with the call to action."),
 });
 export type Script = z.infer<typeof ScriptSchema>;
-export interface ScriptRequest { language: Language; facts: string[]; caption: string; hook: string; guide: string }
+export interface ScriptRequest { language: Language; facts: string[]; caption: string; hook: string; guide: string; /** False when the clips are not all standing seam: the voice may not say they are. */ standingSeam?: boolean }
 
 export const SCRIPT_SYSTEM = `You write 15 to 20 second voiceovers for Marva Roofing reels (Rio Grande Valley, Texas). A real crew-member voice reads them over job footage.
 Structure: line 1 is a hook built on the caption's main point (vary it: a question, a surprising fact, a common mistake, or what the viewer is watching), 2 to 3 lines explain what the crew does and why it matters, then one line on what the homeowner should ask their roofer, then the call to action, exactly: "Comment ROOF for a free inspection." (English) or "Comenta TECHO para una inspección gratis." (Spanish).
@@ -83,6 +84,7 @@ export function scriptPrompt(r: ScriptRequest): string {
     "What the footage shows (use only these facts):",
     ...r.facts.map((f, i) => `${i + 1}. ${f}`),
     r.caption ? `The post caption. Its main point is the reel's main point, so the voice doesn't just walk through install steps: """${r.caption}"""` : "",
+    r.standingSeam === false ? "The footage is not standing seam. Do not say \"standing seam\"." : "",
     r.hook ? `On-screen hook idea: """${r.hook}"""` : "",
   ].filter(Boolean).join("\n");
 }
@@ -96,6 +98,7 @@ export async function writeScript(writer: NonNullable<ReelDeps["writer"]>, req: 
     let s = await writer.script(attempt ? { ...req, caption: `${req.caption}\nFix these problems in the last try: ${last}` } : req);
     if (req.language === "es") s = { hook: applySpanishGlossary(s.hook), script: applySpanishGlossary(s.script) };
     const problems = checkBody(s.script, req.language).filter((v) => v.severity === "block").map((v) => v.message);
+    if (req.standingSeam === false && mentionsStandingSeam(`${s.hook}\n${s.script}`)) problems.push("The footage is not standing seam, so do not say it is.");
     if (!CTA[req.language].test(s.script)) problems.push(`End with the exact call to action for ${req.language}.`);
     const words = s.script.trim().split(/\s+/).length;
     if (words < 25 || words > 70) problems.push(`Use 40 to 55 words (got ${words}).`);
@@ -410,7 +413,7 @@ export class ReelMaker {
   }
 
   /** Script, voice, music and shots -> a render job on the video server. Returns the job id. */
-  async make(input: { media: MediaItem[]; language: Language; caption: string; hook: string; guide: string; hookSeconds?: number; liveJobs?: Set<string>; onRecipe?: (recipe: ReelRenderRecipe) => void }): Promise<string> {
+  async make(input: { media: MediaItem[]; language: Language; caption: string; hook: string; guide: string; hookSeconds?: number; standingSeam?: boolean; liveJobs?: Set<string>; onRecipe?: (recipe: ReelRenderRecipe) => void }): Promise<string> {
     const { media, language } = input;
     const facts = media.map((m) => m.description).filter((x): x is string => !!x);
     if (!media.some((m) => m.sourceId)) throw new Error("No usable clips for this reel.");
@@ -430,13 +433,14 @@ export class ReelMaker {
     const writer = this.d.writer ?? localScriptWriter;
     let saved: { script: Script; sourceId: string; seconds: number; words: Word[]; voiceName?: string };
     // Keyed by the words, so a retry with different footage reuses its paid voice.
-    const cacheKey = `${language}|${input.caption}|${input.hook}`;
+    // A voice made for standing seam clips is not reused over other footage.
+    const cacheKey = `${language}|${input.caption}|${input.hook}${input.standingSeam === false ? "|not standing seam" : ""}`;
     const voices = ((await this.d.settings.get(VOICE_KEY)) ?? {}) as Record<string, typeof saved>;
     const existing = voices[cacheKey];
     if (existing && hasVoice(existing)) {
       saved = existing;
     } else {
-      const script = await writeScript(writer, { language, facts, caption: input.caption, hook: input.hook, guide: input.guide });
+      const script = await writeScript(writer, { language, facts, caption: input.caption, hook: input.hook, guide: input.guide, standingSeam: input.standingSeam });
       preflight(script.script.split(/\s+/).length / 2.6);
       const vo = await voiceProvider.speak(script.script, language);
       const up = await this.d.renderer.upload(await this.download(vo.audioUrl));

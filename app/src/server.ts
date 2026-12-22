@@ -7,6 +7,7 @@ import { localScriptWriter } from "./reels/localBody.ts";
 import { reelVoiceConfigured } from "./domain/reelRecipe.ts";
 import { StudioDraftWriter } from "./ai/studioDrafts.ts";
 import { RulesMediaJudge } from "./ai/selection.ts";
+import { blindLooker, ClaudeFootageLooker } from "./ai/footage.ts";
 import { createPool, migrate, MysqlRepository } from "./db/mysql.ts";
 import { Studio } from "./domain/studio.ts";
 import { DriveClient } from "./integrations/drive.ts";
@@ -114,7 +115,9 @@ export async function start() {
   const vidiqKey = reelVoiceConfigured() ? process.env.VIDIQ_API_KEY!.trim() : undefined;
   if (!vidiqKey) console.error("[reels] VIDIQ_API_KEY is not set: reels will NOT be made until it is (a reel is never sent without a voice over).");
   // Claude writes the spoken script when its key is set; if that call fails, the checked caption is read instead.
-  const claudeScripts = process.env.ANTHROPIC_API_KEY?.trim() ? new ClaudeScriptWriter(new ClaudeClient()) : null;
+  const claudeKey = process.env.ANTHROPIC_API_KEY?.trim();
+  if (!claudeKey) console.error("[footage] ANTHROPIC_API_KEY is not set: reels will NOT be made until it is (every clip is looked at first).");
+  const claudeScripts = claudeKey ? new ClaudeScriptWriter(new ClaudeClient()) : null;
   const reels = new ReelMaker({
     drive, renderer,
     voice: vidiqKey ? new VidiqVoice(new VidiqClient(vidiqKey)) : undefined,
@@ -133,6 +136,8 @@ export async function start() {
     drive,
     renderer,
     judge: new RulesMediaJudge(),
+    // Claude looks at every clip before a reel uses it, so the footage matches the subject (George, Dec 22 2026).
+    footage: claudeKey ? new ClaudeFootageLooker(new ClaudeClient()) : blindLooker,
     writer: new StudioDraftWriter(),
     metricool,
     log: (m) => console.log(`[pipeline] ${m}`),

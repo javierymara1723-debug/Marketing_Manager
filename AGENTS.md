@@ -57,7 +57,19 @@ several places, and all of them stay:
   logo and phone number, raw job footage only.
 - Anything office staff use is a simple guided 1-2-3-4 flow.
 
-## 5. Deploys
+## 5. The footage matches the subject
+
+Every clip is looked at closely before a reel uses it (George, Dec 22, 2026). Standing seam reels went
+out showing metal deck from a commercial job, because clips were picked by file and folder names only.
+
+- Metal deck is never a metal roof and never standing seam (`FOOTAGE_SYSTEM` in `app/src/ai/footage.ts`).
+- Autopilot uses only clips that were looked at and fit. Its metal reels use only standing seam clips.
+- `Pipeline.prepareMedia` checks again when a reel is made, also for clips a person picked. It leaves out
+  clips that don't match, and makes no reel when none match.
+- `app/src/server.ts` must pass a `footage` looker to `Pipeline` (tripwire test in `app/test/web.test.ts`).
+  When Claude isn't connected, no reel is made.
+
+## 6. Deploys
 
 Everything deploys from GitHub (Dec 8, 2026). Pushing to the deploy branch
 `claude/project-thread-9akcdl` puts the Studio live within minutes, and the video server installs

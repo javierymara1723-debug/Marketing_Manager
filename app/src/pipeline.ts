@@ -24,6 +24,8 @@ import type { ClipPlan, RenderJob, SourceInfo } from "./integrations/renderer.ts
 import type { ImageInput } from "./ai/claude.ts";
 import { sendApproved, syncStatuses, type MetricoolClient } from "./integrations/metricool.ts";
 import { EVICTED_KEY } from "./storage.ts";
+import type { FootageLooker } from "./ai/footage.ts";
+import { FOOTAGE_KEY, judgeFrames, LOOK_VERSION, matchClips, personLook, type Look } from "./domain/footage.ts";
 
 export const MAX_SOURCE_BYTES = 1024 ** 3;
 export const MAX_REEL_SECONDS = 45;
@@ -50,7 +52,9 @@ export const ANALYZE_CHOICES = [30, 60, 100] as const;
 /** A post in one of these has gone out (or is about to): its files count as used. */
 const USED_POST = new Set(["approved", "sending", "scheduled", "published"]);
 
-export type PickableMedia = MediaItem & { similar: number };
+/** What the look at the pictures found: "waiting" until it has been looked at. Missing in the demo, where nothing looks. */
+export interface FootageState { state: "ok" | "waiting" | "no"; standingSeam: boolean; why: string | null }
+export type PickableMedia = MediaItem & { similar: number; footage?: FootageState };
 type ReelRender = { jobId: string; recipe: ReelRenderRecipe | null };
 
 export interface PipelineDeps {
@@ -70,6 +74,11 @@ export interface PipelineDeps {
     inspect?(sourceId: string): Promise<Inspection | null>;
   };
   judge: MediaJudge;
+  /**
+   * Looks at every clip before a reel may use it, so the footage matches the subject (George, Dec 22 2026).
+   * Always set in production. Without it (demo, tests) clips are only sorted by their labels.
+   */
+  footage?: FootageLooker;
   writer: DraftWriter;
   metricool: Pick<MetricoolClient, "createPost" | "getStatus"> & Partial<Pick<MetricoolClient, "pinterestBoards">>;
   log?: (msg: string) => void;
@@ -78,7 +87,7 @@ export interface PipelineDeps {
   /** Approved-style reels (voice, music, intro/outro). Without it, reels fall back to the simple cut. */
   reels?: {
     make(input: {
-      media: MediaItem[]; language: Language; caption: string; hook: string; guide: string; hookSeconds?: number; liveJobs?: Set<string>;
+      media: MediaItem[]; language: Language; caption: string; hook: string; guide: string; hookSeconds?: number; standingSeam?: boolean; liveJobs?: Set<string>;
       onRecipe?: (recipe: ReelRenderRecipe) => void;
     }): Promise<string>;
     commit?(jobId: string): Promise<void>;
@@ -187,6 +196,98 @@ export class Pipeline {
   private async framesOf(m: MediaItem, count: number): Promise<ImageInput[]> {
     const x = await this.live(m);
     return this.d.renderer.frames(x.sourceId!, count);
+  }
+
+  private async looks(): Promise<Record<string, Look>> {
+    // A failed read throws: saving over it would forget every clip and every label a person set.
+    const all = ((await this.d.repo.getSetting(FOOTAGE_KEY)) ?? {}) as Record<string, Look>;
+    return Object.fromEntries(Object.entries(all).filter(([, l]) => l.v === LOOK_VERSION));
+  }
+
+  /** Saves one at a time, so two looks that finish together don't overwrite each other. */
+  private saving: Promise<unknown> = Promise.resolve();
+  private saveLook(id: string, make: (before: Look | undefined) => Look): Promise<Look> {
+    const next = this.saving.catch(() => {}).then(async () => {
+      const all = await this.looks();
+      const look = make(all[id]);
+      await this.d.repo.setSetting(FOOTAGE_KEY, { ...all, [id]: look }, "system");
+      return look;
+    });
+    this.saving = next;
+    return next;
+  }
+
+  /** Looks running now, per media id: the English and Spanish reel of the same clips share them. */
+  private looking = new Map<string, Promise<Look>>();
+  private lookAt(m: MediaItem): Promise<Look> {
+    let p = this.looking.get(m.id);
+    if (!p) {
+      p = this.lookNow(m).finally(() => this.looking.delete(m.id));
+      this.looking.set(m.id, p);
+    }
+    return p;
+  }
+
+  private async lookNow(m: MediaItem): Promise<Look> {
+    const images = await this.framesOf(m, m.kind === "video" ? VIDEO_FRAMES : 1);
+    if (!images.length) throw new Error("No picture could be read from this file.");
+    const report = await this.d.footage!.look({ item: m, images });
+    const found = judgeFrames(report.frames, new Date().toISOString());
+    // A label a person set while this was running stays.
+    const look = await this.saveLook(m.id, (before) => (before?.by === "person" ? before : found));
+    if (look.by === "person") return look;
+    this.log(`[footage] ${m.name}: ${look.system ?? "no roof"}${look.standingSeam ? " (standing seam)" : ""}${look.ok ? "" : `, not used in reels. ${look.why}`}`);
+    // What the pictures show replaces the label guessed from the file and folder names.
+    if (look.system && look.system !== m.roofSystem) await this.d.studio.setRoofSystem(m.id, look.system, "system");
+    if (report.description && m.kind === "video") {
+      const now = await this.d.repo.getMedia(m.id);
+      if (now?.status === "selected") await this.d.studio.describeMedia(m.id, { score: now.score ?? 0, description: report.description });
+    }
+    return look;
+  }
+
+  /** Clips whose look failed lately (Claude or the video server was down): tried again after an hour. */
+  private lookFailed = new Map<string, number>();
+
+  /** Looks at picked files nobody has looked at yet, a few per run: unused videos first, best first, then photos. */
+  async lookSome(limit = 6, now = Date.now()): Promise<number> {
+    if (!this.d.footage) return 0;
+    const [looks, used] = [await this.looks(), await this.usedMedia()];
+    const todo = (await this.d.repo.listMedia("selected"))
+      .filter((m) => m.sourceId && !looks[m.id] && !used.has(m.id) && now - (this.lookFailed.get(m.id) ?? 0) > 3600e3)
+      .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "video" ? -1 : 1) || (b.score ?? 0) - (a.score ?? 0))
+      .slice(0, limit);
+    let done = 0;
+    for (const m of todo) {
+      try {
+        await this.lookAt(m);
+        done++;
+      } catch (err) {
+        this.lookFailed.set(m.id, now);
+        this.log(`[footage] ${m.name} could not be looked at: ${(err as Error).message}`);
+      }
+    }
+    return done;
+  }
+
+  /** A person sets the roof system: it wins over what the Studio saw. */
+  async setRoofSystem(id: string, system: string | null, actor: string): Promise<MediaItem> {
+    const item = await this.d.studio.setRoofSystem(id, system, actor);
+    if (this.d.footage) await this.saveLook(id, (before) => personLook(before, system, new Date().toISOString()));
+    return item;
+  }
+
+  /** The reel's media without the clips that don't show its subject. Throws when no clip is left. */
+  private async onSubject(media: MediaItem[], post: Post): Promise<{ media: MediaItem[]; standingSeam?: boolean }> {
+    const videos = media.filter((m) => m.kind === "video");
+    if (!this.d.footage || !videos.length) return { media };
+    const looks = await this.looks();
+    for (const m of videos) if (!looks[m.id]) looks[m.id] = await this.lookAt(m);
+    const r = matchClips(videos.map((m) => ({ id: m.id, name: m.name, seconds: m.duration ?? 0 })), looks, `${post.hook}\n${post.body}\n${post.draftAngle ?? ""}`);
+    for (const { clip, why } of r.dropped) this.log(`[footage] post ${post.id}: left out ${clip.name}. ${why}`);
+    if (!r.keep.length) throw new Error(`None of these clips show what this reel is about. ${r.dropped.map((x) => `"${x.clip.name}": ${x.why}`).join(" ")} Pick other clips.`.slice(0, 500));
+    const keep = new Set(r.keep.map((c) => c.id));
+    return { media: media.filter((m) => m.kind !== "video" || keep.has(m.id)), standingSeam: r.standingSeam };
   }
 
   /** Read the reviewed folder evidence from the Drive tree. */
@@ -497,11 +598,17 @@ export class Pipeline {
     const media = (await this.d.repo.listMedia("selected")).filter((m) => !used.has(m.id));
     const prints = ((await this.d.repo.getSetting(FINGERPRINTS_KEY).catch(() => null)) ?? {}) as Record<string, string>;
     const lead = groupSimilar(media.map((m) => ({ ...m, fingerprint: prints[m.id] || null })));
+    const looks = this.d.footage ? await this.looks() : null;
+    const footage = (id: string): { footage?: FootageState } => {
+      if (!looks) return {};
+      const l = looks[id];
+      return { footage: l ? { state: l.ok ? "ok" : "no", standingSeam: l.standingSeam, why: l.why } : { state: "waiting", standingSeam: false, why: null } };
+    };
     const count = new Map<string, number>();
     for (const l of lead.values()) count.set(l, (count.get(l) ?? 0) + 1);
     return media
       .filter((m) => lead.get(m.id) === m.id)
-      .map((m) => ({ ...m, similar: (count.get(m.id) ?? 1) - 1 }))
+      .map((m) => ({ ...m, similar: (count.get(m.id) ?? 1) - 1, ...footage(m.id) }))
       .sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || b.createdAt.localeCompare(a.createdAt));
   }
 
@@ -676,18 +783,21 @@ export class Pipeline {
         if (!media[0]) throw new Error("No usable photo.");
         return await this.d.studio.setMediaRef(post.id, `source:${media[0].sourceId}`);
       }
+      const subject = await this.onSubject(media, post);
+      media = subject.media;
       const rules = await this.reelRules();
       const reels = this.d.reels;
       const plan = reels ? null : planReel(media, post.body, post.language, rules, post.hook);
       // One voiced reel per set of clips and language, shared by Facebook, TikTok and YouTube posts.
       const key = createHash("sha256")
-        .update(JSON.stringify(plan ?? ["marva", post.mediaIds, post.language, post.hook, post.body, rules.hookSeconds]))
+        .update(JSON.stringify(plan ?? ["marva", media.map((m) => m.id), post.language, post.hook, post.body, rules.hookSeconds]))
         .digest("hex");
       const make = async (): Promise<ReelRender> => {
         if (!plan) {
           let recipe: ReelRenderRecipe | null = null;
           const jobId = await reels!.make({
             media, language: post.language, caption: post.body, hook: post.hook, guide: rules.writingGuide, hookSeconds: rules.hookSeconds,
+            standingSeam: subject.standingSeam,
             liveJobs: await this.liveJobs(),
             onRecipe: (rendered) => { recipe = rendered; },
           });
@@ -841,6 +951,7 @@ export class Pipeline {
         ["edits", () => this.recheckEdits()],
         ["similar", () => this.fingerprintSome()],
         ["quality", () => this.recheckLibrary()],
+        ["footage", () => this.lookSome()],
         ["renders", async () => {
           for (const status of ["ready_for_review", "needs_fix"] as const)
             for (const p of await this.d.repo.listPosts(status)) {
