@@ -126,14 +126,15 @@ const FINISHED_FOLLOW_UP: Pair<readonly string[]> = {
 };
 
 const LINKEDIN: Record<"hiring" | "care", Pair<readonly string[]>> = {
+  // Sales reps are 1099 contractors (George, Dec 22): never "hiring" or "job"; lead with his message.
   hiring: {
     en: [
-      "Marva Roofing is hiring roofing sales reps in the Rio Grande Valley. The role suits people who show up, communicate clearly and help homeowners understand their options. We train on roof systems, inspections and photo reports.",
-      "Looking for a sales role in the Rio Grande Valley? Marva Roofing trains new reps to explain roof inspections and photo reports to homeowners. Bilingual communication is a plus.",
+      "Marva Roofing brings you on, trains and supports you for a successful sales career in the Rio Grande Valley. We look for people who show up, communicate clearly and help homeowners understand their options. We train you on roof systems, inspections and photo reports. Pay is commission-based.",
+      "Looking for a sales career in the Rio Grande Valley? Marva Roofing brings you on, trains and supports you. You learn to explain roof inspections and photo reports to homeowners, and you earn commission on every roof you sell. Bilingual communication is a plus.",
     ],
     es: [
-      "Marva Roofing busca representantes de ventas en el Valle del Río Grande. Buscamos gente responsable que sepa escuchar y explicar opciones. Te capacitamos en sistemas de techo, inspecciones y reportes con fotos.",
-      "¿Buscas un puesto de ventas en el Valle del Río Grande? En Marva Roofing te enseñamos a explicar inspecciones de techos y reportes con fotos. Hablar inglés y español es una ventaja.",
+      "En Marva Roofing te sumamos al equipo, te entrenamos y te apoyamos para una carrera exitosa en ventas en el Valle del Río Grande. Buscamos gente responsable que sepa escuchar y explicar opciones. Te capacitamos en sistemas de techo, inspecciones y reportes con fotos. Ganas por comisión.",
+      "¿Buscas una carrera en ventas en el Valle del Río Grande? En Marva Roofing te sumamos al equipo, te entrenamos y te apoyamos. Aprendes a explicar inspecciones de techos y reportes con fotos, y ganas comisión por cada techo que vendes. Hablar inglés y español es una ventaja.",
     ],
   },
   care: {
@@ -189,7 +190,7 @@ function writeBody(ctx: Context, lang: Language, kind: BodyKind, allowedPages: r
   const history = (ctx.history ?? []).filter((item) => item.language === lang);
   const recentOpenings = new Set(history.filter((item) => item.topicTag === TAGS[topic][lang]).slice(0, 6).map((item) => captionFingerprint(sentence(item.body))));
   const used = new Set([...history.map((item) => item.body), ...options].map(captionFingerprint));
-  const pillar = kind === "linkedin" && angle.startsWith("LinkedIn, hiring roofing sales reps") ? "hiring"
+  const pillar = kind === "linkedin" && angle.startsWith("LinkedIn, recruiting roofing sales reps") ? "hiring"
     : kind === "linkedin" && angle.startsWith("LinkedIn, how Marva takes care of customers") ? "care" : null;
   if (pillar) {
     const bodies = rotate(LINKEDIN[pillar][lang], seed);

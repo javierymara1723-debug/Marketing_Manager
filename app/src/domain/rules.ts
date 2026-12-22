@@ -247,7 +247,7 @@ export function composePost({ postId, platform, language, body, topicTag, sitePa
     parts.push(ask);
     if (pillar === "hiring") {
       parts.push(LINKEDIN_HIRING_BRAND[language]);
-      parts.push(language === "es" ? "#Empleo #Ventas #RGV" : "#Hiring #SalesJobs #RGV");
+      parts.push(language === "es" ? "#CarreraEnVentas #Ventas #RGV" : "#SalesCareers #Sales #RGV");
       return parts.join("\n\n");
     }
     parts.push(`${LINKEDIN_BRAND[language]}\n${SIGNOFF[language].call} ${PHONE}`);
@@ -315,7 +315,12 @@ export function checkPost(input: ComposeInput & { text: string; hook?: string; t
         ? videoTitle(input.body, input.hook, input.title)
         : "";
   v.push(...checkPlatformText(input.platform, input.text, input.body, title));
+  // Sales reps are 1099 contractors (George, Dec 14 and Dec 22): recruiting posts never say "hire".
+  if (input.platform === "linkedin_post" && pillarOfTag(input.topicTag) === "hiring" && CONTRACTOR_WORDS.test(input.body))
+    v.push({ rule: "contractor-words", severity: "block", message: `Says "${input.body.match(CONTRACTOR_WORDS)![0]}". Sales reps are 1099 contractors: say "join our sales team" or "work with Marva", never hire, employee or job.` });
   return v;
 }
+
+const CONTRACTOR_WORDS = /\b(hir(e|es|ed|ing)|employees?|employment|jobs?|contrat(ar|amos|ando|a)|empleados?|empleo)\b/i;
 
 export const isBlocking = (v: Violation[]) => v.some((x) => x.severity === "block");

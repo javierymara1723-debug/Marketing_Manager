@@ -93,7 +93,7 @@ test("LinkedIn photos: commercial roofs on Tue/Wed, people at work first for hir
 test("LinkedIn hiring and care posts get their own ask and hashtags, still no links", () => {
   const hire = composePost({ platform: "linkedin_post", language: "es", body, topicTag: "Empleo" });
   assert.match(hire, /Aplica en marvaroofing\.com\/unete-a-nuestro-equipo o llama al 956-217-9989 y pregunta por George Villegas\./);
-  assert.match(hire, /#Empleo #Ventas #RGV$/);
+  assert.match(hire, /#CarreraEnVentas #Ventas #RGV$/);
   assert.doesNotMatch(hire, /evaluación/);
   const care = composePost({ platform: "linkedin_post", language: "en", body, topicTag: "CustomerService" });
   assert.match(care, /We answer in English or Spanish\./);
@@ -157,7 +157,7 @@ test("LinkedIn autopilot: Monday afternoon makes Tuesday's commercial post and s
   await li.run();
   const hire = (await repo.listPosts()).find((p) => p.scheduledFor === "2026-12-10T17:00:00.000Z")!;
   assert.ok(hire, "Thursday's post was sent");
-  assert.match(hire.text, /#Hiring #SalesJobs #RGV$|#Empleo #Ventas #RGV$/);
+  assert.match(hire.text, /#SalesCareers #Sales #RGV$|#CarreraEnVentas #Ventas #RGV$/);
   assert.equal((await li.view()).days.length, 2);
 });
 
@@ -189,4 +189,14 @@ test("a shingle house is never a commercial-day photo", () => {
   assert.equal(isCommercial(m(null, "Architectural shingles on a house next to a commercial plaza")), false);
   assert.equal(isCommercial(m("flat", "White membrane with parapet")), true);
   assert.equal(isCommercial(m(null, "Warehouse roof with a scupper and ponding water")), true);
+});
+
+test("recruiting posts never say hire: reps are 1099 contractors (George, Dec 22)", () => {
+  const check = (body: string, language: "en" | "es") => {
+    const input = { platform: "linkedin_post" as const, language, body, topicTag: language === "es" ? "Empleo" : "Hiring" };
+    return checkPost({ ...input, text: composePost(input) }).filter((v) => v.rule === "contractor-words");
+  };
+  assert.equal(check("We're hiring sales reps in McAllen.", "en").length, 1);
+  assert.equal(check("Estamos contratando representantes en el Valle.", "es").length, 1);
+  assert.equal(check("We bring you on, train and support you for a successful sales career in the Rio Grande Valley.", "en").length, 0);
 });
