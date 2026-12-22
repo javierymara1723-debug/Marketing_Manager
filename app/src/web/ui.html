@@ -973,6 +973,7 @@ async function step1() {
       refresh(); sync();
     } }, thumbOf(m.id), $("span", { class: "kind" }, m.kind === "video" ? `▶ Video${m.duration ? " · " + Math.round(m.duration) + "s" : ""}` : "Photo"),
       (m.score ?? 0) >= 85 && $("span", { class: "top" }, "★ Top pick"), m.similar > 0 && $("span", { class: "sim" }, `+${m.similar} look-alike${m.similar > 1 ? "s" : ""} hidden`),
+      m.kind === "video" && m.footage?.state === "no" && $("span", { class: "sim" }, `Not for reels. ${m.footage.why}`),
       num, $("div", { class: "cap" }, m.description || m.name));
     card._num = num; card._id = m.id;
     const x = $("button", { class: "x", title: "Don't use this", "aria-label": "Don't use this", onclick: async (e) => {

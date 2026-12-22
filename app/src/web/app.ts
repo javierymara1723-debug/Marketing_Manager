@@ -43,7 +43,7 @@ export const LAST_TICK_KEY = "last_tick";
 export interface AppDeps {
   studio: Studio;
   repo: Repository;
-  pipeline: Pick<Pipeline, "createPosts" | "startPosts" | "prepareMedia" | "reelRules" | "mediaState" | "thumb" | "approveAndSend" | "send" | "tick" | "reanalyze" | "pickable" | "addUpload" | "library" | "continuePosts" | "useAnyway">;
+  pipeline: Pick<Pipeline, "createPosts" | "startPosts" | "prepareMedia" | "reelRules" | "mediaState" | "thumb" | "approveAndSend" | "send" | "tick" | "reanalyze" | "pickable" | "addUpload" | "library" | "setRoofSystem" | "continuePosts" | "useAnyway">;
   /** The posting plan (calendar of slots). Optional so older tests keep working. */
   planner?: Pick<Planner, "add" | "view" | "remove" | "setTopic" | "send" | "move" | "moveTo" | "moveToDay" | "fixDay">;
   preview: (mediaRef: string) => { url: string; headers: Record<string, string> };
@@ -250,7 +250,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   app.put("/api/media/:id/roof-system", async (req) => {
     const { id } = req.params as { id: string };
     const { roofSystem } = z.object({ roofSystem: z.enum(ROOF_SYSTEMS).nullable() }).parse(req.body);
-    return deps.studio.setRoofSystem(id, roofSystem, userOf(req)!);
+    return deps.pipeline.setRoofSystem(id, roofSystem, userOf(req)!);
   });
   // Many files at once: "Don't use" (with a reason) or "Use it anyway". Files already in that state are skipped.
   app.post("/api/media/bulk", async (req) => {
