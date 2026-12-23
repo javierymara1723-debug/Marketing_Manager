@@ -414,6 +414,11 @@ export class Studio {
     if (!post.mediaRef) throw new RuleError("This post has no finished photo or video yet.");
     if (scheduledFor && new Date(scheduledFor).getTime() <= this.now().getTime())
       throw new RuleError("The scheduled time must be in the future.");
+    // Each platform's own length limits (Facebook Reels: 90 seconds), now that the finished length is known.
+    if (post.mediaRef.startsWith("job:")) {
+      const tooLong = checkPlatformMedia(post.platform, { kind: "video", seconds: durationSeconds ?? null }).filter((v) => v.rule === "video-length");
+      if (tooLong.length) throw new RuleError(tooLong.map((v) => v.message).join(" "));
+    }
     await this.checkSchedule(post, scheduledFor);
     const at = this.stamp();
     return this.movePost(

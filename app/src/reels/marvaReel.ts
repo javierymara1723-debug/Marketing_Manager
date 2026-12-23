@@ -72,7 +72,7 @@ export type Script = z.infer<typeof ScriptSchema>;
 export interface ScriptRequest { language: Language; facts: string[]; caption: string; hook: string; guide: string; /** False when the clips are not all standing seam: the voice may not say they are. */ standingSeam?: boolean }
 
 export const SCRIPT_SYSTEM = `You write 15 to 20 second voiceovers for Marva Roofing reels (Rio Grande Valley, Texas). A real crew-member voice reads them over job footage.
-Structure: line 1 is a hook built on the caption's main point (vary it: a question, a surprising fact, a common mistake, or what the viewer is watching), 2 to 3 lines explain what the crew does and why it matters, then one line on what the homeowner should ask their roofer, then the call to action, exactly: "Comment ROOF for a free inspection." (English) or "Comenta TECHO para una inspección gratis." (Spanish).
+Structure: line 1 is a hook built on the caption's main point (vary it: a question, a surprising fact, a common mistake, or what the viewer is watching), 2 to 3 lines explain what the crew does and why it matters, then one line on what the homeowner should ask their roofer, then the call to action, exactly: "Call us for a free inspection." (English) or "Llámanos para una inspección gratis." (Spanish).
 Plain spoken words only: no hashtags, emoji, phone numbers, websites, brand sign-off or stage directions. Spanish is natural Valley Spanish with "tú", written fresh, not translated.
 Describe only what the footage shows. Never name insurance companies, never promise insurance pays, never say Marva files or handles claims or covers deductibles.
 ${SPANISH_GLOSSARY}`;
@@ -89,7 +89,10 @@ export function scriptPrompt(r: ScriptRequest): string {
   ].filter(Boolean).join("\n");
 }
 
-const CTA = { en: /comment roof/i, es: /comenta techo/i };
+// One video goes to every platform, and Meta demotes posts that ask for a comment (its engagement bait rule),
+// so the voice asks for a call; the end card shows the phone number.
+const CTA = { en: /call us for a free inspection/i, es: /ll[aá]manos para una inspecci[oó]n gratis/i };
+const COMMENT_BAIT = /\b(comment|comenta|escribe) ["“]?(roof|techo)\b/i;
 
 /** Asks for a script and checks it like any post; one retry with the problems listed. */
 export async function writeScript(writer: NonNullable<ReelDeps["writer"]>, req: ScriptRequest): Promise<Script> {
@@ -100,6 +103,7 @@ export async function writeScript(writer: NonNullable<ReelDeps["writer"]>, req: 
     const problems = checkBody(s.script, req.language).filter((v) => v.severity === "block").map((v) => v.message);
     if (req.standingSeam === false && mentionsStandingSeam(`${s.hook}\n${s.script}`)) problems.push("The footage is not standing seam, so do not say it is.");
     if (!CTA[req.language].test(s.script)) problems.push(`End with the exact call to action for ${req.language}.`);
+    if (COMMENT_BAIT.test(`${s.hook}\n${s.script}`)) problems.push("Never ask viewers to comment a word (Facebook and Instagram show those reels to fewer people).");
     const words = s.script.trim().split(/\s+/).length;
     if (words < 25 || words > 70) problems.push(`Use 40 to 55 words (got ${words}).`);
     if (!problems.length && !isBlocking(checkBody(s.hook, req.language))) return { hook: cleanHook(s.hook), script: s.script.trim() };

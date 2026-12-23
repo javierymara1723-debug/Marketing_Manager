@@ -5,12 +5,12 @@ const COPY = {
   en: {
     hook: "Questions about your roof?",
     lesson: "Ask your roofer to show you photos of what they found and explain what needs attention.",
-    call: "Comment ROOF for a free inspection.",
+    call: "Call us for a free inspection.",
   },
   es: {
     hook: "¿Dudas sobre tu techo?",
     lesson: "Pídele a tu techero fotos de lo que encontró y una explicación de lo que necesita atención.",
-    call: "Comenta TECHO para una inspección gratis.",
+    call: "Llámanos para una inspección gratis.",
   },
 };
 

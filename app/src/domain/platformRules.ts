@@ -53,7 +53,7 @@ const LINKEDIN_CTA = {
 
 const COMMENT_CTA = { en: "Comment ROOF for a free inspection.", es: "Comenta TECHO para una inspección gratis." };
 // Meta demotes posts that ask people to comment a specific word ("comment baiting"), so Facebook
-// captions ask for a message instead. The on-screen CTA in the video is set on the Reel rules page.
+// captions ask for a message instead. The video itself asks for a call (reels/marvaReel.ts).
 const MESSAGE_CTA = {
   en: "Send us a message for a free inspection.",
   es: "Mándanos un mensaje para una inspección gratis.",
@@ -251,7 +251,7 @@ export const PLATFORM_RULES: Record<Platform, PlatformRule> = {
     links: "none",
     phoneInText: true,
     emoji: true,
-    media: "photo", // Reels carry a "Comment ROOF" call on screen that doesn't fit LinkedIn.
+    media: "photo", // Reels are made for homeowners, not LinkedIn readers.
     videoSeconds: null,
     aspect: null,
     maxPerDay: 1, // The plan is 4 a week, one a day, Tuesday to Friday.

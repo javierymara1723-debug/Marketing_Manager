@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { estimateWords, parseWordLine, splitSentences, type Word } from "../src/integrations/vidiq.ts";
-import { cleanHook, KIT_FILES, FootageError, NO_VOICE, pickShots, planCuts, ReelMaker, sameMix, twinOf, type ClipUse, type ReelDeps } from "../src/reels/marvaReel.ts";
+import { cleanHook, KIT_FILES, FootageError, NO_VOICE, pickShots, planCuts, ReelMaker, sameMix, twinOf, writeScript, type ClipUse, type ReelDeps } from "../src/reels/marvaReel.ts";
 import type { MediaItem } from "../src/domain/types.ts";
 import type { ReelRenderRecipe } from "../src/domain/reelRecipe.ts";
+import { readReelRules } from "../src/domain/reelRules.ts";
 import { localBody } from "../src/reels/localBody.ts";
 import type { MarvaReelPlan } from "../src/integrations/renderer.ts";
 
@@ -13,7 +14,7 @@ const mk = (kind: "photo" | "video", duration: number, i: number): MediaItem => 
   roofSystem: "flat", rejectReason: null, sourceId: `src${i}`, duration, createdAt: "", updatedAt: "",
 });
 // The approved flat-roof English voiceover, as vidIQ timed it.
-const EN = "0.04 This 0.22 is 0.40 how 0.50 a 0.68 flat 0.96 roof 1.18 gets 1.44 locked 1.76-2.14 down. 2.68 Our 2.84 crew 3.06 rolls 3.44 the 3.64 membrane 3.92 out 4.24 over 4.54 the 4.74 new 4.94-5.36 boards. 5.98 Then 6.20 every 6.62 seam 6.94 gets 7.18 fastened 7.68 with 7.82 plates 8.16 and 8.36 screws, 8.98 row 9.34 by 9.54 row, 10.14 so 10.36 the 10.50 wind 10.76 can't 11.16 lift 11.36-11.56 it. 12.08 Ask 12.28 your 12.48 roofer 12.74 how 12.96 your 13.24 flat 13.52 roof 13.70 is 13.94 fastened 14.34 at 14.48 the 14.58-14.86 seams. 15.46 Comment 15.78 ROOF 16.18 for 16.56 a 16.68 free 16.92-17.38 inspection.";
+const EN = "0.04 This 0.22 is 0.40 how 0.50 a 0.68 flat 0.96 roof 1.18 gets 1.44 locked 1.76-2.14 down. 2.68 Our 2.84 crew 3.06 rolls 3.44 the 3.64 membrane 3.92 out 4.24 over 4.54 the 4.74 new 4.94-5.36 boards. 5.98 Then 6.20 every 6.62 seam 6.94 gets 7.18 fastened 7.68 with 7.82 plates 8.16 and 8.36 screws, 8.98 row 9.34 by 9.54 row, 10.14 so 10.36 the 10.50 wind 10.76 can't 11.16 lift 11.36-11.56 it. 12.08 Ask 12.28 your 12.48 roofer 12.74 how 12.96 your 13.24 flat 13.52 roof 13.70 is 13.94 fastened 14.34 at 14.48 the 14.58-14.86 seams. 15.46 Call 15.78 us 16.18 for 16.56 a 16.68 free 16.92-17.38 inspection.";
 
 test("vidIQ word lines parse into timed words", () => {
   const w = parseWordLine(EN);
@@ -71,7 +72,7 @@ function deps(over: Partial<ReelDeps> = {}) {
       submit: async (p) => (plans.push(p), `job${plans.length}`),
     },
     voice: { speak: async (s) => (spoken.push(s), { audioUrl: "https://assets.vidiq.com/v.mp3", seconds: 17.79, words: parseWordLine(EN) as Word[] }) },
-    writer: { script: async (r) => ({ hook: "HOW A FLAT ROOF\\nGETS LOCKED DOWN", script: r.language === "en" ? EN.replace(/[\d.-]+ /g, "") : "Así se asegura un techo plano. Nuestro equipo extiende la membrana sobre las tablas nuevas. Luego cada costura se fija con placas y tornillos, fila por fila. Pregúntale a tu techero cómo está fijado tu techo. Comenta TECHO para una inspección gratis." }) },
+    writer: { script: async (r) => ({ hook: "HOW A FLAT ROOF\\nGETS LOCKED DOWN", script: r.language === "en" ? EN.replace(/[\d.-]+ /g, "") : "Así se asegura un techo plano. Nuestro equipo extiende la membrana sobre las tablas nuevas. Luego cada costura se fija con placas y tornillos, fila por fila. Pregúntale a tu techero cómo está fijado tu techo. Llámanos para una inspección gratis." }) },
     settings: { get: async (k) => settings.get(k) ?? null, set: async (k, v) => void settings.set(k, v) },
     fetch: (async () => new Response("VOICE")) as typeof fetch,
     now: () => NOW,
@@ -101,7 +102,7 @@ test("a reel: kit uploaded once, fresh music per reel, plan in the approved shap
 });
 
 test("a script that breaks a posting rule is refused before any credits are spent", async () => {
-  const h = deps({ writer: { script: async () => ({ hook: "FREE ROOF", script: "Insurance will pay for your new roof, we file your claim. Comment ROOF for a free inspection." }) } });
+  const h = deps({ writer: { script: async () => ({ hook: "FREE ROOF", script: "Insurance will pay for your new roof, we file your claim. Call us for a free inspection." }) } });
   await assert.rejects(new ReelMaker(h.d).make({ media: [mk("video", 30, 1)], language: "en", caption: "", hook: "", guide: "" }), /broke a rule/);
   assert.equal(h.spoken.length, 0);
 });
@@ -323,7 +324,7 @@ test("a successful render records its real opening, cuts, music and voice", asyn
   const h = deps();
   h.d.writer!.script = async () => ({
     hook: "HOW A FLAT ROOF\nWORKS",
-    script: "This is how our crew secures a flat roof. We roll the membrane over the new boards and fasten the seams. Ask your roofer how the membrane is secured at those seams. Comment ROOF for a free inspection.",
+    script: "This is how our crew secures a flat roof. We roll the membrane over the new boards and fasten the seams. Ask your roofer how the membrane is secured at those seams. Call us for a free inspection.",
   });
   const original = h.d.voice!.speak;
   h.d.voice!.speak = async (...args) => ({ ...(await original(...args)), voiceName: "Crew EN" });
@@ -359,7 +360,7 @@ test("without an AI writer the spoken script reuses the checked caption and keep
   const result = localBody("es", caption, "¿Cómo se revisa tu techo?");
   assert.match(result.script, /^¿Cómo se revisa tu techo\? /);
   assert.match(result.script, /metal standing seam/);
-  assert.match(result.script, /Comenta TECHO para una inspección gratis\.$/);
+  assert.match(result.script, /Llámanos para una inspección gratis\.$/);
   assert.equal(result.hook, "¿CÓMO SE REVISA TU\nTECHO?");
   assert.deepEqual(result, localBody("es", caption, "¿Cómo se revisa tu techo?"));
   const risky = localBody("en", "Climb on your roof to see the fasteners. Insurance will pay for everything.", "Go up on the roof!");
@@ -389,7 +390,7 @@ test("no AI writer: the voice reads the caption, and the reel still has its voic
   const media = [mk("video", 30, 1), mk("video", 30, 2), mk("video", 30, 3)];
   await new ReelMaker(h.d).make({ media, language: "en", caption, hook, guide: "", onRecipe: (r) => recipes.push(r) });
   assert.equal(h.spoken.length, 1);
-  assert.equal(h.spoken[0], `How are seams checked? ${caption} Ask your roofer to show you photos of what they found and explain what needs attention. Comment ROOF for a free inspection.`);
+  assert.equal(h.spoken[0], `How are seams checked? ${caption} Ask your roofer to show you photos of what they found and explain what needs attention. Call us for a free inspection.`);
   assert.equal(h.plans[0]!.voiceSourceId, "s_VOICE");
   assert.equal(h.plans[0]!.hook, "HOW ARE SEAMS CHECKED?");
   assert.ok(recipes[0]!.voice, "the recipe records that the reel is voiced");
@@ -414,4 +415,21 @@ test("a voice the video server hears as silent stops the reel and is not kept fo
   assert.equal(h.settings.get("clip_usage"), undefined, "no footage is held");
   await assert.rejects(new ReelMaker(h.d).make(input), /never made without a voice over/);
   assert.equal(h.spoken.length, 2, "the next try asks for a fresh voice");
+});
+
+test("the video never asks viewers to comment a word (Meta's engagement bait rule), and old saved words are updated", async () => {
+  const body = "This is how our crew secures a flat roof. We roll the membrane over the new boards and fasten the seams. Ask your roofer how the seams are secured.";
+  const req = { language: "en" as const, facts: [], caption: "", hook: "", guide: "" };
+  const say = (script: string) => writeScript({ script: async () => ({ hook: "FLAT ROOF", script }) }, req);
+  await assert.rejects(say(`${body} Comment ROOF for a free inspection.`), /comment a word/);
+  await assert.rejects(say(`${body} Comment ROOF or call us for a free inspection.`), /comment a word/);
+  await say(`${body} Call us for a free inspection.`);
+  const saved = readReelRules({
+    ctaEn: "Comment ROOF for a free inspection", ctaEs: "Comenta TECHO para una inspección gratis",
+    writingGuide: 'One.\nVideos have one call to action, always the same words: "Comment ROOF" / "Comenta TECHO". Answer every ROOF or TECHO comment within a few hours.',
+  });
+  assert.equal(saved.ctaEn, "Call us for a free inspection");
+  assert.equal(saved.ctaEs, "Llámanos para una inspección gratis");
+  assert.match(saved.writingGuide, /"Call us for a free inspection"/);
+  assert.equal(readReelRules({ ctaEn: "Text us today" }).ctaEn, "Text us today", "words a person chose stay");
 });
