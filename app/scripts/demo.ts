@@ -16,6 +16,7 @@ import { hashPassword } from "../src/web/auth.ts";
 import { StudioDraftWriter } from "../src/ai/studioDrafts.ts";
 import { Performance } from "../src/performance.ts";
 import { Planner } from "../src/plan.ts";
+import { moveItems, REEL_GROUPS, type MeasuredLayout } from "../src/domain/safeArea.ts";
 import type { StatRow } from "../src/integrations/metricoolStats.ts";
 
 // Sample pictures and a short clip, made with ffmpeg so the demo looks like the real thing.
@@ -53,6 +54,8 @@ const DESCRIPTIONS: Record<string, string> = {
 };
 const sent: unknown[] = [];
 const jobsStarted = new Map<string, number>();
+const measured = JSON.parse(readFileSync(new URL("../test/fixtures/reel-layout.json", import.meta.url), "utf8")) as MeasuredLayout;
+const movedLayouts = new Map<string, MeasuredLayout>();
 const pipeline = new Pipeline({
   studio, repo, folderId: "demo",
   drive: { listMedia: async () => files, download: async (id) => Buffer.from(id) },
@@ -62,6 +65,14 @@ const pipeline = new Pipeline({
     submit: async () => { jobsStarted.set(`job_demo_${jobsStarted.size}_00000000000`, Date.now()); return `job_demo_${jobsStarted.size - 1}_00000000000`; },
     job: async (id) => ({ jobId: id, status: Date.now() - (jobsStarted.get(id) ?? 0) > 8000 ? "done" : "rendering", error: null, duration: 8, publicUrl: null }),
     publishRef: async () => "https://video.marvaroofing.com/out/demo.mp4",
+    // What the video server measured on a real Marva reel, so the safe-area check has something to look at.
+    layout: async (id) => movedLayouts.get(id) ?? measured,
+    relayout: async (_id, layout) => {
+      const job = `job_demo_${jobsStarted.size}_00000000000`;
+      jobsStarted.set(job, Date.now());
+      movedLayouts.set(job, { ...measured, items: moveItems(measured, layout), groups: Object.fromEntries(REEL_GROUPS.map((g) => [g, { ...measured.groups[g], ...layout[g] }])) as MeasuredLayout["groups"] });
+      return job;
+    },
   },
   judge: {
     judge: async ({ item }) =>

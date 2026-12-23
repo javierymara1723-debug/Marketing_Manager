@@ -59,6 +59,24 @@ reason a file needs attention and offers a review control.
 
 Files picked before these checks get them once (`recheckLibrary`), except files in a post or kept by a person.
 
+## Safe areas on reels (Dec 23, 2026)
+
+Step 3 shows which words and logos the app will cover, for a regular reel or an ad. The guides are
+drawn over the preview in the browser and are never part of the video.
+
+| Step | Where |
+|---|---|
+| Positions of the words and logos, as shares of the frame, with how far each group was moved | `reel_place`, `reel_text`, `reel_logos` in `renderer/renderer.py` |
+| Measuring them: each item is drawn alone with the render's own script, then its box is read on every frame | `measure_reel`, `Renderer.layout`, `GET /jobs/{id}/layout` |
+| The areas for each destination, with source and date checked | `SAFE_PROFILES` in `app/src/domain/safeArea.ts` |
+| Warnings (what, when, which edge) and the suggested move | `checkLayout`, `suggestLayout` |
+| Saved on the post: destination, boxes and times, warnings, who kept it and why | `Pipeline.recordSafeArea`, `Studio.setSafeArea`, column `safe_area` |
+| Moving things makes a new video with the same cuts and voice | `Pipeline.moveReel`, `POST /jobs/{id}/relayout` |
+| Approval | `Pipeline.approve`: an ad needs a clear check or a written reason. A regular reel only gets a warning, so Autopilot is never held |
+
+Only the Meta ad numbers are official (14% top, 35% bottom, 6% sides). The others are estimates from
+published measurements, so check them against the current apps. Nothing looks for faces or roof details.
+
 ## Rules
 
 `app/src/domain/rules.ts` is the single rulebook. The Studio drafts from bilingual templates and

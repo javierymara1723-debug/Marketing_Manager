@@ -6,6 +6,7 @@ import { assertMediaMove, assertPostMove, type MediaStatus, type PostStatus } fr
 import { captionFingerprint, checkPlatformMedia, PLATFORM_RULES } from "./platformRules.ts";
 import { checkPost, checkBody, composePost, isBlocking, withoutRoofClimbing, PLATFORM_INFO, type Language, type Platform } from "./rules.ts";
 import { reelPostingSlot, type ReelRecipe } from "./reelRecipe.ts";
+import { SAFE_PROFILES, type SafeAreaReview } from "./safeArea.ts";
 
 export class ConflictError extends Error {
   constructor(message = "Someone else changed this item. Reload and try again.") {
@@ -338,6 +339,23 @@ export class Studio {
       p.mediaRef = ref;
       p.reelRecipe = ref?.startsWith("job:") ? recipe : null;
     });
+  }
+
+  /** The latest safe-area check of a post's reel. A change of destination, or a person's OK, also goes in the post's history. */
+  async setSafeArea(id: string, review: SafeAreaReview, actor: string): Promise<Post> {
+    let before: SafeAreaReview | null = null;
+    const post = await this.updateInPlace(id, (p) => {
+      if (p.mediaRef !== review.mediaRef) throw new RuleError("The video changed. Look at the new one first.");
+      if (!["needs_fix", "ready_for_review"].includes(p.status)) throw new RuleError("The safe-area check can't change after approval.");
+      before = p.safeArea ?? null;
+      p.safeArea = review;
+    });
+    const was = before as SafeAreaReview | null;
+    const label = SAFE_PROFILES[review.destination].label;
+    if (review.override && review.override.at !== was?.override?.at)
+      await this.log("post", id, post.status, post.status, actor, `safe area (${label}): kept as is. ${review.override.reason}`);
+    else if (was && was.destination !== review.destination) await this.log("post", id, post.status, post.status, actor, `safe area: now checked for ${label}`);
+    return post;
   }
 
   /** Search title chosen at send time (vidIQ pick for YouTube Shorts). */

@@ -2,6 +2,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { createPool, migrate, MysqlRepository } from "../src/db/mysql.ts";
+import { reviewOf } from "../src/domain/safeArea.ts";
 import { ConflictError, Studio } from "../src/domain/studio.ts";
 
 const enabled = !!process.env.TEST_DB_NAME;
@@ -31,6 +32,9 @@ test("MariaDB: migrate twice, full flow, history, and one sender wins", { skip: 
     angle: "Ventilación", language: "es", roofSystem: "shingles", postingSlot: null, hookStyle: "question",
     durationSeconds: 18, cutCount: 7, openingShot: { mediaId: v.id, kind: "video", start: 2 }, musicTrack: null, voice: "Francisco",
   });
+  const review = reviewOf(null, "youtube_organic", "job:abcdefghijklmnop1234", "2026-12-04T12:00:00Z");
+  await studio.setSafeArea(post.id, review, "george");
+  assert.deepEqual((await repo.getPost(post.id))?.safeArea, review);
   await studio.approve(post.id, "george", "2026-12-05T15:15:00Z", 18.42);
   assert.deepEqual((await repo.getPost(post.id))?.reelRecipe, {
     angle: "Ventilación", language: "es", roofSystem: "shingles", postingSlot: "09:15", hookStyle: "question",

@@ -557,6 +557,16 @@ REEL_GRADE = ("eq=contrast=1.13:saturation=1.28:gamma=0.96:brightness=-0.01,"
               "unsharp=5:5:0.55,vignette=angle=PI/4.6")
 ASS_UNSAFE = re.compile(r"[{}\\\n\r]")
 
+# Where the words and logos sit on a reel. A plan's "layout" can move or shrink four groups away from the
+# approved spots; dx and dy are shares of the frame, scale shrinks the group around its anchor (pixels on W x H).
+# The same numbers place the group in the render and in the measured layout the Studio checks.
+REEL_GROUPS = {
+    "captions": (540, 1360),  # the spoken words and the intro line: centre, bottom edge
+    "hook": (540, 250),       # the big opening words: centre, top edge
+    "logo": (1040, 150),      # the corner logo: its top right corner
+    "end": (540, 920),        # the closing card: big logo, website, phone and sign-off, moved together
+}
+
 
 def esc(path) -> str:
     """Quote a file path for an ffmpeg filter argument."""
@@ -649,6 +659,28 @@ def validate_reel(plan: dict, source_info) -> dict:
     if total > MAX_TOTAL_SECONDS:
         raise PlanError("Reel too long.")
     out["duration"] = round(total, 3)
+    layout = validate_layout(plan.get("layout"))
+    if layout:
+        out["layout"] = layout
+    return out
+
+
+def validate_layout(raw) -> dict:
+    """A clean copy of a reel layout: only groups that differ from the approved spots."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict) or not set(raw) <= set(REEL_GROUPS):
+        raise PlanError(f"layout: only {', '.join(REEL_GROUPS)} can be moved.")
+    out = {}
+    for name, v in raw.items():
+        try:
+            dx, dy, scale = float(v.get("dx", 0)), float(v.get("dy", 0)), float(v.get("scale", 1))
+        except (AttributeError, TypeError, ValueError):
+            raise PlanError("layout: dx, dy and scale must be numbers.")
+        if not (abs(dx) <= 0.6 and abs(dy) <= 0.6 and 0.5 <= scale <= 1):
+            raise PlanError("layout: moves up to 0.6 of the frame, scale 0.5 to 1.")
+        if dx or dy or scale != 1:
+            out[name] = {"dx": round(dx, 4), "dy": round(dy, 4), "scale": round(scale, 4)}
     return out
 
 
@@ -693,6 +725,150 @@ def reel_timeline(plan: dict) -> dict:
     return {"intro": intro, "voAt": vo_at, "outroAt": outro_at, "total": total, "bounds": bounds}
 
 
+def reel_place(plan: dict, group: str):
+    """The group's scale, and a function that puts a point of the approved design where the layout wants it."""
+    ax, ay = REEL_GROUPS[group]
+    m = (plan.get("layout") or {}).get(group, {})
+    dx, dy, k = m.get("dx", 0) * W, m.get("dy", 0) * H, m.get("scale", 1)
+    return k, lambda x, y: (ax + (x - ax) * k + dx, ay + (y - ay) * k + dy)
+
+
+def reel_text(plan: dict, tl: dict, only: str | None = None) -> tuple[list[str], list[dict]]:
+    """Every word on a reel as a subtitle script, plus what each item is and when it shows.
+    `only` keeps one element (to measure it); the render uses them all."""
+    vo_at, outro_at, total, intro = tl["voAt"], tl["outroAt"], tl["total"], tl["intro"]
+
+    def style(name, group, size, color, outline, shadow, align, side, y):
+        # MarginV counts from the bottom for align 2 and from the top for align 8. The margins shrink the
+        # line width with the text, so a smaller group breaks its lines in the same places.
+        k, at = reel_place(plan, group)
+        half = (W / 2 - side) * k
+        x, y = at(W / 2, y)
+        left, right, v = round(x - half), round(W - x - half), round(H - y if align == 2 else y)
+        return (f"Style: {name},{REEL_FONT},{round(size * k)},{color},&H00FFFFFF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,"
+                f"{round(outline * k)},{round(shadow * k)},{align},{left},{right},{v},1")
+    white = "&H00FFFFFF"
+    head = ["[Script Info]", "ScriptType: v4.00+", f"PlayResX: {W}", f"PlayResY: {H}", "WrapStyle: 0", "", "[V4+ Styles]",
+            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+            style("Cap", "captions", 84, white, 6, 3, 2, 70, H - 560),
+            style("Hook", "hook", 96, white, 7, 4, 8, 60, 250),
+            style("Intro", "captions", 112, REEL_GREEN, 7, 4, 2, 60, H - 560),
+            style("Sig", "end", 112, REEL_GREEN, 7, 4, 2, 60, H - 560),
+            style("Url", "end", 68, white, 5, 3, 8, 60, 1040),
+            "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"]
+    pop = r"{\fscx70\fscy70\t(0,120,\fscx100\fscy100)}"
+    plain = lambda t: t.replace("\\N", " ")  # noqa: E731
+    lines, items = [], []
+
+    def add(element, group, text, start, end, dialogues):
+        if only is None or only == element:
+            items.append({"element": element, "group": group, "text": text, "start": round(start, 3), "end": round(end, 3)})
+            lines.extend(dialogues)
+    add("intro", "captions", plan["introText"], 0, intro, [f"Dialogue: 1,{_ts(0)},{_ts(intro)},Intro,,0,0,0,,{pop}{plan['introText']}"])
+    add("signoff", "end", plan["outroText"], outro_at, total, [f"Dialogue: 1,{_ts(outro_at)},{_ts(total)},Sig,,0,0,0,,{pop}{plan['outroText']}"])
+    add("hook", "hook", plain(plan["hook"]), 0.05, vo_at + plan["hookUntil"],
+        [f"Dialogue: 2,{_ts(0.05)},{_ts(vo_at + plan['hookUntil'])},Hook,,0,0,0,,{{\\fscx60\\fscy60\\t(0,160,\\fscx100\\fscy100)}}{plan['hook']}"])
+    add("contact", "end", " / ".join(plan["endLines"]), outro_at + 0.15, total,
+        [f"Dialogue: 2,{_ts(outro_at + 0.15)},{_ts(total)},Url,,0,0,0,,{{\\fad(150,0)}}" + "\\N".join(plan["endLines"])])
+    chunks, cur = [], []
+    for w in plan["words"]:
+        cur.append(w)
+        if len(cur) == 3 or w[2][-1] in ".,!?":
+            chunks.append(cur)
+            cur = []
+    if cur:
+        chunks.append(cur)
+    for ci, ch in enumerate(chunks):
+        nxt = chunks[ci + 1][0][0] if ci + 1 < len(chunks) else ch[-1][1] + 0.3
+        ds, en = [], ch[-1][1]
+        for wi, w in enumerate(ch):
+            en = ch[wi + 1][0] if wi + 1 < len(ch) else min(nxt, ch[-1][1] + 0.35)
+            txt = " ".join((f"{{\\c{REEL_GREEN}}}{x[2].upper()}{{\\c&H00FFFFFF&}}" if j == wi else x[2].upper()) for j, x in enumerate(ch))
+            ds.append(f"Dialogue: 0,{_ts(vo_at + w[0])},{_ts(vo_at + en)},Cap,,0,0,0,,{pop if wi == 0 else ''}{txt}")
+        add("caption", "captions", " ".join(x[2] for x in ch), vo_at + ch[0][0], vo_at + en, ds)
+    return head + lines, items
+
+
+def reel_logos(plan: dict, tl: dict) -> tuple[dict, dict]:
+    """The corner logo and the big closing logo: their size and ffmpeg overlay, for the render and the measuring."""
+    k, at = reel_place(plan, "logo")
+    size, (right, top) = round(150 * k), at(W - 40, 150)
+    bug = {"element": "logo", "group": "logo", "text": "Marva logo", "start": tl["intro"], "end": tl["outroAt"],
+           "scale": f"scale={size}:{size}", "overlay": f"overlay={round(right) - size}:{round(top)}:enable='between(t,{tl['intro']},{tl['outroAt']})'"}
+    k, at = reel_place(plan, "end")
+    size, (mid, top) = round(520 * k), at(W / 2, 480)
+    big = {"element": "end_logo", "group": "end", "text": "Big Marva logo", "start": tl["outroAt"], "end": tl["total"],
+           "scale": f"scale={size}:{size}",
+           "overlay": f"overlay={round(mid - size / 2)}:'{round(top)}-{round(60 * k)}*max(0,1-(t-{tl['outroAt']})/0.25)':enable='gte(t,{tl['outroAt']})'"}
+    return bug, big
+
+
+LAYOUT_VERSION = 1
+BBOX_LINE = re.compile(r"lavfi\.bbox\.(x1|x2|y1|y2)=(\d+)")
+
+
+def _ink_boxes(start: float, end: float, extra: list[str], graph: str) -> list[tuple]:
+    """Where an overlay's ink is on every frame between start and end, as [frame, x0, y0, x1, y1] in pixels.
+    The overlay is drawn alone on white at the reel's own size and clock, so nothing in the footage is mistaken for it."""
+    first, last = max(0, int(start * FPS) - 1), int(end * FPS) + 2
+    res = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-v", "error", "-f", "lavfi", "-i", f"color=c=white:s={W}x{H}:r={FPS}:d={(last - first) / FPS:.4f}", *extra,
+         "-filter_complex", f"[0:v]setpts=PTS+{first}/{FPS}/TB[bg];{graph}[ink];[ink]format=gray,negate,bbox=min_val=48,metadata=print:file=-[o]",
+         "-map", "[o]", "-frames:v", str(last - first), "-fps_mode", "passthrough", "-f", "null", "-"],
+        capture_output=True, text=True, timeout=600)
+    if res.returncode != 0:
+        raise RuntimeError((res.stderr or "measuring failed").strip()[-400:])
+    boxes, frame, box = [], None, {}
+    for line in res.stdout.splitlines():
+        if line.startswith("frame:"):
+            frame, box = round(float(line.split("pts_time:")[1]) * FPS), {}
+            continue
+        m = BBOX_LINE.match(line)
+        if m:
+            box[m.group(1)] = int(m.group(2))
+            if len(box) == 4:
+                boxes.append((frame, box["x1"], box["y1"], box["x2"] + 1, box["y2"] + 1))
+    return boxes
+
+
+def _runs(boxes: list[tuple]) -> list[list[float]]:
+    """Frames in a row with the same box become one run: [from, to, x0, y0, x1, y1], times in seconds, places as shares of the frame."""
+    runs: list = []
+    for f, *b in boxes:
+        if runs and runs[-1][1] == f and runs[-1][2] == b:
+            runs[-1][1] = f + 1
+        else:
+            runs.append([f, f + 1, b])
+    return [[round(a / FPS, 3), round(z / FPS, 3), round(b[0] / W, 4), round(b[1] / H, 4), round(b[2] / W, 4), round(b[3] / H, 4)] for a, z, b in runs]
+
+
+def measure_reel(plan: dict, source_path, td: Path) -> dict:
+    """Where every word and logo of a reel really is, on every frame: pop-ins, fades and the logo drop included.
+    It draws the same subtitle script and logo overlays the render burns in, one element at a time."""
+    tl = reel_timeline(plan)
+    items = []
+    for element in ("intro", "hook", "caption", "contact", "signoff"):
+        ass, found = reel_text(plan, tl, element)
+        f = td / f"{element}.ass"
+        f.write_text("\n".join(ass) + "\n", encoding="utf-8")
+        boxes = _ink_boxes(found[0]["start"], found[-1]["end"], [], f"[bg]ass={esc(f)}")
+        for i, it in enumerate(found):
+            # A frame belongs to the last caption that has started by then.
+            until = found[i + 1]["start"] if i + 1 < len(found) else 1e9
+            items.append({**it, "runs": _runs([b for b in boxes if (i == 0 or b[0] / FPS >= it["start"] - 0.006) and b[0] / FPS < until - 0.006])})
+    logo = str(source_path(plan["logoSourceId"]))
+    for lg in reel_logos(plan, tl):
+        boxes = _ink_boxes(lg["start"], lg["end"], ["-loop", "1", "-i", logo],
+                           f"[1:v]{lg['scale']},format=rgba,colorchannelmixer=rr=0:gg=0:bb=0[lg];[bg][lg]{lg['overlay']}")
+        items.append({**{k: lg[k] for k in ("element", "group", "text")}, "start": round(lg["start"], 3), "end": round(lg["end"], 3), "runs": _runs(boxes)})
+    if any(not it["runs"] for it in items):
+        raise RuntimeError("Part of the reel's words or logos could not be measured.")
+    layout = plan.get("layout") or {}
+    return {"version": LAYOUT_VERSION, "width": W, "height": H, "fps": FPS, "duration": round(tl["total"], 3),
+            "groups": {g: {"anchor": [round(x / W, 6), round(y / H, 6)], "dx": 0, "dy": 0, "scale": 1, **layout.get(g, {})} for g, (x, y) in REEL_GROUPS.items()},
+            "items": sorted(items, key=lambda it: it["start"])}
+
+
 def render_reel(plan: dict, source_path, td: Path, out: Path) -> None:
     tl = reel_timeline(plan)
     bounds, vo_at, outro_at, total, intro = tl["bounds"], tl["voAt"], tl["outroAt"], tl["total"], tl["intro"]
@@ -715,32 +891,7 @@ def render_reel(plan: dict, source_path, td: Path, out: Path) -> None:
     base = td / "base.mp4"
     _run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(base)])
 
-    pop = r"{\fscx70\fscy70\t(0,120,\fscx100\fscy100)}"
-    ass = ["[Script Info]", "ScriptType: v4.00+", f"PlayResX: {W}", f"PlayResY: {H}", "WrapStyle: 0", "", "[V4+ Styles]",
-           "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-           f"Style: Cap,{REEL_FONT},84,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,6,3,2,70,70,560,1",
-           f"Style: Hook,{REEL_FONT},96,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,7,4,8,60,60,250,1",
-           f"Style: Sig,{REEL_FONT},112,{REEL_GREEN},&H00FFFFFF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,7,4,2,60,60,560,1",
-           f"Style: Url,{REEL_FONT},68,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,5,3,8,60,60,1040,1",
-           "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
-           f"Dialogue: 1,{_ts(0)},{_ts(intro)},Sig,,0,0,0,,{pop}{plan['introText']}",
-           f"Dialogue: 1,{_ts(outro_at)},{_ts(total)},Sig,,0,0,0,,{pop}{plan['outroText']}",
-           f"Dialogue: 2,{_ts(0.05)},{_ts(vo_at + plan['hookUntil'])},Hook,,0,0,0,,{{\\fscx60\\fscy60\\t(0,160,\\fscx100\\fscy100)}}{plan['hook']}",
-           f"Dialogue: 2,{_ts(outro_at + 0.15)},{_ts(total)},Url,,0,0,0,,{{\\fad(150,0)}}" + "\\N".join(plan["endLines"])]
-    chunks, cur = [], []
-    for w in plan["words"]:
-        cur.append(w)
-        if len(cur) == 3 or w[2][-1] in ".,!?":
-            chunks.append(cur)
-            cur = []
-    if cur:
-        chunks.append(cur)
-    for ci, ch in enumerate(chunks):
-        nxt = chunks[ci + 1][0][0] if ci + 1 < len(chunks) else ch[-1][1] + 0.3
-        for wi, w in enumerate(ch):
-            en = ch[wi + 1][0] if wi + 1 < len(ch) else min(nxt, ch[-1][1] + 0.35)
-            txt = " ".join((f"{{\\c{REEL_GREEN}}}{x[2].upper()}{{\\c&H00FFFFFF&}}" if j == wi else x[2].upper()) for j, x in enumerate(ch))
-            ass.append(f"Dialogue: 0,{_ts(vo_at + w[0])},{_ts(vo_at + en)},Cap,,0,0,0,,{pop if wi == 0 else ''}{txt}")
+    ass, _ = reel_text(plan, tl)
     assp = td / "caps.ass"
     assp.write_text("\n".join(ass) + "\n", encoding="utf-8")
 
@@ -758,9 +909,9 @@ def render_reel(plan: dict, source_path, td: Path, out: Path) -> None:
           "-map", "[a]", "-c:a", "pcm_s16le", str(mix)])
 
     logo = str(source_path(plan["logoSourceId"]))
-    fc = (f"[0:v]ass={esc(assp)}[c];[1:v]scale=150:150,format=rgba,colorchannelmixer=aa=0.92[bug];[2:v]scale=520:520,format=rgba[big];"
-          f"[c][bug]overlay=W-w-40:150:enable='between(t,{intro},{outro_at})'[c2];"
-          f"[c2][big]overlay=(W-w)/2:'480-60*max(0,1-(t-{outro_at})/0.25)':enable='gte(t,{outro_at})'[v]")
+    bug, big = reel_logos(plan, tl)
+    fc = (f"[0:v]ass={esc(assp)}[c];[1:v]{bug['scale']},format=rgba,colorchannelmixer=aa=0.92[bug];[2:v]{big['scale']},format=rgba[big];"
+          f"[c][bug]{bug['overlay']}[c2];[c2][big]{big['overlay']}[v]")
     _run(["ffmpeg", "-v", "error", "-y", "-i", str(base), "-loop", "1", "-i", logo, "-loop", "1", "-i", logo, "-i", str(mix),
           "-filter_complex", fc, "-map", "[v]", "-map", "3:a", "-t", f"{total:.3f}", "-c:v", "libx264", "-preset", "slow",
           "-crf", "18", "-profile:v", "high", "-pix_fmt", "yuv420p", "-r", str(FPS), "-c:a", "aac", "-b:a", "192k",
@@ -998,6 +1149,8 @@ class Store:
             " error TEXT, public_token TEXT, created REAL NOT NULL, updated REAL NOT NULL)"
         )
         self.db.execute("CREATE TABLE IF NOT EXISTS source_moments (id TEXT PRIMARY KEY, version INTEGER NOT NULL, scores TEXT NOT NULL)")
+        # Where each reel's words and logos are (measure_reel), kept after the video itself is cleaned up.
+        self.db.execute("CREATE TABLE IF NOT EXISTS layouts (id TEXT PRIMARY KEY, version INTEGER NOT NULL, layout TEXT NOT NULL)")
         # When a source was last read (frames, inspect, a render): the app frees the least recently used first.
         if "used" not in [r[1] for r in self.db.execute("PRAGMA table_info(sources)").fetchall()]:
             self.db.execute("ALTER TABLE sources ADD COLUMN used REAL")
@@ -1015,6 +1168,7 @@ class Renderer:
         self.store = Store(cfg.data / "renderer.sqlite3")
         self.wake = threading.Event()
         self.moment_workers = threading.BoundedSemaphore(2)
+        self.layout_lock = threading.Lock()
 
     def source_path(self, sid: str) -> Path:
         return self.cfg.data / "sources" / sid
@@ -1203,6 +1357,46 @@ class Renderer:
             "publicUrl": f"{self.cfg.public_base}/out/{token}.mp4" if token else None,
         }
 
+    def layout(self, jid: str) -> dict | None:
+        """Where a finished reel's words and logos are. Measured once and kept; None for anything but a finished Marva reel."""
+        rows = self.store.q("SELECT status, plan FROM jobs WHERE id=?", (jid,))
+        plan = json.loads(rows[0][1]) if rows else {}
+        if plan.get("kind") != "marva_reel" or rows[0][0] not in ("done", "deleted"):
+            return None
+        with self.layout_lock:
+            kept = self.store.q("SELECT layout FROM layouts WHERE id=? AND version=?", (jid, LAYOUT_VERSION))
+            if kept:
+                return json.loads(kept[0][0])
+            if not self.source_path(plan["logoSourceId"]).is_file():
+                return None
+            with tempfile.TemporaryDirectory(dir=self.cfg.data / "tmp") as td:
+                found = measure_reel(plan, self.source_path, Path(td))
+            self.store.q("INSERT OR REPLACE INTO layouts VALUES (?,?,?)", (jid, LAYOUT_VERSION, json.dumps(found)))
+            return found
+
+    def relayout(self, jid: str, layout) -> str:
+        """The same finished reel (shots, cuts, voice, music and words) with its words and logos in other places, as a new job."""
+        rows = self.store.q("SELECT status, plan FROM jobs WHERE id=?", (jid,))
+        plan = json.loads(rows[0][1]) if rows else {}
+        if plan.get("kind") != "marva_reel" or rows[0][0] != "done":
+            raise PlanError("Only a finished Marva reel can have its words moved.")
+        used = [v for k, v in plan.items() if k.endswith("SourceId")] + [x["sourceId"] for x in plan["shots"]]
+        if not all(self.source_path(sid).is_file() for sid in used):
+            raise PlanError("Some of this reel's clips were cleaned up from the video server. Make the reel again first.")
+        problem = voice_check(self.source_path(plan["voiceSourceId"]), plan["voiceSeconds"])
+        if problem:
+            raise PlanError(f"voiceSourceId: {problem}")
+        plan.pop("layout", None)
+        clean = validate_layout(layout)
+        if clean:
+            plan["layout"] = clean
+        self.touch(*used)
+        new = secrets.token_urlsafe(18)
+        now = time.time()
+        self.store.q("INSERT INTO jobs VALUES (?,?,?,?,?,?,?)", (new, json.dumps(plan), "queued", None, None, now, now))
+        self.wake.set()
+        return new
+
     def publish_photo(self, sid: str, fit: str | None = None) -> str:
         """After approval: a clean JPEG copy (resized, no EXIF/GPS) at a random public URL.
 
@@ -1255,6 +1449,10 @@ class Renderer:
                     (render_story if plan["kind"] == "marva_story" else render_reel)(plan, self.source_path, Path(td), out)
                     shutil.move(str(out), self.render_path(jid))
                 self.store.q("UPDATE jobs SET status='done', updated=? WHERE id=?", (time.time(), jid))
+                try:
+                    self.layout(jid)  # measured now, so the check page opens at once; the reel is fine without it
+                except Exception as e:  # noqa: BLE001
+                    print(f"layout {jid}: {e}", flush=True)
                 return True
             with tempfile.TemporaryDirectory(dir=self.cfg.data / "tmp") as td:
                 caption_files = []
@@ -1313,6 +1511,28 @@ def make_handler(r: Renderer, nonces: NonceCache):
             except (BrokenPipeError, ConnectionResetError):
                 pass  # the client stopped reading
 
+        def send_preview(self, path: Path):
+            """The private preview, in parts when asked: jumping to a moment (and any playback on iPhone) needs byte ranges."""
+            m = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range") or "")
+            size = path.stat().st_size if path.is_file() else 0
+            if not m or not size:
+                return self.send_file(path)
+            a, b = int(m.group(1)), min(int(m.group(2) or size - 1), size - 1)
+            self.send_response(206 if a <= b else 416)
+            self.send_header("Content-Range", f"bytes {a}-{b}/{size}" if a <= b else f"bytes */{size}")
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Length", str(max(0, b - a + 1)))
+            self.end_headers()
+            try:
+                with path.open("rb") as f:
+                    f.seek(a)
+                    left = b - a + 1
+                    while left > 0 and (part := f.read(min(1 << 20, left))):
+                        self.wfile.write(part)
+                        left -= len(part)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # the viewer jumped somewhere else
+
         def send_photo(self, path: Path):
             res = subprocess.run(
                 ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(path), "-vf", "scale='min(1080,iw)':-2",
@@ -1344,7 +1564,7 @@ def make_handler(r: Renderer, nonces: NonceCache):
         def do_GET(self):
             path = self.path.split("?")[0]
             if path == "/health":
-                return self.send_json(200, {"ok": True, "version": 2, "features": ["inspect", "storage", "moments", "voicecheck", "story"], "commit": deployed_commit()})
+                return self.send_json(200, {"ok": True, "version": 2, "features": ["inspect", "storage", "moments", "voicecheck", "story", "layout"], "commit": deployed_commit()})
             m = re.fullmatch(r"/out/([0-9a-f]{32})\.(mp4|jpg)", path)
             if m:
                 return self.send_file(r.cfg.data / "out" / f"{m.group(1)}.{m.group(2)}")
@@ -1356,9 +1576,16 @@ def make_handler(r: Renderer, nonces: NonceCache):
             if m:
                 j = r.job(m.group(1))
                 return self.send_json(200, j) if j else self.send_json(404, {"error": "no such job"})
+            m = re.fullmatch(r"/jobs/([A-Za-z0-9_-]{16,64})/layout", path)
+            if m:
+                try:
+                    return self.send_json(200, {"layout": r.layout(m.group(1))})
+                except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+                    print(f"layout {m.group(1)}: {e}", flush=True)
+                    return self.send_json(500, {"error": "The words and logos could not be measured."})
             m = re.fullmatch(r"/jobs/([A-Za-z0-9_-]{16,64})/preview", path)
             if m:
-                return self.send_file(r.render_path(m.group(1)))
+                return self.send_preview(r.render_path(m.group(1)))
             m = re.fullmatch(r"/sources/([A-Za-z0-9_-]{16,64})/preview", path)
             if m and (r.source_info(m.group(1)) or {}).get("isImage"):
                 return self.send_photo(r.source_path(m.group(1)))
@@ -1429,6 +1656,9 @@ def make_handler(r: Renderer, nonces: NonceCache):
                     return self.send_json(200, r.delete(**lists))
                 if self.path == "/jobs":
                     return self.send_json(202, {"jobId": r.submit(data)})
+                m = re.fullmatch(r"/jobs/([A-Za-z0-9_-]{16,64})/relayout", self.path)
+                if m:
+                    return self.send_json(202, {"jobId": r.relayout(m.group(1), data.get("layout") if isinstance(data, dict) else None)})
                 m = re.fullmatch(r"/jobs/([A-Za-z0-9_-]{16,64})/publish", self.path)
                 if m:
                     return self.send_json(200, {"publicUrl": r.publish(m.group(1))})

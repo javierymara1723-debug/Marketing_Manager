@@ -31,6 +31,7 @@ import type { Neighbors } from "../neighbors.ts";
 import type { NextdoorPoster } from "../nextdoor.ts";
 import { CHANNELS } from "../domain/neighbors.ts";
 import { enabledPlatforms } from "../domain/enabled.ts";
+import { SAFE_DESTINATIONS } from "../domain/safeArea.ts";
 
 /** Key for the VPS cron that keeps the Studio awake and runs its jobs (only the hash is stored here). */
 const CRON_KEY_SHA256 = "c50ec41852a65342622a70284281ab6079428227be5f6c467acd762b334b87f4";
@@ -43,7 +44,7 @@ export const LAST_TICK_KEY = "last_tick";
 export interface AppDeps {
   studio: Studio;
   repo: Repository;
-  pipeline: Pick<Pipeline, "createPosts" | "startPosts" | "prepareMedia" | "reelRules" | "mediaState" | "thumb" | "approveAndSend" | "send" | "tick" | "reanalyze" | "pickable" | "addUpload" | "library" | "setRoofSystem" | "continuePosts" | "useAnyway">;
+  pipeline: Pick<Pipeline, "createPosts" | "startPosts" | "prepareMedia" | "reelRules" | "mediaState" | "thumb" | "approveAndSend" | "send" | "tick" | "reanalyze" | "pickable" | "addUpload" | "library" | "setRoofSystem" | "continuePosts" | "useAnyway"> & Partial<Pick<Pipeline, "safeArea" | "tryLayout" | "moveReel">>;
   /** The posting plan (calendar of slots). Optional so older tests keep working. */
   planner?: Pick<Planner, "add" | "view" | "remove" | "setTopic" | "send" | "move" | "moveTo" | "moveToDay" | "fixDay">;
   preview: (mediaRef: string) => { url: string; headers: Record<string, string> };
@@ -365,6 +366,16 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const placed = late.length && deps.planner ? await deps.planner.add(late, actor).catch((err) => (errors.push((err as Error).message), [])) : [];
     return { sent, placed, errors };
   });
+  // Safe areas: what Instagram or Facebook would cover on the finished reel, and moving words out of the way.
+  const Move = z.object({ dx: z.number().min(-0.6).max(0.6), dy: z.number().min(-0.6).max(0.6), scale: z.number().min(0.5).max(1) });
+  const LayoutInput = z.object({ layout: z.object({ captions: Move, hook: Move, logo: Move, end: Move }).partial().strict() });
+  app.post("/api/posts/:id/safe-area", async (req) => {
+    const change = z.object({ destination: z.enum(SAFE_DESTINATIONS).optional(), reason: z.string().trim().min(3).max(300).optional() }).parse(req.body ?? {});
+    return deps.pipeline.safeArea!((req.params as { id: string }).id, userOf(req)!, change);
+  });
+  app.post("/api/posts/:id/safe-area/try", async (req) => deps.pipeline.tryLayout!((req.params as { id: string }).id, LayoutInput.parse(req.body).layout));
+  app.post("/api/posts/:id/safe-area/move", async (req) => deps.pipeline.moveReel!((req.params as { id: string }).id, LayoutInput.parse(req.body).layout, userOf(req)!));
+
   // A person asks for a failed video again (a voiced reel is only retried when someone asks).
   app.post("/api/posts/:id/remake", async (req) => {
     const id = (req.params as { id: string }).id;
@@ -668,11 +679,13 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const post = await deps.repo.getPost((req.params as { id: string }).id);
     if (!post?.mediaRef) throw new NotFoundError("Preview");
     const { url, headers } = deps.preview(post.mediaRef);
-    const res = await (deps.fetch ?? fetch)(url, { headers, signal: AbortSignal.timeout(60_000) }).catch(() => null);
+    const res = await (deps.fetch ?? fetch)(url, { headers: { ...headers, ...(req.headers.range ? { Range: req.headers.range } : {}) }, signal: AbortSignal.timeout(60_000) }).catch(() => null);
     if (!res) return reply.code(502).send({ error: "The video server can't be reached right now." });
     if (!res.ok || !res.body) return reply.code(res.status === 404 ? 404 : 502).send({ error: "Preview not ready yet." });
     reply.header("Content-Type", res.headers.get("content-type") ?? "application/octet-stream");
     reply.header("Cache-Control", "private, no-store");
+    // Part of the video, so a person can jump to the moment a warning is about.
+    if (res.status === 206) reply.code(206).header("Accept-Ranges", "bytes").header("Content-Range", res.headers.get("content-range") ?? "");
     return reply.send(Buffer.from(await res.arrayBuffer()));
   });
 

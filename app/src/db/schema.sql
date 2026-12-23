@@ -72,6 +72,8 @@ ALTER TABLE ss2_posts ADD COLUMN IF NOT EXISTS hook VARCHAR(200) NOT NULL DEFAUL
 ALTER TABLE ss2_posts ADD COLUMN IF NOT EXISTS title VARCHAR(160) NOT NULL DEFAULT '' AFTER hook;
 ALTER TABLE ss2_posts ADD COLUMN IF NOT EXISTS draft_angle TEXT NULL;
 ALTER TABLE ss2_posts ADD COLUMN IF NOT EXISTS reel_recipe JSON NULL;
+-- Dec 2026: safe-area check of the finished reel (destination, warnings, a person's OK).
+ALTER TABLE ss2_posts ADD COLUMN IF NOT EXISTS safe_area JSON NULL;
 
 -- Dec 2026: per-post performance read from Metricool (views, watch time, engagement), one row per published item.
 CREATE TABLE IF NOT EXISTS ss2_post_stats (

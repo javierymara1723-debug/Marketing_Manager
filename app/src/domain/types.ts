@@ -1,6 +1,7 @@
 import type { MediaStatus, PostStatus } from "./status.ts";
 import type { Language, Platform, Violation } from "./rules.ts";
 import type { ReelRecipe } from "./reelRecipe.ts";
+import type { SafeAreaReview } from "./safeArea.ts";
 
 export type MediaKind = "photo" | "video";
 
@@ -42,6 +43,8 @@ export interface Post {
   /** Angle requested from the draft writer. */
   draftAngle?: string | null;
   reelRecipe?: ReelRecipe | null;
+  /** What a reel's app would cover, checked on the finished video, and who kept it that way. */
+  safeArea?: SafeAreaReview | null;
   /** Final text sent to Metricool. */
   text: string;
   violations: Violation[];
