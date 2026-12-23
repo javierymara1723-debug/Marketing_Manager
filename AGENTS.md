@@ -55,6 +55,8 @@ several places, and all of them stay:
   shot. This is enforced when the reel is edited, before it renders (Dec 7 and Dec 9, 2026).
 - Reels keep the approved style: George's recorded intro and outro, MusicForSocial music, the Marva
   logo and phone number, raw job footage only.
+- New reels put the words and logos where Instagram and Facebook don't cover them, as a regular reel
+  and as an ad: `REEL_LAYOUT` in `app/src/domain/safeArea.ts` (George, Dec 23, 2026).
 - Anything office staff use is a simple guided 1-2-3-4 flow.
 
 ## 5. The footage matches the subject

@@ -46,7 +46,7 @@ export interface MarvaReelPlan {
   hook: string;
   hookUntil?: number;
   introText?: string; outroText?: string; endLines?: string[];
-  /** Moves words and logos away from the approved spots. Left out = the approved look. */
+  /** Where the words and logos go. New reels send REEL_LAYOUT; left out = the spots used before Dec 23, 2026. */
   layout?: ReelLayout;
 }
 

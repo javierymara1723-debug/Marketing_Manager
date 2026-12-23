@@ -80,7 +80,7 @@ export function destinationsFor(platform: Platform): SafeDestination[] {
 
 export type ReelGroup = "captions" | "hook" | "logo" | "end";
 export const REEL_GROUPS = ["captions", "hook", "logo", "end"] as const;
-/** How far a group sits from its approved spot (shares of the frame), and its size (1 = approved). */
+/** How far a group sits from its first, Dec 3 spot (shares of the frame), and its size (1 = as designed). */
 export interface GroupMove { dx: number; dy: number; scale: number }
 export type ReelLayout = Partial<Record<ReelGroup, GroupMove>>;
 /** One stretch of frames with the item in one place: from, to (seconds), left, top, right, bottom (shares of the frame). */
@@ -103,6 +103,15 @@ export const GROUP_NAME: Record<ReelGroup, string> = { captions: "Subtitles and 
 const ZONE_NAME: Record<ZoneName, string> = {
   top: "too close to the top", bottom: "under the name and caption at the bottom", left: "too close to the left edge", right: "too close to the right edge",
   buttons: "under the buttons on the right",
+};
+
+/** Where every new reel puts its words and logos (George, Dec 23, 2026, from a sample he watched): clear of what Instagram
+ *  and Facebook cover, as a regular reel and as an ad. Subtitles sit mid-screen, above the buttons. Changing it changes what gets posted. */
+export const REEL_LAYOUT: Required<ReelLayout> = {
+  captions: { dx: 0, dy: -0.176, scale: 0.97 },
+  hook: { dx: 0, dy: 0.109, scale: 0.96 },
+  logo: { dx: -0.0866, dy: 0.0755, scale: 1 },
+  end: { dx: 0, dy: -0.067, scale: 1 },
 };
 
 // ------------------------------------------------------------------ the check

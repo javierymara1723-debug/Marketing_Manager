@@ -1,5 +1,5 @@
 // Safe areas for reels (George, Dec 22 2026). The fixture is what the video server measured on the words and
-// timing of a real Marva reel ("How a flat roof gets locked down"), at the approved spots.
+// timing of a real Marva reel ("How a flat roof gets locked down"), at the spots used before Dec 23.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -8,7 +8,7 @@ import { Studio } from "../src/domain/studio.ts";
 import { Pipeline } from "../src/pipeline.ts";
 import type { Platform } from "../src/domain/rules.ts";
 import {
-  checkLayout, destinationsFor, layoutOf, moveItems, reviewOf, needsSafeAreaOk, SAFE_PROFILES, suggestLayout, REEL_GROUPS,
+  checkLayout, destinationsFor, layoutOf, moveItems, reviewOf, needsSafeAreaOk, SAFE_PROFILES, suggestLayout, REEL_GROUPS, REEL_LAYOUT,
   type LayoutItem, type MeasuredLayout, type ReelLayout, type Run, type SafeDestination,
 } from "../src/domain/safeArea.ts";
 
@@ -178,4 +178,16 @@ test("moving the words makes this post's reel again: same voice, footage held, a
   const again = await h.pipeline.safeArea(h.id, "maria");
   assert.equal(again.review!.destination, "instagram_paid", "it stays an ad");
   assert.equal(again.review!.mediaRef, post.mediaRef);
+});
+
+test("George's rule: new reels are clear on Instagram and Facebook, as a regular reel and as an ad (Dec 23, 2026)", () => {
+  const items = moveItems(reel, REEL_LAYOUT);
+  for (const d of ["instagram_organic", "instagram_paid", "facebook_organic", "facebook_paid"] as const)
+    assert.deepEqual(checkLayout(items, P[d]).map((f) => f.message), [], d);
+  // Nothing sits on top of anything else while both are on screen.
+  for (const [i, a] of items.entries())
+    for (const b of items.slice(i + 1))
+      for (const r of a.runs)
+        for (const q of b.runs)
+          assert.ok(r[1] <= q[0] || q[1] <= r[0] || r[4] <= q[2] || q[4] <= r[2] || r[5] <= q[3] || q[5] <= r[3], `${a.element} "${a.text}" touches ${b.element} "${b.text}"`);
 });

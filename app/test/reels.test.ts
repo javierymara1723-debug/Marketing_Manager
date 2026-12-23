@@ -1,3 +1,4 @@
+import { REEL_LAYOUT } from "../src/domain/safeArea.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { estimateWords, parseWordLine, splitSentences, type Word } from "../src/integrations/vidiq.ts";
@@ -95,6 +96,8 @@ test("a reel: kit uploaded once, fresh music per reel, plan in the approved shap
   assert.equal(en!.shots.at(-1)!.motion, "pullout");
   assert.equal(en!.hook, "HOW A FLAT ROOF\nGETS LOCKED DOWN");
   assert.equal(en!.beatPeriod, 0.395);
+  // George's rule (Dec 23, 2026): new reels keep words and logos where Instagram and Facebook don't cover them.
+  assert.deepEqual([en!.layout, es!.layout], [REEL_LAYOUT, REEL_LAYOUT]);
   assert.equal(en!.hookUntil, 2.14);
   const usage = h.settings.get("clip_usage") as ClipUse[];
   assert.equal(usage.filter((u) => u.language === "en").length, en!.shots.length);

@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { Language } from "../domain/rules.ts";
 import { checkBody, isBlocking } from "../domain/rules.ts";
 import { applySpanishGlossary, SPANISH_GLOSSARY } from "../domain/glossary.ts";
+import { REEL_LAYOUT } from "../domain/safeArea.ts";
 import { hookStyleOf, type ReelRenderRecipe } from "../domain/reelRecipe.ts";
 import type { MediaItem } from "../domain/types.ts";
 import type { MarvaReelPlan, ShotMoment, SourceInfo } from "../integrations/renderer.ts";
@@ -489,6 +490,7 @@ export class ReelMaker {
         shots, cuts, words, hook: script.hook,
         hookUntil: Math.min(4, Math.max(1.5, words.find((w) => /[.!?]$/.test(w[2]))?.[1] ?? 3)),
         introText: "¡QUÉ DICE MI GENTE!", outroText: "¡PURO 956!", endLines: ["marvaroofing.com", "956-217-9989"],
+        layout: REEL_LAYOUT,
       };
       const jobId = await this.d.renderer.submit(plan).catch(async (err: Error) => {
         // The video server listens to the voice track and refuses a silent one. Forget that voice, so "Make it again" buys a new one.
