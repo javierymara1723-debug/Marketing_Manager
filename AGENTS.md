@@ -64,6 +64,8 @@ out showing metal deck from a commercial job, because clips were picked by file 
 
 - Metal deck is never a metal roof and never standing seam (`FOOTAGE_SYSTEM` in `app/src/ai/footage.ts`).
 - Autopilot uses only clips that were looked at and fit. Its metal reels use only standing seam clips.
+- Clips that show only tear-off, plywood or underlayment keep the roof system of their job folder. They are
+  never used as standing seam.
 - `Pipeline.prepareMedia` checks again when a reel is made, also for clips a person picked. It leaves out
   clips that don't match, and makes no reel when none match.
 - `app/src/server.ts` must pass a `footage` looker to `Pipeline` (tripwire test in `app/test/web.test.ts`).

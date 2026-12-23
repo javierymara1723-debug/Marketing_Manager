@@ -25,7 +25,7 @@ import type { ImageInput } from "./ai/claude.ts";
 import { sendApproved, syncStatuses, type MetricoolClient } from "./integrations/metricool.ts";
 import { EVICTED_KEY } from "./storage.ts";
 import type { FootageLooker } from "./ai/footage.ts";
-import { FOOTAGE_KEY, judgeFrames, LOOK_VERSION, matchClips, personLook, type Look } from "./domain/footage.ts";
+import { FOOTAGE_KEY, judgeFrames, LOOK_VERSION, matchClips, personLook, tally, type Look } from "./domain/footage.ts";
 
 export const MAX_SOURCE_BYTES = 1024 ** 3;
 export const MAX_REEL_SECONDS = 45;
@@ -201,7 +201,7 @@ export class Pipeline {
   private async looks(): Promise<Record<string, Look>> {
     // A failed read throws: saving over it would forget every clip and every label a person set.
     const all = ((await this.d.repo.getSetting(FOOTAGE_KEY)) ?? {}) as Record<string, Look>;
-    return Object.fromEntries(Object.entries(all).filter(([, l]) => l.v === LOOK_VERSION));
+    return Object.fromEntries(Object.entries(all).filter(([, l]) => l.v === LOOK_VERSION || l.by === "person"));
   }
 
   /** Saves one at a time, so two looks that finish together don't overwrite each other. */
@@ -232,11 +232,11 @@ export class Pipeline {
     const images = await this.framesOf(m, m.kind === "video" ? VIDEO_FRAMES : 1);
     if (!images.length) throw new Error("No picture could be read from this file.");
     const report = await this.d.footage!.look({ item: m, images });
-    const found = judgeFrames(report.frames, new Date().toISOString());
+    const found = judgeFrames(report.frames, new Date().toISOString(), m.roofSystem);
     // A label a person set while this was running stays.
     const look = await this.saveLook(m.id, (before) => (before?.by === "person" ? before : found));
     if (look.by === "person") return look;
-    this.log(`[footage] ${m.name}: ${look.system ?? "no roof"}${look.standingSeam ? " (standing seam)" : ""}${look.ok ? "" : `, not used in reels. ${look.why}`}`);
+    this.log(`[footage] ${m.name}: ${look.system ?? "no roof"}${look.standingSeam ? " (standing seam)" : ""}${look.ok ? "" : `, not used in reels. ${look.why}`} [labelled ${m.roofSystem ?? "nothing"}; ${tally(report.frames)}] ${report.description}`);
     // What the pictures show replaces the label guessed from the file and folder names.
     if (look.system && look.system !== m.roofSystem) await this.d.studio.setRoofSystem(m.id, look.system, "system");
     if (report.description && m.kind === "video") {

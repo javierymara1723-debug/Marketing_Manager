@@ -40,6 +40,20 @@ test("what each kind of clip may be used for", () => {
   assert.equal(judgeFrames([], AT).ok, false);
 });
 
+test("tear-off and underlayment keep the job's label, and are never standing seam", () => {
+  const prep = many("prep", 10);
+  const shingles = judgeFrames(prep, AT, "shingles");
+  assert.deepEqual([shingles.system, shingles.ok], ["shingles", true]);
+  assert.equal(judgeFrames(prep, AT, "metal").standingSeam, false);
+  assert.equal(judgeFrames(prep, AT, null).ok, false);
+  assert.equal(judgeFrames(prep, AT, "other").ok, false);
+  // The label never covers for footage that shows no roof work, or shows metal deck.
+  assert.equal(judgeFrames(many("none", 10), AT, "shingles").ok, false);
+  assert.equal(judgeFrames([...many("prep", 9), ...f("metal_deck")], AT, "metal").ok, false);
+  const early = judgeFrames([...many("standing_seam", 3), ...many("prep", 7)], AT, "metal");
+  assert.deepEqual([early.ok, early.standingSeam], [true, false]);
+});
+
 test("clips must fit each other and the words", () => {
   const looks = { a: judgeFrames(many("standing_seam", 10), AT), b: judgeFrames(many("exposed_metal", 10), AT), c: judgeFrames(many("shingles", 10), AT), d: judgeFrames(many("metal_deck", 10), AT) };
   const clips = ["a", "b", "c", "d", "new"].map((id) => ({ id, name: id, seconds: 10 }));
