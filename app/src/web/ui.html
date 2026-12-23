@@ -104,6 +104,18 @@
   @media (max-width:760px) { .review { grid-template-columns:1fr; } .phone { max-width:300px; margin:0 auto; } }
   .phone { background:#000; border-radius:22px; padding:8px; aspect-ratio:9/16; display:grid; place-items:center; color:#ddd; text-align:center; overflow:hidden; width:100%; }
   .phone.square { aspect-ratio:1; }
+  /* The video's exact frame, so the safe-area guides sit where they will on a phone. */
+  .stage { position:relative; width:100%; aspect-ratio:9/16; }
+  .stage video { position:absolute; inset:0; display:block; }
+  .guides { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; border-radius:16px; }
+  .safe { border:1px solid var(--line); border-radius:12px; padding:12px 14px; margin:12px 0; }
+  .safe .row { margin-top:8px; }
+  .safe .seg { display:inline-flex; border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  .safe .seg button { border:0; background:none; padding:8px 12px; font:inherit; font-size:15px; color:inherit; cursor:pointer; }
+  .safe .seg button[aria-pressed=true] { background:var(--ink); color:var(--bg); }
+  .safe ul { margin:6px 0 0; padding-left:20px; }
+  .safe .slide { display:grid; grid-template-columns:150px 1fr; gap:10px; align-items:center; margin-top:8px; font-size:15px; }
+  .safe input[type=range] { width:100%; }
   .phone video, .phone img { width:100%; height:100%; object-fit:contain; border-radius:16px; }
   .phone .wait { padding:20px; font-size:15px; }
   .phone .wait .dot.spin { width:34px; height:34px; border-width:3px; margin:0 auto 12px; display:block; border-color:#888; border-top-color:transparent; }
@@ -1041,7 +1053,7 @@ async function step2() {
 
 // Step 3: check each post during drafting and rendering
 const blocked = (p) => p.violations.some((v) => v.severity === "block");
-const postReady = (pr) => pr && pr.post.status === "ready_for_review" && pr.media.state === "done" && !blocked(pr.post);
+const postReady = (pr) => pr && pr.post.status === "ready_for_review" && pr.media.state === "done" && !blocked(pr.post) && !adOnHold(pr.post);
 const postState = (pr) => {
   if (!pr) return ["spin", "Loading"];
   const s = pr.post.status;
@@ -1051,6 +1063,7 @@ const postState = (pr) => {
   if (s === "needs_fix" || blocked(pr.post)) return ["bad", "Needs a fix"];
   if (pr.media.state === "failed") return ["bad", "Video failed"];
   if (pr.media.state !== "done") return ["spin", "Making video..."];
+  if (adOnHold(pr.post)) return ["bad", "Check the ad"];
   return ["ok", "Ready"];
 };
 async function loadProgress() {
@@ -1099,7 +1112,7 @@ function postEditor(pr, nextIdx) {
             try { await api("POST", `/api/posts/${p.id}/remake`); toast("Making the video again."); rerender(); } catch (x) { toast(x.message); e.target.disabled = false; }
           } }, "Make it again"))
       : media.state !== "done" ? $("div", { class: "wait" }, $("span", { class: "dot spin" }), isVideo ? "Making your video (voice, music, editing)... about 3 minutes" : "Getting the photo ready...")
-      : isVideo ? $("video", { src: `/api/posts/${p.id}/preview`, controls: true, playsinline: true, preload: "metadata" })
+      : isVideo ? $("div", { class: "stage" }, $("video", { src: `/api/posts/${p.id}/preview?v=${encodeURIComponent(p.mediaRef)}`, controls: true, playsinline: true, preload: "metadata" }))
       : $("img", { src: `/api/posts/${p.id}/preview`, alt: "Photo for this post" }));
   const title = $("div", { class: "row" }, mark(p.platform, 32), $("h2", {}, `${platformName(p.platform)} · ${LANGS[p.language]}`));
   if (p.status === "drafting") return $("div", { class: "card review" }, phone, $("div", {}, title, $("p", { class: "muted" }, "The words show up here in a moment.")));
@@ -1124,6 +1137,8 @@ function postEditor(pr, nextIdx) {
     try { await api("POST", `/api/posts/${p.id}/reject`, { reason }); rerender(); } catch (x) { toast(x.message); }
   } }, "Remove this post");
   // A finished reel the person doesn't like: back to step 1 to add clips; every post sharing it gets the new one.
+  const safe = p.mediaRef?.startsWith("job:") && media.state === "done" && editable && ["facebook_reel", "instagram_reel", "tiktok_video", "youtube_short"].includes(p.platform)
+    && safeAreaCard(p, phone.querySelector(".stage"));
   const redo = isVideo && media.state === "done" && editable && p.mediaRef?.startsWith("job:") && $("div", { class: "row", style: "margin:8px 0" },
     $("button", { class: "btn", onclick: () => {
       w.redo = w.postIds.filter((id) => w.progress[id]?.post.mediaRef === p.mediaRef);
@@ -1137,6 +1152,7 @@ function postEditor(pr, nextIdx) {
       blocks.length > 0 && $("div", { class: "problems block" }, $("strong", {}, "Fix this before it can post:"), $("ul", {}, blocks.map((v) => $("li", {}, v.message)))),
       warns.length > 0 && $("div", { class: "problems warn" }, $("strong", {}, "Double-check:"), $("ul", {}, warns.map((v) => $("li", {}, v.message)))),
       !p.violations.length && $("div", { class: "good" }, "✓ Follows the posting rules"),
+      safe,
       vid && $("div", { style: "margin:12px 0" }, $("strong", {}, "On-screen hook"), $("span", { class: "muted small" }, " (big text in the first seconds)"), hook),
       (p.platform === "facebook_story" || p.platform === "instagram_story") ? $("p", { class: "muted" }, "Stories post the video only, with no text.") : [$("strong", {}, "Caption"), text,
         $("div", { class: "row", style: "margin-top:10px" }, $("span", { class: "muted small" }, "Hashtag #"), tag, save)],
@@ -1144,6 +1160,119 @@ function postEditor(pr, nextIdx) {
       $("div", { class: "row", style: "margin-top:16px" },
         nextIdx > 0 && $("button", { class: "btn", onclick: () => { w.active = nextIdx; rerender(); } }, "Next post →"),
         $("span", { style: "flex:1" }), remove)));
+}
+// ---------------------------------------------------------------- safe areas: what the app covers on the finished reel
+// Drawn over the preview only. Nothing here is ever part of the video file.
+const adOnHold = (p) => { const s = p.safeArea; return !!s && s.destination.endsWith("_paid") && !(s.mediaRef === p.mediaRef && (s.state === "clear" || s.override)); };
+const clockOf = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+S.safe = S.safe || { on: true, eyes: false };
+
+function drawGuides(svg, view, items, covered, t) {
+  const NS = "http://www.w3.org/2000/svg";
+  const add = (tag, a, text) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(a)) e.setAttribute(k, v); if (text) e.textContent = text; svg.append(e); };
+  svg.replaceChildren();
+  if (S.safe.on) {
+    // One shape, so places where two areas meet are not darker.
+    const d = view.profile.zones.map((z) => `M${z.x0 * 1080} ${z.y0 * 1920}H${z.x1 * 1080}V${z.y1 * 1920}H${z.x0 * 1080}Z`).join("");
+    add("path", { d, fill: "#e11d48", "fill-opacity": .3 });
+    if (view.profile.paid) {
+      add("rect", { x: 65, y: 1560, width: 700, height: 96, rx: 16, fill: "#fff", "fill-opacity": .85 });
+      add("text", { x: 415, y: 1624, "text-anchor": "middle", "font-size": 44, "font-weight": 600, fill: "#111" }, "Call now");
+    }
+    for (const [i, icon] of ["♡", "💬", "↗", "⋯"].entries()) add("text", { x: 985, y: (view.profile.paid ? 1330 : 1130) + i * 130, "text-anchor": "middle", "font-size": 76, fill: "#fff" }, icon);
+    add("circle", { cx: 105, cy: 1690, r: 38, fill: "#fff", "fill-opacity": .85 });
+    add("text", { x: 165, y: 1706, "font-size": 42, "font-weight": 600, fill: "#fff" }, "marvaroofing");
+    add("text", { x: 65, y: 1786, "font-size": 38, fill: "#fff" }, "Your caption shows here... more");
+    // What is on screen right now: red when any part of it is ever covered.
+    for (const it of items) {
+      const run = it.runs.find((r) => t >= r[0] && t < r[1]);
+      if (!run) continue;
+      const bad = covered.some((f) => f.element === it.element && f.times.some(([a, b]) => t >= a && t < b));
+      add("rect", { x: run[2] * 1080, y: run[3] * 1920, width: (run[4] - run[2]) * 1080, height: (run[5] - run[3]) * 1920, fill: "none", stroke: bad ? "#ff2d55" : "#2ab00b", "stroke-width": 8 });
+    }
+  }
+  if (S.safe.eyes) {
+    add("line", { x1: 0, x2: 1080, y1: 640, y2: 640, stroke: "#ffd60a", "stroke-width": 6, "stroke-dasharray": "28 18" });
+    add("text", { x: 30, y: 620, "font-size": 40, "font-weight": 600, fill: "#ffd60a" }, "Eyes near this line");
+  }
+}
+
+function safeAreaCard(p, stage) {
+  const box = $("div", { class: "safe" }, $("strong", {}, "What the app covers"), $("p", { class: "muted small" }, "Measuring where the words and logo are..."));
+  const url = `/api/posts/${p.id}/safe-area`;
+  const video = stage.querySelector("video");
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 1080 1920"); svg.setAttribute("class", "guides"); svg.setAttribute("aria-hidden", "true");
+  stage.append(svg);
+  let view = null, items = [], findings = [];
+  const draw = () => { if (view) drawGuides(svg, view, items, findings, video.currentTime); };
+  const loop = () => { if (!svg.isConnected || video.paused) return draw(); draw(); requestAnimationFrame(loop); };
+  video.addEventListener("play", loop); video.addEventListener("seeked", draw); video.addEventListener("loadeddata", draw);
+  const jump = (t) => { video.pause(); video.currentTime = t + 0.02; };
+  const load = async (change) => {
+    try {
+      const v = await api("POST", url, change);
+      const held = adOnHold(p);
+      p.safeArea = v.review;
+      // The tab and the Next button depend on this check, so draw the step again when the answer changes.
+      if (change?.destination || change?.reason || adOnHold(p) !== held) return rerender();
+      view = v; items = v.items; findings = v.review?.findings ?? []; paint(); draw();
+    } catch (x) { box.replaceChildren($("strong", {}, "What the app covers"), $("p", { class: "muted small" }, x.message)); }
+  };
+  const list = () => $("ul", {}, findings.map((f) => $("li", {}, f.message, " ", $("button", { class: "link", onclick: () => jump(f.times[0][0]) }, `See ${clockOf(f.times[0][0])}`))));
+  const makeAgain = async (e, layout) => {
+    e.target.disabled = true;
+    try { await api("POST", url + "/move", { layout }); toast("Making this video again with the words moved. Same voice, no new credits."); rerender(); }
+    catch (x) { toast(x.message); e.target.disabled = false; }
+  };
+  function paint() {
+    const r = view.review, ad = view.profile.paid;
+    const status = r.state === "not_checked" ? $("div", { class: "problems warn" }, "The Studio couldn't measure this video. Watch it with the guides on and check it yourself.")
+      : r.state === "clear" ? $("div", { class: "good" }, `✓ Words and logo are clear on ${view.profile.label}`)
+      : $("div", { class: "problems " + (ad && !r.override ? "block" : "warn") }, $("strong", {}, ad ? "Covered or cut off in an ad:" : "The app may cover this:"), list());
+    const check = (key, label) => $("label", { class: "small" }, $("input", { type: "checkbox", checked: S.safe[key], onchange: (e) => { S.safe[key] = e.target.checked; draw(); } }), " " + label);
+    const reason = $("input", { class: "wide", type: "text", maxlength: "300", "aria-label": "Why it's fine like this", placeholder: "Why it's fine like this" });
+    box.replaceChildren(...[
+      $("strong", {}, "What the app covers"),
+      view.destinations.length > 1 && $("div", { class: "row" }, $("span", { class: "small" }, "Where will it play?"),
+        $("span", { class: "seg" }, view.destinations.map((d) => $("button", { "aria-pressed": String(d.id === r.destination), onclick: () => load({ destination: d.id }) }, d.paid ? "As an ad" : "Regular reel")))),
+      status,
+      r.override && $("p", { class: "small" }, `Kept like this by ${r.override.by}, ${fmtWhen(r.override.at)}: "${r.override.reason}"`),
+      view.canMove && view.suggested && $("div", { class: "row" }, $("button", { class: "btn", onclick: (e) => makeAgain(e, view.suggested) }, "Move it for me"),
+        $("span", { class: "muted small" }, view.suggestedClears ? "Makes this one video again, about 3 minutes. Same voice, no new credits." : "Gets most of it clear. Check it again after.")),
+      view.needsOk && $("div", { class: "row" }, reason, $("button", { class: "btn", onclick: () => reason.value.trim().length < 3 ? toast("Write a few words about why it's fine.") : load({ reason: reason.value.trim() }) }, "Keep it like this")),
+      $("div", { class: "row" }, check("on", "Show covered areas"), check("eyes", "Show eye line")),
+      view.canMove && moveCard(),
+      $("p", { class: "muted small" }, `${view.profile.source} Checked ${view.profile.checkedOn}. The guides are not in the video. The Studio doesn't look for faces or roof details, so make sure the words don't hide them.`),
+    ].filter(Boolean));
+  }
+  // Move things by hand: the boxes move on the preview, and the video is made again only when asked.
+  function moveCard() {
+    const layout = structuredClone(view.layout);
+    let last = 0;
+    const attempt = async () => {
+      const n = ++last;
+      try {
+        const t = await api("POST", url + "/try", { layout });
+        if (n !== last) return;
+        items = t.items; findings = t.findings; S.safe.on = true; draw();
+        result.replaceChildren(findings.length ? list() : $("span", {}, "✓ Everything is clear here."));
+        go.style.display = "";
+      } catch (x) { toast(x.message); }
+    };
+    const slide = (g, key, label) => {
+      const at = layout[g][key] * 100;
+      return $("label", { class: "slide" }, label, $("input", { type: "range", min: Math.min(-40, Math.floor(at)), max: Math.max(40, Math.ceil(at)), step: "0.5", value: at, "aria-label": label,
+        onchange: (e) => { layout[g][key] = Number(e.target.value) / 100; attempt(); } }));
+    };
+    const result = $("div", { class: "small" });
+    const go = $("button", { class: "btn", style: "display:none;margin-top:8px", onclick: (e) => makeAgain(e, layout) }, "Make the video like this");
+    return $("details", { class: "final" }, $("summary", {}, "Move things myself"),
+      slide("captions", "dy", "Subtitles, up or down"), slide("hook", "dy", "Opening words, up or down"),
+      slide("logo", "dy", "Corner logo, up or down"), slide("logo", "dx", "Corner logo, left or right"), slide("end", "dy", "Closing card, up or down"), result, go);
+  }
+  load();
+  return box;
 }
 const PLATFORM_IS_VIDEO = (id) => VIDEO_PLATFORMS.includes(id);
 

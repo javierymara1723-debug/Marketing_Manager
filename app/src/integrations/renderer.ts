@@ -4,6 +4,7 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 import type { ImageInput } from "../ai/claude.ts";
 import type { Inspection } from "../domain/mediaQuality.ts";
 import type { StorageReport } from "../domain/storage.ts";
+import type { MeasuredLayout, ReelLayout } from "../domain/safeArea.ts";
 
 export interface RendererConfig {
   baseUrl: string;
@@ -45,6 +46,8 @@ export interface MarvaReelPlan {
   hook: string;
   hookUntil?: number;
   introText?: string; outroText?: string; endLines?: string[];
+  /** Moves words and logos away from the approved spots. Left out = the approved look. */
+  layout?: ReelLayout;
 }
 
 export const sha256hex = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
@@ -142,6 +145,20 @@ export class RendererClient {
   job(jobId: string) {
     return this.call<RenderJob>("GET", `/jobs/${encodeURIComponent(jobId)}`);
   }
+  /** Where every word and logo of a finished reel is, frame by frame. Null when it can't be measured (older video server, or not a Marva reel). */
+  async layout(jobId: string): Promise<MeasuredLayout | null> {
+    try {
+      return (await this.call<{ layout: MeasuredLayout | null }>("GET", `/jobs/${encodeURIComponent(jobId)}/layout`, undefined, 120_000)).layout;
+    } catch (err) {
+      if (err instanceof RendererError && err.message === "not found") return null;
+      throw err;
+    }
+  }
+  /** The same finished reel with its words and logos in other places: a new render job, no new voice or footage. */
+  relayout(jobId: string, layout: ReelLayout) {
+    return this.call<{ jobId: string }>("POST", `/jobs/${encodeURIComponent(jobId)}/relayout`, { layout }).then((d) => d.jobId);
+  }
+
   /** Makes the finished media of an approved post public: "job:<id>" or "source:<id>". */
   /** fit "instagram": photos are centre-cropped to a shape Instagram accepts (4:5 to 1.91:1). */
   publishRef(mediaRef: string, fit?: "instagram") {

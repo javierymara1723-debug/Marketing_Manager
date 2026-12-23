@@ -553,6 +553,17 @@ export class ReelMaker {
     }
   }
 
+  /** The same reel was made again with its words moved: the new video holds the same footage. */
+  async copyUse(from: string, to: string): Promise<void> {
+    const unlock = await this.lock();
+    try {
+      const all = await this.liveUsage();
+      await this.d.settings.set(USAGE_KEY, [...all, ...all.filter((u) => u.job === from).map((u) => ({ ...u, job: to, pending: true, at: this.now().toISOString() }))]);
+    } finally {
+      unlock();
+    }
+  }
+
   /** The reel failed or was replaced: its footage is free again. */
   async release(jobId: string): Promise<void> {
     const unlock = await this.lock();

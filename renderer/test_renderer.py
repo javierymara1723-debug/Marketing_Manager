@@ -277,6 +277,73 @@ class RendererTest(unittest.TestCase):
                             "-of", "csv=p=0", str(self.r.render_path(data["jobId"]))], capture_output=True, text=True)
         self.assertAlmostEqual(float(a.stdout.strip()), info["duration"], delta=0.3)  # audio not sped up
 
+    def _ink_on(self, jid, frame):
+        """Box of the pure white and black pixels on one frame of the finished video, in pixels."""
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(self.r.render_path(jid)), "-vf", f"select=eq(n\\,{frame}),format=gray",
+                              "-frames:v", "1", "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
+        import numpy as np
+        g = np.frombuffer(raw, dtype=np.uint8).reshape(R.H, R.W)
+        ys, xs = np.where((g > 225) | (g < 30))
+        return [int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1]
+
+    def test_measured_layout_matches_the_finished_video(self):
+        """The boxes the Studio checks are where the words and logos really are in the rendered file, also after a move."""
+        run = lambda *a: subprocess.run(["ffmpeg", "-loglevel", "error", "-y", *a], check=True)  # noqa: E731
+        ids = {}
+        for name, src, secs in (("intro", "sine=300", 1.5), ("outro", "sine=500", 1.2), ("voice", "sine=700", 5), ("music", "sine=200", 20),
+                                ("clip", "color=c=gray:s=1080x1920:r=30", 4)):
+            f = self.tmp / f"plain-{name}.{'mp4' if name == 'clip' else 'wav'}"
+            run("-f", "lavfi", "-i", src, "-t", str(secs), str(f))
+            ids[name] = self.c.upload(f)[1]["sourceId"]
+        logo = self.tmp / "white.png"
+        run("-f", "lavfi", "-i", "color=c=white:size=300x300", "-frames:v", "1", str(logo))
+        ids["logo"] = self.c.upload(logo)[1]["sourceId"]
+        plan = {"kind": "marva_reel", **{f"{k}SourceId": ids[k] for k in ("intro", "outro", "voice", "music", "logo")},
+                "beatPeriod": 0.5, "cuts": [2.5], "shots": [{"sourceId": ids["clip"], "start": 0, "motion": "pushin"}] * 4,
+                "words": [[0.2, 0.6, "GETS"], [0.6, 1.0, "LOCKED"], [1.0, 1.6, "DOWN."], [3.0, 3.6, "CALL"], [3.6, 4.4, "MARVA"]],
+                "hook": "HOW A ROOF\nWORKS", "hookUntil": 1.8}
+        status, data = self.c.req("POST", "/jobs", json.dumps(plan).encode())
+        self.assertEqual(status, 202, data)
+        self.assertEqual(self.c.req("GET", f"/jobs/{data['jobId']}/layout"), (200, {"layout": None}))  # not finished yet
+        while self.r.run_one():
+            pass
+        first = data["jobId"]
+        for bad in ({"sticker": {"dy": 0.1}}, {"logo": {"dy": 2}}, {"logo": {"scale": 3}}, {"logo": "up"}):
+            self.assertEqual(self.c.req("POST", f"/jobs/{first}/relayout", json.dumps({"layout": bad}).encode())[0], 422, bad)
+        moves = {"captions": {"dy": -0.07}, "logo": {"dx": -0.03, "dy": 0.07, "scale": 0.8}, "hook": {"dy": 0.1}, "end": {"dy": -0.06, "scale": 0.9}}
+        status, data = self.c.req("POST", f"/jobs/{first}/relayout", json.dumps({"layout": moves}).encode())
+        self.assertEqual(status, 202, data)
+        while self.r.run_one():
+            pass
+        boxes = {}
+        for jid in (first, data["jobId"]):
+            self.assertEqual(self.c.req("GET", f"/jobs/{jid}")[1]["status"], "done")
+            layout = self.c.req("GET", f"/jobs/{jid}/layout")[1]["layout"]
+            boxes[jid] = {(i["element"], i["text"]): i["runs"][-1][2:] for i in layout["items"]}
+            self.assertEqual([i["text"] for i in layout["items"] if i["element"] == "caption"], ["GETS LOCKED DOWN.", "CALL MARVA"])
+            # Intro, pop-in, first caption, second caption, logo dropping in, end card.
+            for t in (0.0, 0.1, 1.0, 2.9, 5.2, 7.0, 7.6):
+                frame = round(t * R.FPS)
+                at = [r[2:] for i in layout["items"] for r in i["runs"] if r[0] - 0.001 <= frame / R.FPS < r[1] - 0.001]
+                if not at:
+                    continue
+                want = [min(b[0] for b in at) * R.W, min(b[1] for b in at) * R.H, max(b[2] for b in at) * R.W, max(b[3] for b in at) * R.H]
+                got = self._ink_on(jid, frame)
+                for a, b in zip(want, got):
+                    self.assertAlmostEqual(a, b, delta=9, msg=f"{t}s wanted {want} got {got}")
+        old, new = boxes[first], boxes[data["jobId"]]
+        self.assertAlmostEqual(new[("caption", "CALL MARVA")][3], old[("caption", "CALL MARVA")][3] - 0.07, delta=0.002)
+        self.assertAlmostEqual(new[("logo", "Marva logo")][1], old[("logo", "Marva logo")][1] + 0.07, delta=0.002)
+        self.assertAlmostEqual(new[("logo", "Marva logo")][2], old[("logo", "Marva logo")][2] - 0.03, delta=0.002)
+        # Jumping to a moment in the preview asks for part of the file.
+        path = f"/jobs/{first}/preview"
+        whole = self.r.render_path(first).read_bytes()
+        ts, nonce = str(int(time.time())), secrets.token_hex(8)
+        rq = urllib.request.Request(self.c.base + path, headers={
+            "Range": "bytes=100-299", "X-Marva-Time": ts, "X-Marva-Nonce": nonce, "X-Marva-Signature": R.sign(SECRET.encode(), "GET", path, ts, nonce, b"")})
+        with urllib.request.urlopen(rq) as res:
+            self.assertEqual((res.status, res.headers["Content-Range"], res.read()), (206, f"bytes 100-299/{len(whole)}", whole[100:300]))
+
     def test_marva_story_is_made_of_photos(self):
         # George, Dec 14 2026: stories are made of photos (not video), very animated, close-ups,
         # and they have a voice over like reels ("they are just not that good without it").

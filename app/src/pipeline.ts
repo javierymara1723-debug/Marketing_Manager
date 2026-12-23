@@ -3,7 +3,7 @@
 // every item in a visible status that the next tick can pick up again.
 import { STORY_ANGLE } from "./domain/stories.ts";
 import type { Repository } from "./db/repository.ts";
-import { RuleError, type Studio } from "./domain/studio.ts";
+import { NotFoundError, RuleError, type Studio } from "./domain/studio.ts";
 import type { MediaItem, Post } from "./domain/types.ts";
 import { hookStyleOf, isSilentReel, reelPostingSlot, SILENT_REEL, type ReelRenderRecipe } from "./domain/reelRecipe.ts";
 import { PLATFORM_INFO, youtubeTitle, type Language, type Platform } from "./domain/rules.ts";
@@ -21,6 +21,10 @@ import { DEFAULT_REEL_RULES, REEL_RULES_KEY, readReelRules, type ReelRules } fro
 import { createHash } from "node:crypto";
 import type { DriveFile } from "./integrations/drive.ts";
 import type { ClipPlan, RenderJob, SourceInfo } from "./integrations/renderer.ts";
+import {
+  checkLayout, defaultDestination, destinationsFor, layoutOf, moveItems, needsSafeAreaOk, reviewOf, SAFE_AREA_HOLD, SAFE_PROFILES, suggestLayout,
+  type MeasuredLayout, type ReelLayout, type SafeAreaReview, type SafeDestination,
+} from "./domain/safeArea.ts";
 import type { ImageInput } from "./ai/claude.ts";
 import { sendApproved, syncStatuses, type MetricoolClient } from "./integrations/metricool.ts";
 import { EVICTED_KEY } from "./storage.ts";
@@ -72,6 +76,9 @@ export interface PipelineDeps {
     ready?(): Promise<boolean>;
     /** Quality and already-edited measures (Dec 6 renderer); null when the video server is older. */
     inspect?(sourceId: string): Promise<Inspection | null>;
+    /** Where a finished reel's words and logos are (Dec 23 renderer); null when it can't say. */
+    layout?(jobId: string): Promise<MeasuredLayout | null>;
+    relayout?(jobId: string, layout: ReelLayout): Promise<string>;
   };
   judge: MediaJudge;
   /**
@@ -92,6 +99,7 @@ export interface PipelineDeps {
     }): Promise<string>;
     commit?(jobId: string): Promise<void>;
     release?(jobId: string): Promise<void>;
+    copyUse?(from: string, to: string): Promise<void>;
     footage?(media: MediaItem[], language: Language, liveJobs?: Set<string>): Promise<{ detail: string }>;
   };
   /** vidIQ title scoring for YouTube Shorts at send time. Without it, Shorts keep the AI-written title. */
@@ -897,10 +905,84 @@ export class Pipeline {
       const job = await this.d.renderer.job(post.mediaRef.slice(4));
       if (job.status !== "done") throw new Error(job.status === "failed" ? `The video failed to render: ${job.error}` : "The video is still rendering.");
       durationSeconds = job.duration;
+      // What the app would cover goes on the record of every reel, also when nobody opened the check. Only an ad
+      // waits for a person: Autopilot makes regular reels, and those are never held for a warning.
+      const review = await this.recordSafeArea(post, actor).catch((err) => (this.log(`safe area ${postId}: ${(err as Error).message}`), post.safeArea ?? null));
+      if (needsSafeAreaOk(review)) throw new RuleError(SAFE_AREA_HOLD);
     }
     await this.d.studio.approve(postId, actor, scheduledFor, durationSeconds);
     if (post.mediaRef?.startsWith("job:")) await this.d.reels?.commit?.(post.mediaRef.slice(4)).catch((e) => this.log(`clip usage: ${(e as Error).message}`));
     return (await this.d.repo.getPost(postId))!;
+  }
+
+  // ---------------------------------------------------------------- safe areas (George, Dec 22 2026)
+
+  private async measured(post: Post): Promise<MeasuredLayout | null> {
+    return (await this.d.renderer.layout?.(post.mediaRef!.slice(4)).catch((err) => (this.log(`safe area ${post.id}: ${(err as Error).message}`), null))) ?? null;
+  }
+
+  /** Checks the reel for its chosen destination and saves the result on the post. Null when the post has no reel this covers. */
+  private async recordSafeArea(post: Post, actor: string, change: { destination?: SafeDestination; reason?: string } = {}, m?: MeasuredLayout | null): Promise<SafeAreaReview | null> {
+    const own = defaultDestination(post.platform);
+    if (!own || !post.mediaRef?.startsWith("job:")) return null;
+    const destination = change.destination ?? post.safeArea?.destination ?? own;
+    const kept = post.safeArea;
+    // The same video, destination and numbers give the same answer: nothing new to save.
+    if (!change.reason && kept && kept.state !== "not_checked" && kept.mediaRef === post.mediaRef && kept.destination === destination
+      && kept.profileVersion === SAFE_PROFILES[destination].version) return kept;
+    const at = new Date().toISOString();
+    const review = reviewOf(m === undefined ? await this.measured(post) : m, destination, post.mediaRef, at, kept);
+    if (change.reason) review.override = { by: actor, at, reason: change.reason };
+    await this.d.studio.setSafeArea(post.id, review, actor);
+    return review;
+  }
+
+  private async reelPost(postId: string): Promise<Post> {
+    const post = await this.d.repo.getPost(postId);
+    if (!post) throw new NotFoundError("Post");
+    if (!defaultDestination(post.platform) || !post.mediaRef?.startsWith("job:")) throw new RuleError("Safe areas are for reels.");
+    if ((await this.d.renderer.job(post.mediaRef.slice(4))).status !== "done") throw new RuleError("The video is still being made.");
+    return post;
+  }
+
+  /** Everything the check page shows. Choosing a destination checks again; a reason keeps the reel as it is on purpose. */
+  async safeArea(postId: string, actor: string, change: { destination?: SafeDestination; reason?: string } = {}) {
+    const post = await this.reelPost(postId);
+    if (change.destination && !destinationsFor(post.platform).includes(change.destination)) throw new RuleError("This post doesn't go there.");
+    const m = await this.measured(post);
+    const editable = ["needs_fix", "ready_for_review"].includes(post.status);
+    if (!editable && (change.destination || change.reason)) throw new RuleError("The safe-area check can't change after approval.");
+    const review = editable ? (await this.recordSafeArea(post, actor, change, m))! : post.safeArea ?? null;
+    const profile = SAFE_PROFILES[review?.destination ?? defaultDestination(post.platform)!];
+    const suggested = m && review?.state === "warnings" ? suggestLayout(m, profile) : null;
+    return {
+      review, profile, needsOk: needsSafeAreaOk(review), canMove: editable && !!this.d.renderer.relayout && !!m,
+      destinations: destinationsFor(post.platform).map((id) => ({ id, label: SAFE_PROFILES[id].label, paid: SAFE_PROFILES[id].paid })),
+      items: m?.items ?? [], layout: m ? layoutOf(m) : null, suggested,
+      suggestedClears: !!suggested && !checkLayout(moveItems(m!, suggested), profile).length,
+    };
+  }
+
+  /** What a move would look like, before making the video again. Saves nothing. */
+  async tryLayout(postId: string, layout: ReelLayout) {
+    const post = await this.reelPost(postId);
+    const m = await this.measured(post);
+    if (!m) throw new RuleError("The video server can't measure this reel, so its words can't be moved here.");
+    const items = moveItems(m, layout);
+    return { items, findings: checkLayout(items, SAFE_PROFILES[post.safeArea?.destination ?? defaultDestination(post.platform)!]) };
+  }
+
+  /** Makes this post's reel again with its words and logos moved. Same shots, voice and music; only this post changes. */
+  async moveReel(postId: string, layout: ReelLayout, actor: string): Promise<Post> {
+    const post = await this.reelPost(postId);
+    if (!["needs_fix", "ready_for_review"].includes(post.status)) throw new RuleError("Media can't change after approval.");
+    if (!this.d.renderer.relayout) throw new RuleError("The video server can't move words yet.");
+    const old = post.mediaRef!.slice(4);
+    const jobId = await this.d.renderer.relayout(old, layout);
+    this.madeJobs.set(jobId, Date.now());
+    await this.d.reels?.copyUse?.(old, jobId);
+    this.log(`post ${postId}: ${actor} moved the reel's words and logos (${old} -> ${jobId})`);
+    return this.d.studio.setMediaRef(postId, `job:${jobId}`, post.reelRecipe ?? null);
   }
 
   send(postId: string) {
