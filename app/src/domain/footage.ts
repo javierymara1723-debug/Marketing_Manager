@@ -7,8 +7,8 @@ export interface FrameLook { subject: FrameSubject; clear: boolean }
 /** Media id -> Look. */
 export const FOOTAGE_KEY = "footage_looks";
 /** Raise it when the rules or the prompt change, so every clip is looked at again. */
-export const LOOK_VERSION = 1;
-/** Share of a clip's frames that must clearly show its roof: a reel may use any section of it. */
+export const LOOK_VERSION = 2;
+/** Share of a clip's frames that must clearly show its roof or the work on it: a reel may use any section of it. */
 export const MIN_SUBJECT_SHARE = 0.5;
 
 export interface Look {
@@ -37,12 +37,21 @@ const NAME: Partial<Record<FrameSubject, string>> = {
 /** Work on a flat or TPO roof shows its deck and base layers: those frames belong to the same job. */
 const COMMERCIAL = new Set<FrameSubject>(["metal_deck", "flat", "tpo"]);
 
-/** Turns the frame reports of one clip (or photo) into what it may be used for. */
-export function judgeFrames(frames: FrameLook[], at: string): Look {
+/**
+ * Turns the frame reports of one clip (or photo) into what it may be used for.
+ * Tear-off, plywood and underlayment look the same under any roof, so a clip that shows only that work keeps
+ * the label of its job folder. It never counts as standing seam.
+ */
+export function judgeFrames(frames: FrameLook[], at: string, label: string | null = null): Look {
   const count = new Map<FrameSubject, number>();
   for (const f of frames) if (f.clear && SYSTEM[f.subject]) count.set(f.subject, (count.get(f.subject) ?? 0) + 1);
   const seen = [...count.keys()];
   const base = { v: LOOK_VERSION, at, standingSeam: false, ok: false };
+  const prep = frames.filter((f) => f.clear && f.subject === "prep").length;
+  if (!seen.length && prep && prep / frames.length >= MIN_SUBJECT_SHARE)
+    return label && label !== "other"
+      ? { ...base, system: label, ok: true, why: null }
+      : { ...base, system: null, why: "It shows roof work, but not which kind of roof. Set its roof system in the Photo library." };
   if (!seen.length) return { ...base, system: null, why: "It never clearly shows a roof (too dark, too far, or something else in the picture)." };
   const list = seen.map((s) => NAME[s]).join(" and ");
   let subject: FrameSubject;
@@ -53,9 +62,17 @@ export function judgeFrames(frames: FrameLook[], at: string): Look {
   const system = SYSTEM[subject]!;
   if (subject === "metal_deck") return { ...base, system, why: "It shows metal deck from a commercial job, which is not a metal roof." };
   const showing = [...count.values()].reduce((a, b) => a + b, 0);
-  if (showing / frames.length < MIN_SUBJECT_SHARE)
-    return { ...base, system, why: `Only ${showing} of ${frames.length} moments clearly show the roof (${list}).` };
-  return { ...base, system, standingSeam: subject === "standing_seam", ok: true, why: null };
+  if ((showing + prep) / frames.length < MIN_SUBJECT_SHARE)
+    return { ...base, system, why: `Only ${showing + prep} of ${frames.length} moments clearly show the roof (${list}).` };
+  // Standing seam must be what the clip mostly shows, not only the underlayment before it.
+  return { ...base, system, standingSeam: subject === "standing_seam" && showing / frames.length >= MIN_SUBJECT_SHARE, ok: true, why: null };
+}
+
+/** "standing_seam 6, prep 3, unclear 1", for the log. */
+export function tally(frames: FrameLook[]): string {
+  const n = new Map<string, number>();
+  for (const f of frames) { const k = f.clear || f.subject === "none" ? f.subject : `unclear ${f.subject}`; n.set(k, (n.get(k) ?? 0) + 1); }
+  return [...n].sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(", ");
 }
 
 /** A person's label wins over the look. Only the look can say a clip is standing seam. */
