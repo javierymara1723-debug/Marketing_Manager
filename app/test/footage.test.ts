@@ -83,7 +83,7 @@ test("Autopilot stock: only clips that were looked at and fit; metal means stand
 });
 
 test("the voice may not say standing seam over other footage", async () => {
-  const script = "This standing seam roof keeps water out for years. Our crew sets each panel by hand and checks every edge. Ask your roofer how the panels are held down. Comment ROOF for a free inspection.";
+  const script = "This standing seam roof keeps water out for years. Our crew sets each panel by hand and checks every edge. Ask your roofer how the panels are held down. Call us for a free inspection.";
   const writer = { script: async () => ({ hook: "METAL ROOF", script }) };
   const req = { language: "en" as const, facts: [], caption: "", hook: "", guide: "" };
   await assert.rejects(writeScript(writer, { ...req, standingSeam: false }), /not standing seam/);

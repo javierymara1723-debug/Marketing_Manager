@@ -126,7 +126,7 @@ export function assertSendable(post: Post) {
   }).filter((v) => v.severity === "block");
   // "job:" is a finished reel, "source:" a photo (see Post.mediaRef).
   const kind = post.mediaRef?.startsWith("job:") ? "video" : post.mediaRef?.startsWith("source:") ? "photo" : null;
-  problems.push(...checkPlatformMedia(post.platform, { kind }).filter((v) => v.severity === "block"));
+  problems.push(...checkPlatformMedia(post.platform, { kind, seconds: kind === "video" ? post.reelRecipe?.durationSeconds : null }).filter((v) => v.severity === "block"));
   if (problems.length) throw new Error(`Not sent. Platform rules: ${problems.map((v) => v.message).join(" ")}`);
 }
 

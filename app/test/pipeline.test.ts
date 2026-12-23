@@ -64,7 +64,7 @@ test("end to end: Drive file -> selected -> reel + photo post -> approval -> Met
   assert.equal(reel!.status, "ready_for_review");
   assert.match(reel!.mediaRef!, /^job:/);
   assert.deepEqual(h.plans[0]!.clips, [{ sourceId: video.sourceId, start: 6, end: 14 }]);
-  assert.equal(h.plans[0]!.captions[1]!.text, "Comenta TECHO para una inspección gratis");
+  assert.equal(h.plans[0]!.captions[1]!.text, "Llámanos para una inspección gratis");
 
   await assert.rejects(h.pipeline.approveAndSend(reel!.id, "george", null), /still rendering/);
   h.jobs.set(reel!.mediaRef!.slice(4), "done");

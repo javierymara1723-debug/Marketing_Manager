@@ -111,3 +111,13 @@ test("approval refuses a reused caption, too many posts in a day, and TikTok pos
     await studio.approve(await readyPost(studio, "tiktok_video", `Tip number ${i}.`), "george", new Date(Date.parse("2026-12-05T16:00:00Z") + i * 3600e3).toISOString());
   await assert.rejects(studio.approve(await readyPost(studio, "tiktok_video", "Too many."), "george", "2026-12-06T03:30:00Z"), /daily limit/);
 });
+
+test("a video over the platform's length is refused at approval and again before sending", async () => {
+  const studio = new Studio(new MemoryRepository());
+  const p = await readyPost(studio, "facebook_reel");
+  await assert.rejects(studio.approve(p, "george", null, 95), /takes videos from 3 to 90 seconds/);
+  assert.equal((await studio.approve(p, "george", null, 60)).status, "approved");
+  const recipe = { durationSeconds: 95 } as Post["reelRecipe"];
+  assert.throws(() => buildPayload(post("facebook_reel", { reelRecipe: recipe }), new Date()), /3 to 90 seconds/);
+  buildPayload(post("tiktok_video", { reelRecipe: recipe }), new Date());
+});
