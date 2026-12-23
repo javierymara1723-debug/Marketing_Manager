@@ -413,7 +413,7 @@ export class ReelMaker {
   }
 
   /** Script, voice, music and shots -> a render job on the video server. Returns the job id. */
-  async make(input: { media: MediaItem[]; language: Language; caption: string; hook: string; guide: string; hookSeconds?: number; standingSeam?: boolean; liveJobs?: Set<string>; onRecipe?: (recipe: ReelRenderRecipe) => void }): Promise<string> {
+  async make(input: { media: MediaItem[]; language: Language; caption: string; hook: string; guide: string; hookSeconds?: number; standingSeam?: boolean; textPosition?: "approved" | "safe"; liveJobs?: Set<string>; onRecipe?: (recipe: ReelRenderRecipe) => void }): Promise<string> {
     const { media, language } = input;
     const facts = media.map((m) => m.description).filter((x): x is string => !!x);
     if (!media.some((m) => m.sourceId)) throw new Error("No usable clips for this reel.");
@@ -489,6 +489,7 @@ export class ReelMaker {
         shots, cuts, words, hook: script.hook,
         hookUntil: Math.min(4, Math.max(1.5, words.find((w) => /[.!?]$/.test(w[2]))?.[1] ?? 3)),
         introText: "¡QUÉ DICE MI GENTE!", outroText: "¡PURO 956!", endLines: ["marvaroofing.com", "956-217-9989"],
+        ...(input.textPosition === "safe" ? { textPosition: "safe" as const } : {}),
       };
       const jobId = await this.d.renderer.submit(plan).catch(async (err: Error) => {
         // The video server listens to the voice track and refuses a silent one. Forget that voice, so "Make it again" buys a new one.

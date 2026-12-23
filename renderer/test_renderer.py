@@ -276,6 +276,50 @@ class RendererTest(unittest.TestCase):
         a = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=duration",
                             "-of", "csv=p=0", str(self.r.render_path(data["jobId"]))], capture_output=True, text=True)
         self.assertAlmostEqual(float(a.stdout.strip()), info["duration"], delta=0.3)  # audio not sped up
+        # Safe areas (George, Dec 22 2026): boxes come with the job, for the approved and the safe position.
+        found = {}
+        for where in ("approved", "safe"):
+            if where == "safe":
+                status, data = self.c.req("POST", "/jobs", json.dumps(dict(plan, textPosition="safe")).encode())
+                self.assertEqual(status, 202, data)
+                while self.r.run_one():
+                    pass
+            status, body = self.c.req("POST", f"/jobs/{data['jobId']}/layout", b"{}")
+            self.assertEqual(status, 200, body)
+            found[where] = (body["layout"], self.r.render_path(data["jobId"]))
+            self.assertEqual(body["layout"]["textPosition"], where)
+            kinds = [i["type"] for i in body["layout"]["items"]]
+            self.assertEqual({k: kinds.count(k) for k in set(kinds)}, {"signature": 2, "hook": 1, "logo": 2, "contact": 1, "caption": 2})
+            # The finished video, not the plan: the plain green test logo is found where the layout says it is.
+            for item in (i for i in body["layout"]["items"] if i["type"] == "logo"):
+                at = item["end"] - 0.4
+                box = [t for t in item["track"] if t[0] <= at][-1][1:]
+                self.assert_green_box(self.r.render_path(data["jobId"]), at, box)
+        for item in found["safe"][0]["items"]:  # Meta's paid Reels area, at every moment of every animation
+            for t, left, top, right, bottom in (x for x in item["track"] if x[1] is not None):
+                self.assertTrue(left >= 0.059 and right <= 0.941 and top >= 0.139 and bottom <= 0.651, (item["id"], t, left, top, right, bottom))
+        big = next(i for i in found["approved"][0]["items"] if i["id"] == "logo-2")
+        whole = self.c.req("GET", f"/jobs/{data['jobId']}/preview", raw=True)
+        part = self.c.req("GET", f"/jobs/{data['jobId']}/preview", raw=True, headers={"Range": "bytes=100-199"})
+        self.assertEqual((whole[0], part[0], part[1]), (200, 206, whole[1][100:200]), "the review screen can jump to a moment")
+        self.assertGreater(len({x[2] for x in big["track"]}), 3, "the end logo's slide is measured frame by frame")
+        status, _ = self.c.req("POST", "/jobs", json.dumps(dict(plan, textPosition="low")).encode())
+        self.assertEqual(status, 422)
+        status, _ = self.c.req("POST", f"/jobs/{'x' * 20}/layout", b"{}")
+        self.assertEqual(status, 404)
+
+    def assert_green_box(self, video, at, box):
+        import numpy as np
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{at:.3f}", "-i", str(video), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                             capture_output=True, check=True).stdout
+        f = np.frombuffer(raw, np.uint8).reshape(R.H, R.W, 3).astype(int)
+        green = lambda x: np.abs(x - [0, 128, 0]).max(axis=-1) < 45  # noqa: E731
+        l, t, r, b = (round(v * n) for v, n in zip(box, (R.W, R.H, R.W, R.H)))
+        inside = green(f[t + 6:b - 6, l + 6:r - 6]).mean()
+        around = np.concatenate([green(f[t - 14:t - 6, l:r]).ravel(), green(f[b + 6:b + 14, l:r]).ravel(),
+                                 green(f[t:b, l - 14:l - 6]).ravel(), green(f[t:b, r + 6:r + 14]).ravel()]).mean()
+        self.assertGreater(inside, 0.9, (at, box))
+        self.assertLess(around, 0.2, (at, box))
 
     def test_marva_story_is_made_of_photos(self):
         # George, Dec 14 2026: stories are made of photos (not video), very animated, close-ups,

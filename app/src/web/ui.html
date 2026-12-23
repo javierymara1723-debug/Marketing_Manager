@@ -107,6 +107,24 @@
   .phone video, .phone img { width:100%; height:100%; object-fit:contain; border-radius:16px; }
   .phone .wait { padding:20px; font-size:15px; }
   .phone .wait .dot.spin { width:34px; height:34px; border-width:3px; margin:0 auto 12px; display:block; border-color:#888; border-top-color:transparent; }
+  .stage { position:relative; width:100%; aspect-ratio:9/16; border-radius:16px; overflow:hidden; }
+  .guides { position:absolute; inset:0; pointer-events:none; }
+  .guides > * { position:absolute; }
+  .guides .zone { background:rgba(224,49,49,.30); }
+  .guides .zone.organic { background:rgba(0,0,0,.28); }
+  .guides .spot { border:2px solid #37d67a; border-radius:4px; }
+  .guides .spot.hit { border-color:#ff4d4d; background:rgba(255,77,77,.18); }
+  .guides .spot.mark { border:2px dashed #ffd43b; }
+  .guides .eye { left:0; right:0; top:33.3%; border-top:2px dashed #4dabf7; color:#fff; font-size:11px; text-align:left; padding:2px 6px; text-shadow:0 1px 2px #000; }
+  .guides .ui { color:#fff; font-size:11px; line-height:1.35; text-align:left; text-shadow:0 1px 3px rgba(0,0,0,.8); }
+  .guides .ui.btns { display:flex; flex-direction:column; justify-content:space-around; align-items:center; font-size:17px; }
+  .stage.marking { cursor:crosshair; } .stage.marking video { pointer-events:none; }
+  .safe { padding:14px; margin:14px 0; }
+  .safe .chips { margin:10px 0; }
+  .safe ul { margin:6px 0 0; padding-left:20px; }
+  .safe li { margin-bottom:6px; }
+  .safe .jump { background:none; border:none; padding:4px 6px; text-decoration:underline; color:inherit; font-weight:600; }
+  .safe label.row { min-height:36px; }
   textarea.post { width:100%; min-height:180px; padding:12px; border:1px solid var(--line); border-radius:12px; background:var(--soft); font-size:16px; line-height:1.5; resize:vertical; }
   .problems { border-radius:12px; padding:12px 14px; margin:12px 0; }
   .problems.block { background:var(--brand-soft); color:var(--bad); }
@@ -1099,7 +1117,7 @@ function postEditor(pr, nextIdx) {
             try { await api("POST", `/api/posts/${p.id}/remake`); toast("Making the video again."); rerender(); } catch (x) { toast(x.message); e.target.disabled = false; }
           } }, "Make it again"))
       : media.state !== "done" ? $("div", { class: "wait" }, $("span", { class: "dot spin" }), isVideo ? "Making your video (voice, music, editing)... about 3 minutes" : "Getting the photo ready...")
-      : isVideo ? $("video", { src: `/api/posts/${p.id}/preview`, controls: true, playsinline: true, preload: "metadata" })
+      : isVideo ? $("div", { class: "stage" }, $("video", { src: `/api/posts/${p.id}/preview?video=${encodeURIComponent(p.mediaRef ?? "")}`, controls: true, playsinline: true, preload: "metadata" }))
       : $("img", { src: `/api/posts/${p.id}/preview`, alt: "Photo for this post" }));
   const title = $("div", { class: "row" }, mark(p.platform, 32), $("h2", {}, `${platformName(p.platform)} · ${LANGS[p.language]}`));
   if (p.status === "drafting") return $("div", { class: "card review" }, phone, $("div", {}, title, $("p", { class: "muted" }, "The words show up here in a moment.")));
@@ -1133,6 +1151,7 @@ function postEditor(pr, nextIdx) {
     $("span", { class: "muted small" }, "Keeps the voice, so no new credits."));
   return $("div", { class: "card review" }, phone,
     $("div", {}, title, redo,
+      isVideo && media.state === "done" && p.mediaRef?.startsWith("job:") && safeAreasPanel(p, phone.querySelector(".stage"), editable),
       p.error && $("div", { class: "problems block" }, p.error),
       blocks.length > 0 && $("div", { class: "problems block" }, $("strong", {}, "Fix this before it can post:"), $("ul", {}, blocks.map((v) => $("li", {}, v.message)))),
       warns.length > 0 && $("div", { class: "problems warn" }, $("strong", {}, "Double-check:"), $("ul", {}, warns.map((v) => $("li", {}, v.message)))),
@@ -1144,6 +1163,91 @@ function postEditor(pr, nextIdx) {
       $("div", { class: "row", style: "margin-top:16px" },
         nextIdx > 0 && $("button", { class: "btn", onclick: () => { w.active = nextIdx; rerender(); } }, "Next post →"),
         $("span", { style: "flex:1" }), remove)));
+}
+// Safe areas: what the phone app covers, drawn over the preview only (never in the video file), and what lands under it.
+function safeAreasPanel(p, stage, editable) {
+  const w = W();
+  const ui = (w.safe ??= { show: true, eye: false });
+  const video = stage.querySelector("video");
+  // Each render has its own address (above): browsers keep playing the old video when a remade one reuses it.
+  const guides = $("div", { class: "guides", "aria-hidden": "true" });
+  stage.append(guides);
+  const box = $("div", { class: "card safe" }, $("strong", {}, "Safe areas"), $("p", { class: "muted small" }, "Checking where the words land..."));
+  let d = null, marking = false;
+  const place = (el, [l, t, r, b]) => { Object.assign(el.style, { left: l * 100 + "%", top: t * 100 + "%", width: (r - l) * 100 + "%", height: (b - t) * 100 + "%" }); return el; };
+  const profile = () => d.profiles.find((x) => x.id === d.destination);
+  const boxAt = (item, time) => { let at = null; for (const s of item.track) { if (s[0] > time + 0.001) break; at = s; } return at && at[1] != null && time < item.end ? at.slice(1) : null; };
+  const time = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+  function draw() {
+    guides.replaceChildren();
+    if (!d) return;
+    const pr = profile(), now = video.currentTime;
+    if (ui.show && pr) {
+      guides.append(...pr.zones.map((z) => place($("div", { class: "zone" + (pr.paid ? "" : " organic") }), z.box)));
+      if (!pr.paid) guides.append(
+        place($("div", { class: "ui", style: "padding:4px 10px" }, "Reels"), [0, 0.01, 0.5, 0.07]),
+        place($("div", { class: "ui btns" }, ["♡", "💬", "➤", "⋯"].map((c) => $("span", {}, c))), [0.86, 0.5, 1, 0.83]),
+        place($("div", { class: "ui", style: "padding:4px 10px" }, $("strong", {}, "marvaroofing"), $("br"), "Your caption shows here... more", $("br"), "♫ Original audio"), [0, 0.84, 0.86, 1]));
+      const bad = new Set(d.problems[pr.id].filter((x) => now >= x.from - 0.02 && now <= x.to + 0.02).map((x) => x.itemId));
+      for (const item of d.layout?.items ?? []) { const at = boxAt(item, now); if (at) guides.append(place($("div", { class: "spot" + (bad.has(item.id) ? " hit" : "") }), at)); }
+    }
+    for (const m of d.marks) if (now >= m.start && now <= m.end) guides.append(place($("div", { class: "spot mark" }), m.box));
+    if (ui.eye) guides.append($("div", { class: "eye" }, "Eyes near here"));
+  }
+  for (const ev of ["timeupdate", "seeked", "loadedmetadata"]) video.addEventListener(ev, draw);
+  const loop = () => { draw(); if (!video.paused && video.isConnected) requestAnimationFrame(loop); };
+  video.addEventListener("play", loop);
+  const jump = (s) => { video.pause(); video.currentTime = s + 0.05; stage.scrollIntoView({ block: "center", behavior: "smooth" }); };
+  const change = async (body, done) => { try { d = await api("PUT", `/api/posts/${p.id}/safe-areas`, body); fill(); if (done) toast(done); } catch (x) { toast(x.message); } };
+  const check = (label, key) => $("label", { class: "row" }, $("input", { type: "checkbox", checked: ui[key], style: "width:20px;height:20px", onchange: (e) => { ui[key] = e.target.checked; draw(); } }), label);
+  stage.addEventListener("click", (e) => {
+    if (!marking) return;
+    marking = false; stage.classList.remove("marking");
+    const r = stage.getBoundingClientRect(), x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height, at = video.currentTime;
+    const label = prompt("What is it? (for example: cracked shingle)", "Roof detail");
+    if (!label?.trim()) return fill();
+    const cut = (n) => Math.round(Math.min(1, Math.max(0, n)) * 1000) / 1000;
+    change({ marks: [...d.marks, { id: `detail-${Date.now()}`, label: label.trim().slice(0, 60), box: [cut(x - 0.12), cut(y - 0.07), cut(x + 0.12), cut(y + 0.07)], start: Math.max(0, Math.round((at - 1) * 10) / 10), end: Math.round((at + 1) * 10) / 10 }] }, "Marked. The check now watches that spot.");
+  });
+  function fill() {
+    const pr = profile(), problems = pr ? d.problems[pr.id] : [];
+    const groups = new Map();
+    for (const x of problems) { const g = groups.get(x.message) ?? { ...x, n: 0, at: [] }; g.n++; g.at.push(x.from); if (x.shift > g.shift) Object.assign(g, { move: x.move, shift: x.shift }); groups.set(x.message, g); }
+    const list = () => $("ul", {}, [...groups.values()].map((g) => $("li", {}, g.n > 1 ? `${g.message} (${g.n} times)` : g.message, " ", g.move, " ",
+      g.at.slice(0, 3).map((s) => $("button", { class: "jump", onclick: () => jump(s) }, `See ${time(s)}`)))));
+    const pos = d.layout?.textPosition;
+    const move = (to, label) => $("button", { class: "btn", onclick: async (e) => {
+      e.target.disabled = true; e.target.textContent = "Making the video again...";
+      try { await api("POST", `/api/posts/${p.id}/move-text`, { textPosition: to }); toast("Making the video again. The voice is reused: no new credits."); rerender(); }
+      catch (x) { toast(x.message); fill(); }
+    } }, label);
+    box.replaceChildren(...[
+      $("strong", {}, "Safe areas"),
+      $("p", { class: "muted small", style: "margin:4px 0 0" }, "Where will this reel run?"),
+      $("div", { class: "chips", role: "group", "aria-label": "Where the reel will run" }, d.profiles.map((x) =>
+        $("button", { class: "chip", "aria-pressed": String(x.id === d.destination), disabled: !editable, onclick: () => change({ destination: x.id }) }, x.label))),
+      !pr && $("p", { class: "muted small" }, "TikTok and YouTube Shorts have their own screens, and the Studio has no checked numbers for them. Pick an Instagram or Facebook option to check this video there."),
+      $("div", { class: "row" }, check("Show on the video", "show"), check("Eye line guide", "eye")),
+      pr && !d.layout && $("div", { class: "problems warn" }, "The Studio couldn't measure this video. Turn on the guide and look for yourself."),
+      pr && d.layout && (!problems.length ? $("div", { class: "good" }, `✓ Words and logo are clear for ${pr.label}`)
+        : $("div", { class: "problems " + (pr.paid && !d.override ? "block" : "warn") }, $("strong", {}, pr.paid && !d.override ? "Outside the safe area. Move it, or OK it below:" : "Look at these:"), list())),
+      pr && $("p", { class: "muted small" }, pr.note),
+      ui.eye && $("p", { class: "muted small" }, "The Studio doesn't look for faces. If someone is talking, keep their eyes near the blue line and words off their face. Roof-only videos can ignore it."),
+      d.override && $("div", { class: "good" }, `OK'd by ${d.override.by}: ${d.override.reason} `, editable && $("button", { class: "jump", onclick: () => change({ override: null }) }, "Take it back")),
+      editable && $("div", { class: "row" },
+        pos === "approved" && problems.some((x) => !x.zones.includes("detail")) && move("safe", "Move words into the safe area"),
+        pos === "safe" && move("approved", "Put words back where they were"),
+        d.layout && $("button", { class: "btn", onclick: () => { marking = true; stage.classList.add("marking"); video.pause(); toast("Tap the important spot on the video."); stage.scrollIntoView({ block: "center" }); } }, "Mark a roof detail"),
+        d.marks.length > 0 && $("button", { class: "btn", onclick: () => change({ marks: [] }, "Marks cleared.") }, "Clear marks"),
+        pr?.paid && !d.override && (problems.length > 0 || !d.layout) && $("button", { class: "btn", onclick: () => {
+          const reason = prompt("Why is this placement OK? This is saved with the post.");
+          if (reason?.trim()) change({ override: { reason: reason.trim() } }, "Saved with the post.");
+        } }, "It's OK like this")),
+    ].filter(Boolean));
+    draw();
+  }
+  api("GET", `/api/posts/${p.id}/safe-areas`).then((x) => { d = x; fill(); }, (x) => box.replaceChildren($("strong", {}, "Safe areas"), $("p", { class: "muted small" }, `Couldn't check this video: ${x.message}`)));
+  return box;
 }
 const PLATFORM_IS_VIDEO = (id) => VIDEO_PLATFORMS.includes(id);
 
@@ -1482,6 +1586,9 @@ async function rulesView() {
     $("input", { class: "wide", type: "text", maxlength: "60", value: r[key], oninput: (e) => (r[key] = e.target.value) }));
   const guide = $("textarea", { class: "post", style: "min-height:320px", maxlength: "8000", value: r.writingGuide, oninput: (e) => (r.writingGuide = e.target.value), "aria-label": "Saved brand guide" });
   const cta = $("input", { type: "checkbox", checked: r.showCta, onchange: (e) => (r.showCta = e.target.checked), style: "width:20px;height:20px" });
+  const position = $("select", { class: "wide", style: "padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:inherit", onchange: (e) => (r.textPosition = e.target.value) },
+    $("option", { value: "approved" }, "Where they are today"), $("option", { value: "safe" }, "Higher, inside the ad safe area"));
+  position.value = r.textPosition;
   const save = async (e) => {
     e.target.disabled = true; e.target.textContent = "Saving...";
     try { await api("PUT", "/api/settings/reel-rules", r); toast("Saved. New posts use these rules."); show(); }
@@ -1491,6 +1598,8 @@ async function rulesView() {
     $("div", { class: "step-head" }, $("h1", {}, "Reel rules"),
       $("p", {}, "The Studio applies Marva’s posting and platform rules to every draft. Branded reels use the recorded intro and outro, music, and timed on-screen copy.")),
     $("div", { class: "group" }, num("hookSeconds", "Opening hook", "Seconds to keep the hook visible after the intro", 1, 8, 0.5)),
+    $("label", { class: "group card", style: "padding:14px;display:flex;flex-direction:column;gap:6px" }, $("strong", {}, "Words and logo on new reels"),
+      $("span", { class: "muted small" }, "This changes how every new branded reel looks, including the ones Autopilot makes and posts."), position),
     $("details", { class: "group" }, $("summary", {}, "Saved brand guide"),
       $("p", { class: "muted small" }, "Keep notes here for the team to use when reviewing captions."), guide),
     $("details", { class: "group" }, $("summary", {}, "Simple-cut settings"),

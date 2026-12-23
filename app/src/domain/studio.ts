@@ -6,6 +6,7 @@ import { assertMediaMove, assertPostMove, type MediaStatus, type PostStatus } fr
 import { captionFingerprint, checkPlatformMedia, PLATFORM_RULES } from "./platformRules.ts";
 import { checkPost, checkBody, composePost, isBlocking, withoutRoofClimbing, PLATFORM_INFO, type Language, type Platform } from "./rules.ts";
 import { reelPostingSlot, type ReelRecipe } from "./reelRecipe.ts";
+import type { ReelReview } from "./safeAreas.ts";
 
 export class ConflictError extends Error {
   constructor(message = "Someone else changed this item. Reload and try again.") {
@@ -338,6 +339,16 @@ export class Studio {
       p.mediaRef = ref;
       p.reelRecipe = ref?.startsWith("job:") ? recipe : null;
     });
+  }
+
+  /** Safe-area choices and any written OK. Locked once the post is approved, so the record stays as it was reviewed. */
+  async setReelReview(id: string, change: (review: ReelReview, post: Post) => ReelReview, actor: string, note: string | null): Promise<Post> {
+    const post = await this.updateInPlace(id, (p) => {
+      if (!["needs_fix", "ready_for_review"].includes(p.status)) throw new RuleError("This can only change before the post is approved.");
+      p.reelReview = change(p.reelReview ?? {}, p);
+    });
+    if (note) await this.log("post", id, post.status, post.status, actor, note);
+    return post;
   }
 
   /** Search title chosen at send time (vidIQ pick for YouTube Shorts). */

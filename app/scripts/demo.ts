@@ -24,10 +24,13 @@ const colors = ["0x8a5a3c", "0x4b5d6b", "0x7a2e22", "0x3f6b4a", "0x6b6b6b", "0x2
 colors.forEach((c, i) =>
   execFileSync("ffmpeg", ["-loglevel", "error", "-y", "-f", "lavfi", "-i", `gradients=s=768x768:c0=${c}:c1=0xdddddd:n=2:seed=${i}`, "-frames:v", "1", join(dir, `p${i}.jpg`)]),
 );
-execFileSync("ffmpeg", ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "gradients=s=540x960:c0=0x7a2e22:c1=0x4b5d6b:speed=0.05:d=6", "-pix_fmt", "yuv420p", join(dir, "reel.mp4")]);
+execFileSync("ffmpeg", ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "gradients=s=540x960:c0=0x7a2e22:c1=0x4b5d6b:speed=0.05:d=22", "-pix_fmt", "yuv420p", join(dir, "reel.mp4")]);
+const positions = new Map<string, "approved" | "safe">();
 const media = createServer((req, res) => {
-  const f = req.url!.includes("job") ? "reel.mp4" : "p1.jpg";
-  res.writeHead(200, { "content-type": f.endsWith("mp4") ? "video/mp4" : "image/jpeg" }).end(readFileSync(join(dir, f)));
+  const job = req.url!.match(/job_demo_\w+/)?.[0];
+  // DEMO_REELS: a folder with approved.mp4 and safe.mp4 from a real render, to look at the safe areas over real footage.
+  const f = !job ? join(dir, "p1.jpg") : process.env.DEMO_REELS ? join(process.env.DEMO_REELS, `${positions.get(job) ?? "approved"}.mp4`) : join(dir, "reel.mp4");
+  res.writeHead(200, { "content-type": f.endsWith("mp4") ? "video/mp4" : "image/jpeg" }).end(readFileSync(f));
 }).listen(3999, "127.0.0.1");
 media.unref();
 
@@ -53,15 +56,26 @@ const DESCRIPTIONS: Record<string, string> = {
 };
 const sent: unknown[] = [];
 const jobsStarted = new Map<string, number>();
+const startJob = () => { const id = `job_demo_${jobsStarted.size}_00000000000`; jobsStarted.set(id, Date.now()); return id; };
 const pipeline = new Pipeline({
   studio, repo, folderId: "demo",
   drive: { listMedia: async () => files, download: async (id) => Buffer.from(id) },
   renderer: {
     upload: async (b) => (b.length > 64 ? { sourceId: "src_u3upload_demo0", width: 1, height: 1, duration: 0, hasAudio: false, isImage: true } : { sourceId: `src_${b}_demo000000000`, width: 1, height: 1, duration: String(b).match(/f[15]/) ? 24 : 0, hasAudio: true, isImage: !String(b).match(/f[15]/) }),
     frames: async (sid) => [{ mediaType: "image/jpeg", base64: readFileSync(join(dir, `p${sid.startsWith("src_f7") ? 2 : Number(sid.slice(5, 6)) % 6}.jpg`)).toString("base64") }],
-    submit: async () => { jobsStarted.set(`job_demo_${jobsStarted.size}_00000000000`, Date.now()); return `job_demo_${jobsStarted.size - 1}_00000000000`; },
+    submit: async () => startJob(),
+    // Measured from a real branded reel, one file per text position.
+    layout: async (id) => JSON.parse(readFileSync(new URL(`../test/fixtures/layout-${positions.get(id) ?? "approved"}.json`, import.meta.url), "utf8")),
     job: async (id) => ({ jobId: id, status: Date.now() - (jobsStarted.get(id) ?? 0) > 8000 ? "done" : "rendering", error: null, duration: 8, publicUrl: null }),
     publishRef: async () => "https://video.marvaroofing.com/out/demo.mp4",
+  },
+  reels: {
+    make: async (input) => {
+      const id = startJob();
+      positions.set(id, input.textPosition ?? "approved");
+      input.onRecipe?.({ hookStyle: "question", durationSeconds: 22, cutCount: 8, openingShot: null, musicTrack: null, voice: null });
+      return id;
+    },
   },
   judge: {
     judge: async ({ item }) =>

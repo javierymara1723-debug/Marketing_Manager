@@ -14,6 +14,7 @@ import { TransitionError, MEDIA_STATUSES, POST_STATUSES, POST_STATUS_LABEL } fro
 import { LANGUAGES, PLATFORMS, PLATFORM_INFO, type Platform } from "../domain/rules.ts";
 import { ANALYZE_CHOICES, ANALYZE_PER_DAY_KEY, MAX_UPLOAD_BYTES, type Pipeline } from "../pipeline.ts";
 import { ROOF_SYSTEMS } from "../ai/selection.ts";
+import { DESTINATIONS } from "../domain/safeAreas.ts";
 import { DEFAULT_REEL_RULES, REEL_RULES_KEY, ReelRulesSchema } from "../domain/reelRules.ts";
 import type { Planner } from "../plan.ts";
 import { TOPICS, TOPIC_LABEL } from "../domain/planner.ts";
@@ -37,13 +38,23 @@ const CRON_KEY_SHA256 = "c50ec41852a65342622a70284281ab6079428227be5f6c467acd762
 const INSTALL_KEY_SHA256 = "c8d2e9ba10756d6a301f8514b0f4b4ffb23f1f04f08a08ec97e9df1850a5d74c";
 const INSTALL_UNTIL = Date.parse("2026-12-14T00:00:00Z");
 
+const share = z.number().min(0).max(1);
+const ReviewInput = z.object({
+  destination: z.enum(DESTINATIONS).nullable().optional(),
+  marks: z.array(z.object({
+    id: z.string().min(1).max(40), label: z.string().trim().min(1).max(60),
+    box: z.tuple([share, share, share, share]).refine(([l, t, r, b]) => l < r && t < b, "Mark a spot on the video."),
+    start: z.number().min(0).max(120), end: z.number().min(0).max(120),
+  }).refine((m) => m.start < m.end, "Mark a spot on the video.")).max(10).optional(),
+  override: z.object({ reason: z.string().trim().min(3).max(300) }).nullable().optional(),
+});
 /** When the VPS last woke the Studio (GET /cron/tick). */
 export const LAST_TICK_KEY = "last_tick";
 
 export interface AppDeps {
   studio: Studio;
   repo: Repository;
-  pipeline: Pick<Pipeline, "createPosts" | "startPosts" | "prepareMedia" | "reelRules" | "mediaState" | "thumb" | "approveAndSend" | "send" | "tick" | "reanalyze" | "pickable" | "addUpload" | "library" | "setRoofSystem" | "continuePosts" | "useAnyway">;
+  pipeline: Pick<Pipeline, "createPosts" | "startPosts" | "prepareMedia" | "reelRules" | "mediaState" | "thumb" | "approveAndSend" | "send" | "tick" | "reanalyze" | "pickable" | "addUpload" | "library" | "setRoofSystem" | "continuePosts" | "useAnyway"> & Partial<Pick<Pipeline, "safeAreas" | "reviewReel" | "moveReelText">>;
   /** The posting plan (calendar of slots). Optional so older tests keep working. */
   planner?: Pick<Planner, "add" | "view" | "remove" | "setTopic" | "send" | "move" | "moveTo" | "moveToDay" | "fixDay">;
   preview: (mediaRef: string) => { url: string; headers: Record<string, string> };
@@ -372,6 +383,18 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     if (post.mediaRef) throw new RuleError("This post already has its video.");
     return deps.pipeline.prepareMedia(post);
   });
+  // Safe areas (George, Dec 22 2026): what the app covers on a phone, checked against the finished video.
+  const safe = () => {
+    const { pipeline } = deps;
+    if (!pipeline.safeAreas || !pipeline.reviewReel || !pipeline.moveReelText) throw new NotFoundError("Safe areas");
+    return pipeline as Pick<Pipeline, "safeAreas" | "reviewReel" | "moveReelText">;
+  };
+  app.get("/api/posts/:id/safe-areas", async (req) => safe().safeAreas((req.params as { id: string }).id));
+  app.put("/api/posts/:id/safe-areas", async (req) => safe().reviewReel((req.params as { id: string }).id, ReviewInput.parse(req.body), userOf(req)!));
+  app.post("/api/posts/:id/move-text", async (req) => {
+    const { textPosition } = z.object({ textPosition: z.enum(["approved", "safe"]) }).parse(req.body);
+    return { posts: await safe().moveReelText((req.params as { id: string }).id, textPosition, userOf(req)!) };
+  });
   // Posting plan: Claude places approved batches into the day's slots; a person sends them.
   const plan = () => {
     if (!deps.planner) throw new RuleError("The posting plan isn't set up.");
@@ -668,12 +691,21 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const post = await deps.repo.getPost((req.params as { id: string }).id);
     if (!post?.mediaRef) throw new NotFoundError("Preview");
     const { url, headers } = deps.preview(post.mediaRef);
-    const res = await (deps.fetch ?? fetch)(url, { headers, signal: AbortSignal.timeout(60_000) }).catch(() => null);
+    // A browser asks for parts of a video to jump to a moment (iPhones always do). The part is passed on;
+    // a video server that sends the whole file is cut here.
+    const want = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? "");
+    const res = await (deps.fetch ?? fetch)(url, { headers: want ? { ...headers, Range: want[0] } : headers, signal: AbortSignal.timeout(60_000) }).catch(() => null);
     if (!res) return reply.code(502).send({ error: "The video server can't be reached right now." });
     if (!res.ok || !res.body) return reply.code(res.status === 404 ? 404 : 502).send({ error: "Preview not ready yet." });
     reply.header("Content-Type", res.headers.get("content-type") ?? "application/octet-stream");
     reply.header("Cache-Control", "private, no-store");
-    return reply.send(Buffer.from(await res.arrayBuffer()));
+    reply.header("Accept-Ranges", "bytes");
+    const bytes = Buffer.from(await res.arrayBuffer());
+    if (res.status === 206) return reply.code(206).header("Content-Range", res.headers.get("content-range") ?? "").send(bytes);
+    if (!want) return reply.send(bytes);
+    const start = Number(want[1]), end = Math.min(want[2] ? Number(want[2]) : bytes.length - 1, bytes.length - 1);
+    if (start > end) return reply.code(416).header("Content-Range", `bytes */${bytes.length}`).send();
+    return reply.code(206).header("Content-Range", `bytes ${start}-${end}/${bytes.length}`).send(bytes.subarray(start, end + 1));
   });
 
   return app;

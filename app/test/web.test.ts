@@ -122,6 +122,10 @@ test("approve records the signed-in person; bad input and rule errors read clear
   assert.equal((await app.inject({ method: "GET", url: `/api/posts/${post.id}/preview`, headers: h })).statusCode, 404);
   await studio.applyDraft(post.id, { body: "Shingles age. Ask for photos.", topicTag: "Roof" });
   await studio.setMediaRef(post.id, "source:abcdefghijklmnop1234");
+  // Jumping to a moment in the video needs parts of the file.
+  const part = await app.inject({ method: "GET", url: `/api/posts/${post.id}/preview`, headers: { ...h, range: "bytes=3-" } });
+  assert.deepEqual([part.statusCode, part.body, part.headers["content-range"]], [206, "DATA", "bytes 3-6/7"]);
+  assert.equal((await app.inject({ method: "GET", url: `/api/posts/${post.id}/preview`, headers: { ...h, range: "bytes=9-" } })).statusCode, 416);
   const prev = await app.inject({ method: "GET", url: `/api/posts/${post.id}/preview`, headers: h });
   assert.equal(prev.statusCode, 200);
   assert.equal(prev.body, "MP4DATA");

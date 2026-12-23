@@ -4,6 +4,7 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 import type { ImageInput } from "../ai/claude.ts";
 import type { Inspection } from "../domain/mediaQuality.ts";
 import type { StorageReport } from "../domain/storage.ts";
+import type { ReelLayout } from "../domain/safeAreas.ts";
 
 export interface RendererConfig {
   baseUrl: string;
@@ -45,6 +46,7 @@ export interface MarvaReelPlan {
   hook: string;
   hookUntil?: number;
   introText?: string; outroText?: string; endLines?: string[];
+  textPosition?: "approved" | "safe";
 }
 
 export const sha256hex = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
@@ -141,6 +143,15 @@ export class RendererClient {
   }
   job(jobId: string) {
     return this.call<RenderJob>("GET", `/jobs/${encodeURIComponent(jobId)}`);
+  }
+  /** Where the finished reel's words and logo sit; null for other videos and for a video server without the measurement. */
+  async layout(jobId: string): Promise<ReelLayout | null> {
+    try {
+      return (await this.call<{ layout: ReelLayout | null }>("POST", `/jobs/${encodeURIComponent(jobId)}/layout`, {}, 120_000)).layout ?? null;
+    } catch (err) {
+      if (err instanceof RendererError && err.message === "not found") return null;
+      throw err;
+    }
   }
   /** Makes the finished media of an approved post public: "job:<id>" or "source:<id>". */
   /** fit "instagram": photos are centre-cropped to a shape Instagram accepts (4:5 to 1.91:1). */

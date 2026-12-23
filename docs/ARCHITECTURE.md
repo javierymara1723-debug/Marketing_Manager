@@ -118,3 +118,23 @@ Google Business "Learn more" links carry `utm_source=google&utm_medium=organic&u
 so Google Analytics can count visits from Studio posts.
 
 Every pull request runs the app's type check and tests and the renderer's tests (`.github/workflows/test.yml`).
+
+## Safe areas (Dec 22, 2026)
+
+The review screen checks where a branded reel's words and logo land against what Instagram and Facebook cover.
+
+1. `measure_layout` in `renderer/renderer.py` draws the same captions and logo overlays on black and reads their
+   pixels back at 30 fps, after each render. `POST /jobs/<id>/layout` returns the boxes as shares of the frame
+   (saved in `job_layouts`; older reels are measured on first request).
+2. `app/src/domain/safeAreas.ts` holds one versioned profile per destination and `checkLayout`, which reports the
+   item, the seconds and the move. Paid profiles use Meta's Reels ad advice (14% top, 35% bottom, 6% sides).
+   Organic profiles are a drawing, not a published limit. TikTok and Shorts have no profile.
+3. The choice of destination, marked roof details and a written OK are saved on the post (`ss2_posts.reel_review`)
+   and in its history. An OK or a mark counts only for the video it was given for.
+4. `Pipeline.approve` holds a reel only when a person picked an ad destination and something is outside with no
+   written OK. Organic reels, including everything Autopilot makes, only get warnings.
+5. `textPosition` ("approved" or "safe") moves the words and logo. The default is "approved", the Dec 3 look.
+   Changing the default changes every reel, so George decides (AGENTS.md rule 1).
+
+Not checked: faces and roof features are never detected, so the screen offers an eye line guide and hand-made marks
+instead. The simple cut and Stories are not measured.

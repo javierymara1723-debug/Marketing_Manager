@@ -11,6 +11,8 @@ export const ReelRulesSchema = z.object({
   photoSeconds: z.number().min(1).max(8),
   /** How long the opening hook caption stays up, in seconds. */
   hookSeconds: z.number().min(1).max(8),
+  /** Where the words and logo go in new reels: "approved" (the Dec 3 2026 look) or "safe" (inside Meta's ad area). */
+  textPosition: z.enum(["approved", "safe"]),
   /** Show the closing call to action on the video. */
   showCta: z.boolean(),
   ctaEn: z.string().trim().min(3).max(60),
@@ -25,6 +27,8 @@ export const DEFAULT_REEL_RULES: ReelRules = {
   clipSeconds: 8,
   photoSeconds: 3,
   hookSeconds: 4,
+  // Changing this default changes how every reel looks: George decides (AGENTS.md rule 1).
+  textPosition: "approved",
   showCta: true,
   ctaEn: "Comment ROOF for a free inspection",
   ctaEs: "Comenta TECHO para una inspección gratis",

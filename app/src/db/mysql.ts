@@ -69,6 +69,7 @@ function toPost(r: RowDataPacket): Post {
     title: r.title ?? "",
     draftAngle: r.draft_angle ?? null,
     reelRecipe: r.reel_recipe == null ? null : json(r.reel_recipe),
+    reelReview: r.reel_review == null ? null : json(r.reel_review),
     text: r.text,
     violations: json(r.violations),
     mediaRef: r.media_ref,
@@ -89,14 +90,14 @@ const mediaCols = (m: MediaItem) => [
 ];
 const postCols = (p: Post) => [
   JSON.stringify(p.mediaIds), p.platform, p.language, p.status, p.body, p.topicTag, p.sitePath, p.hook, p.title,
-  p.draftAngle ?? null, p.reelRecipe ? JSON.stringify(p.reelRecipe) : null,
+  p.draftAngle ?? null, p.reelRecipe ? JSON.stringify(p.reelRecipe) : null, p.reelReview ? JSON.stringify(p.reelReview) : null,
   p.text, JSON.stringify(p.violations), p.mediaRef, p.mediaUrl, p.scheduledFor, p.approvedBy, p.approvedAt,
   p.metricoolPostId, p.error, p.createdAt, p.updatedAt,
 ];
 const MEDIA_SET =
   "drive_file_id=?, name=?, kind=?, mime_type=?, status=?, score=?, description=?, roof_system=?, reject_reason=?, source_id=?, duration=?, created_at=?, updated_at=?";
 const POST_SET =
-  "media_ids=?, platform=?, language=?, status=?, body=?, topic_tag=?, site_path=?, hook=?, title=?, draft_angle=?, reel_recipe=?, text=?, violations=?, media_ref=?, media_url=?, scheduled_for=?, approved_by=?, approved_at=?, metricool_post_id=?, error=?, created_at=?, updated_at=?";
+  "media_ids=?, platform=?, language=?, status=?, body=?, topic_tag=?, site_path=?, hook=?, title=?, draft_angle=?, reel_recipe=?, reel_review=?, text=?, violations=?, media_ref=?, media_url=?, scheduled_for=?, approved_by=?, approved_at=?, metricool_post_id=?, error=?, created_at=?, updated_at=?";
 
 export class MysqlRepository implements Repository {
   private pool: Pool;

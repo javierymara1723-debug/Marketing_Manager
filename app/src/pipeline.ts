@@ -3,8 +3,9 @@
 // every item in a visible status that the next tick can pick up again.
 import { STORY_ANGLE } from "./domain/stories.ts";
 import type { Repository } from "./db/repository.ts";
-import { RuleError, type Studio } from "./domain/studio.ts";
+import { NotFoundError, RuleError, type Studio } from "./domain/studio.ts";
 import type { MediaItem, Post } from "./domain/types.ts";
+import { checkLayout, destinationOf, marksOf, overrideOf, PROFILES, type Destination, type DetailMark, type ReelLayout } from "./domain/safeAreas.ts";
 import { hookStyleOf, isSilentReel, reelPostingSlot, SILENT_REEL, type ReelRenderRecipe } from "./domain/reelRecipe.ts";
 import { PLATFORM_INFO, youtubeTitle, type Language, type Platform } from "./domain/rules.ts";
 import { pickTitle } from "./domain/titlePick.ts";
@@ -67,6 +68,8 @@ export interface PipelineDeps {
     frames(sourceId: string, count?: number): Promise<ImageInput[]>;
     submit(plan: ClipPlan): Promise<string>;
     job(jobId: string): Promise<RenderJob>;
+    /** Where a finished reel's words and logo sit (Dec 22, 2026 video server). */
+    layout?(jobId: string): Promise<ReelLayout | null>;
     publishRef(mediaRef: string, fit?: "instagram"): Promise<string>;
     /** True when renderer v2 answers; files wait as "new" until then instead of failing. */
     ready?(): Promise<boolean>;
@@ -87,7 +90,7 @@ export interface PipelineDeps {
   /** Approved-style reels (voice, music, intro/outro). Without it, reels fall back to the simple cut. */
   reels?: {
     make(input: {
-      media: MediaItem[]; language: Language; caption: string; hook: string; guide: string; hookSeconds?: number; standingSeam?: boolean; liveJobs?: Set<string>;
+      media: MediaItem[]; language: Language; caption: string; hook: string; guide: string; hookSeconds?: number; standingSeam?: boolean; textPosition?: "approved" | "safe"; liveJobs?: Set<string>;
       onRecipe?: (recipe: ReelRenderRecipe) => void;
     }): Promise<string>;
     commit?(jobId: string): Promise<void>;
@@ -787,17 +790,18 @@ export class Pipeline {
       media = subject.media;
       const rules = await this.reelRules();
       const reels = this.d.reels;
+      const textPosition = post.reelReview?.textPosition ?? rules.textPosition;
       const plan = reels ? null : planReel(media, post.body, post.language, rules, post.hook);
       // One voiced reel per set of clips and language, shared by Facebook, TikTok and YouTube posts.
       const key = createHash("sha256")
-        .update(JSON.stringify(plan ?? ["marva", media.map((m) => m.id), post.language, post.hook, post.body, rules.hookSeconds]))
+        .update(JSON.stringify(plan ?? ["marva", media.map((m) => m.id), post.language, post.hook, post.body, rules.hookSeconds, ...(textPosition === "safe" ? ["safe"] : [])]))
         .digest("hex");
       const make = async (): Promise<ReelRender> => {
         if (!plan) {
           let recipe: ReelRenderRecipe | null = null;
           const jobId = await reels!.make({
             media, language: post.language, caption: post.body, hook: post.hook, guide: rules.writingGuide, hookSeconds: rules.hookSeconds,
-            standingSeam: subject.standingSeam,
+            standingSeam: subject.standingSeam, textPosition,
             liveJobs: await this.liveJobs(),
             onRecipe: (rendered) => { recipe = rendered; },
           });
@@ -880,6 +884,92 @@ export class Pipeline {
     return live;
   }
 
+  /** The review screen's safe-area check: the measured boxes, every destination's areas, and what lands where it shouldn't. */
+  async safeAreas(postId: string) {
+    const post = await this.d.repo.getPost(postId);
+    if (!post) throw new NotFoundError("Post");
+    const layout = post.mediaRef?.startsWith("job:") ? (await this.d.renderer.layout?.(post.mediaRef.slice(4))) ?? null : null;
+    const destination = destinationOf(post);
+    const marks = marksOf(post);
+    return {
+      destination, layout, marks, profiles: Object.values(PROFILES),
+      problems: Object.fromEntries(Object.values(PROFILES).map((p) => [p.id, layout ? checkLayout(layout.items, p, marks) : []])),
+      override: overrideOf(post, destination),
+    };
+  }
+
+  /** A person picks where the reel will run, marks a roof detail, or OKs a placement with a reason. */
+  async reviewReel(postId: string, input: { destination?: Destination | null; marks?: DetailMark[]; override?: { reason: string } | null }, actor: string) {
+    const before = await this.d.repo.getPost(postId);
+    if (!before) throw new NotFoundError("Post");
+    const ref = before.mediaRef;
+    if ((input.marks || input.override) && !ref?.startsWith("job:")) throw new RuleError("The video isn't ready yet.");
+    if (input.destination !== undefined || input.marks)
+      await this.d.studio.setReelReview(postId, (r, p) => {
+        if (input.marks && p.mediaRef !== ref) throw new RuleError("The video changed. Look at the new one first.");
+        return {
+          ...r,
+          ...(input.destination !== undefined ? { destination: input.destination } : {}),
+          // Marking a detail can add a warning nobody has looked at yet, so an earlier OK no longer counts.
+          ...(input.marks ? { marks: { mediaRef: ref!, items: input.marks }, override: null } : {}),
+        };
+      }, actor, input.destination ? `safe areas: checking as ${PROFILES[input.destination].label}` : null);
+    if (input.override !== undefined) {
+      const now = await this.safeAreas(postId);
+      const { destination } = now;
+      if (input.override && !destination) throw new RuleError("Pick where the reel will run first.");
+      const problems = input.override ? (now.layout ? now.problems[destination!]!.map((p) => `${p.message} (${p.from.toFixed(1)}s)`) : ["The positions could not be measured."]) : [];
+      if (input.override && !problems.length) throw new RuleError("Nothing to OK: this reel is clear for that destination.");
+      await this.d.studio.setReelReview(postId, (r, p) => {
+        if (p.mediaRef !== ref) throw new RuleError("The video changed. Look at the new one first.");
+        return {
+          ...r,
+          override: input.override ? {
+            mediaRef: ref!, destination: destination!, profileVersion: PROFILES[destination!].version,
+            reason: input.override.reason, by: actor, at: new Date().toISOString(), problems,
+          } : null,
+        };
+      }, actor, input.override ? `safe areas: OK'd for ${PROFILES[destination!].label}: ${input.override.reason}` : "safe areas: OK taken back");
+    }
+    return this.safeAreas(postId);
+  }
+
+  /** Makes the reel again with its words in the other position. Same voice (already paid for); every open post sharing the video gets it. */
+  async moveReelText(postId: string, textPosition: "approved" | "safe", actor: string): Promise<Post[]> {
+    const post = await this.d.repo.getPost(postId);
+    if (!post) throw new NotFoundError("Post");
+    if (!post.mediaRef?.startsWith("job:")) throw new RuleError("The video isn't ready yet.");
+    const open = ["needs_fix", "ready_for_review"];
+    if (!open.includes(post.status)) throw new RuleError("This can only change before the post is approved.");
+    const sharing = (await this.d.repo.listPosts()).filter((p) => p.mediaRef === post.mediaRef);
+    const mine = sharing.filter((p) => open.includes(p.status));
+    const old = post.mediaRef.slice(4);
+    // An approved post may still be using this video and its clips: then its footage stays held.
+    if (mine.length === sharing.length) {
+      if (!this.replaced.has(old)) await this.d.reels?.release?.(old).catch(() => {});
+      this.replaced.add(old);
+    }
+    const redo: Post[] = [];
+    for (const p of mine) {
+      await this.d.studio.setReelReview(p.id, (r) => ({ ...r, textPosition }), actor, textPosition === "safe" ? "words moved into the safe area" : "words back in the approved position");
+      await this.d.studio.setMediaRef(p.id, null);
+      redo.push(await this.d.studio.setMediaError(p.id, null));
+    }
+    return Promise.all(redo.map((p) => this.prepareMedia(p)));
+  }
+
+  /** A reel meant to run as an ad needs a clear check or a person's written OK. Organic reels only get warnings,
+   *  so the daily posting is never held up by this. */
+  private async checkSafeAreas(post: Post): Promise<void> {
+    const destination = destinationOf(post);
+    if (!destination || !PROFILES[destination].paid || overrideOf(post, destination)) return;
+    const { layout, problems } = await this.safeAreas(post.id);
+    const found = problems[destination]!;
+    if (!layout) throw new RuleError(`The Studio couldn't measure this video for ${PROFILES[destination].label}. Watch it, then write your OK under Safe areas.`);
+    if (found.length)
+      throw new RuleError(`${found.length} thing${found.length === 1 ? " is" : "s are"} outside the safe area for ${PROFILES[destination].label}. Move the words, or write your OK under Safe areas.`);
+  }
+
   /** Approval is the human gate. It checks the render really finished, then sends to Metricool. */
   async approveAndSend(postId: string, actor: string, scheduledFor: string | null): Promise<Post> {
     await this.approve(postId, actor, scheduledFor);
@@ -897,6 +987,7 @@ export class Pipeline {
       const job = await this.d.renderer.job(post.mediaRef.slice(4));
       if (job.status !== "done") throw new Error(job.status === "failed" ? `The video failed to render: ${job.error}` : "The video is still rendering.");
       durationSeconds = job.duration;
+      await this.checkSafeAreas(post);
     }
     await this.d.studio.approve(postId, actor, scheduledFor, durationSeconds);
     if (post.mediaRef?.startsWith("job:")) await this.d.reels?.commit?.(post.mediaRef.slice(4)).catch((e) => this.log(`clip usage: ${(e as Error).message}`));

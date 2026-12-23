@@ -221,3 +221,85 @@ test("posting plan: posts already in Metricool (like Autopilot's) can be dragged
       .catch(async () => assert.fail(`page shows ${entry} at ${await page.locator(`[data-entry="${entry}"]`).evaluateAll((els) => els.map((x) => (x as HTMLElement).dataset.drop))}, wanted ${target}; api: ${JSON.stringify((await api("GET", "/api/plan?days=7")).days.flatMap((d: any) => d.items).filter((i: any) => i.entry === entry).map((i: any) => [i.at, i.state, i.posts.map((p: any) => p.status)]))}`));
   }
 });
+
+/** Safe areas on the review screen (George, Dec 22 2026), at desktop and iPhone size. */
+test("safe areas: check a reel as an ad, move the words, and see it clear, on a computer and a phone", async () => {
+  const lib = await api("GET", "/api/library");
+  const video = lib.media.find((m: any) => m.status === "selected" && m.kind === "video");
+  const [post] = await api("POST", "/api/posts", { mediaIds: [video.id], platforms: ["facebook_reel"], languages: ["en"], angle: "safe areas" });
+  assert.ok(post?.id, JSON.stringify(post));
+  const ready = async () => {
+    for (let i = 0; i < 60; i++) {
+      if ((await api("GET", `/api/posts/${post.id}/progress`)).media.state === "done") return;
+      await page.waitForTimeout(500);
+    }
+    assert.fail("the demo reel never finished");
+  };
+  await ready();
+  const open = () => page.evaluate((id) => { const g = globalThis as any; g.eval(`S.wiz = Object.assign(newWizard(), { step: 3, postIds: ["${id}"], active: 0 }); go("wizard")`); }, post.id);
+  const shot = async (name: string) => { if (process.env.SHOTS) await page.locator(".review").screenshot({ path: `${process.env.SHOTS}/${name}.png` }); };
+  const at = async (t: number) => {
+    await page.evaluate((s) => new Promise<void>((ok) => { const v = document.querySelector("video")!; v.onseeked = () => setTimeout(ok, 150); v.currentTime = s; }), t);
+    assert.ok(Math.abs((await page.evaluate(() => document.querySelector("video")!.currentTime)) - t) < 0.1, "the video jumps to the asked moment");
+  };
+
+  await open();
+  await page.getByText("Where will this reel run?").waitFor();
+  assert.equal(await page.locator(".guides .zone.organic").count(), 3, "the organic drawing shows the top bar, buttons and caption");
+  assert.equal(await page.locator(".guides .ui").count(), 3);
+  await at(17); await shot("desktop-organic");
+
+  await page.getByRole("button", { name: "Facebook ad" }).click();
+  await page.getByText(/Outside the safe area/).waitFor();
+  assert.equal(await page.locator(".guides .zone:not(.organic)").count(), 4);
+  await at(17);
+  assert.ok(await page.locator(".guides .spot.hit").count() >= 1, "the subtitle on screen now is marked red");
+  await shot("desktop-paid");
+  await page.getByRole("button", { name: /^See 0:03$/ }).first().click();
+  await page.waitForFunction(() => Math.floor(document.querySelector("video")!.currentTime) === 3);
+  // The drawing never catches taps meant for the video, and the whole thing can be turned off.
+  assert.equal(await page.locator(".guides").evaluate((e) => getComputedStyle(e).pointerEvents), "none");
+  await page.getByLabel("Show on the video").uncheck();
+  assert.equal(await page.locator(".guides .zone").count(), 0);
+  await page.getByLabel("Show on the video").check();
+  await page.getByLabel("Eye line guide").check();
+  assert.equal(await page.locator(".guides .eye").count(), 1);
+  const refused = await api("POST", `/api/posts/${post.id}/approve`, { scheduledFor: null });
+  assert.match(refused.error, /outside the safe area for Facebook ad/);
+
+  // Where the white caption letters really are in the picture on screen: rows with bright pixels, as a share of the height.
+  const lettersAt = () => page.evaluate(() => {
+    const v = document.querySelector("video")!, c = document.createElement("canvas");
+    c.width = 270; c.height = 480;
+    const g = c.getContext("2d")!; g.drawImage(v, 0, 0, 270, 480);
+    const d = g.getImageData(0, 0, 270, 480).data; let sum = 0, n = 0;
+    for (let y = 250; y < 400; y++) for (let x = 0; x < 270; x++) { const i = (y * 270 + x) * 4; if (Math.min(d[i]!, d[i + 1]!, d[i + 2]!) > 245) { sum += y; n++; } }
+    return n > 20 ? sum / n / 480 : null;
+  });
+  await at(17);
+  const videoBefore = await page.locator("video").getAttribute("src"), lettersBefore = await lettersAt();
+  await page.getByRole("button", { name: "Move words into the safe area" }).click();
+  await page.getByText(/Making the video again/).first().waitFor();
+  await ready();
+  await open();
+  await page.getByText("✓ Words and logo are clear for Facebook ad").waitFor();
+  await at(17); await shot("desktop-paid-fixed");
+  assert.notEqual(await page.locator("video").getAttribute("src"), videoBefore, "the remade video has its own address, so the old one is never shown");
+  if (process.env.DEMO_REELS) {
+    const lettersAfter = await lettersAt();
+    assert.ok(Math.abs(lettersBefore! - 0.69) < 0.03 && Math.abs(lettersAfter! - 0.62) < 0.03, `caption letters moved up on screen: ${lettersBefore} -> ${lettersAfter}`);
+  }
+
+  await page.setViewportSize({ width: 393, height: 852 });
+  await open();
+  await page.getByText("✓ Words and logo are clear for Facebook ad").waitFor();
+  await at(17); await shot("phone-paid-fixed");
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, "no sideways scrolling on a phone");
+  const stage = (await page.locator(".stage").boundingBox())!;
+  assert.ok(Math.abs(stage.width / stage.height - 9 / 16) < 0.01, "the drawing has the video's exact shape");
+  await page.getByLabel("Eye line guide").uncheck();
+  await page.getByRole("button", { name: "Facebook Reel" }).click();
+  await page.getByText("✓ Words and logo are clear for Facebook Reel").waitFor();
+  await at(17); await shot("phone-organic");
+  await page.setViewportSize({ width: 1280, height: 900 });
+});

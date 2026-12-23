@@ -555,6 +555,17 @@ REEL_GRADE = ("eq=contrast=1.13:saturation=1.28:gamma=0.96:brightness=-0.01,"
               "colorbalance=rs=-0.05:gs=0.0:bs=0.06:rm=0.02:bm=-0.02:rh=0.06:gh=0.02:bh=-0.05,"
               "curves=master='0/0.02 0.25/0.21 0.5/0.5 0.75/0.8 1/0.98',"
               "unsharp=5:5:0.55,vignette=angle=PI/4.6")
+# Where the words and logo sit, in pixels of the 1080x1920 frame. "approved" is the look George approved on
+# Dec 3, 2026. "safe" (Dec 22, 2026) keeps everything inside Meta's paid Reels area: 14% top, 35% bottom, 6% sides.
+# cap/sig margins count from the bottom, hook/url from the top. bug = size, gap from the right, top.
+# introSize: smaller intro line, so its end stays clear of the app's like and share buttons too.
+# big = size, resting top, where it slides from (negative: from above).
+REEL_POSITIONS = {
+    "approved": {"side": {"Cap": 70, "Hook": 60, "Sig": 60, "Url": 60}, "cap": 560, "hook": 250, "hookSize": 96, "sig": 560, "introSize": None, "url": 1040,
+                 "bug": (150, 40, 150), "big": (520, 480, -60)},
+    "safe": {"side": {"Cap": 95, "Hook": 95, "Sig": 65, "Url": 95}, "cap": 690, "hook": 415, "hookSize": 96, "sig": 690, "introSize": 90, "url": 765,
+             "bug": (120, 80, 280), "big": (400, 330, 40)},
+}
 ASS_UNSAFE = re.compile(r"[{}\\\n\r]")
 
 
@@ -645,6 +656,9 @@ def validate_reel(plan: dict, source_info) -> dict:
     out["introText"] = _ass_text(plan.get("introText", "¡QUÉ DICE MI GENTE!"), 40)
     out["outroText"] = _ass_text(plan.get("outroText", "¡PURO 956!"), 40)
     out["endLines"] = [_ass_text(x, 40) for x in (plan.get("endLines") or ["marvaroofing.com", "956-217-9989"])][:3]
+    out["textPosition"] = plan.get("textPosition") or "approved"
+    if out["textPosition"] not in REEL_POSITIONS:
+        raise PlanError("textPosition: approved or safe.")
     total = out["introSeconds"] + 0.12 + out["voiceSeconds"] + 0.25 + out["outroSeconds"]
     if total > MAX_TOTAL_SECONDS:
         raise PlanError("Reel too long.")
@@ -693,6 +707,162 @@ def reel_timeline(plan: dict) -> dict:
     return {"intro": intro, "voAt": vo_at, "outroAt": outro_at, "total": total, "bounds": bounds}
 
 
+def reel_ass(plan: dict, tl: dict, only: str | None = None) -> tuple[str, list[dict]]:
+    """The reel's on-screen words as one ASS file, plus what each line is and when it shows.
+    only: one style (Cap, Hook, Sig or Url) drawn solid white, so measure_layout can find its pixels."""
+    vo_at, outro_at, total, intro = tl["voAt"], tl["outroAt"], tl["total"], tl["intro"]
+    pos = REEL_POSITIONS[plan.get("textPosition", "approved")]
+    side = pos["side"]
+    pop = r"{\fscx70\fscy70\t(0,120,\fscx100\fscy100)}"
+    head = ["[Script Info]", "ScriptType: v4.00+", f"PlayResX: {W}", f"PlayResY: {H}", "WrapStyle: 0", "", "[V4+ Styles]",
+            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+            f"Style: Cap,{REEL_FONT},84,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,6,3,2,{side['Cap']},{side['Cap']},{pos['cap']},1",
+            f"Style: Hook,{REEL_FONT},{pos['hookSize']},&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,7,4,8,{side['Hook']},{side['Hook']},{pos['hook']},1",
+            f"Style: Sig,{REEL_FONT},112,{REEL_GREEN},&H00FFFFFF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,7,4,2,{side['Sig']},{side['Sig']},{pos['sig']},1",
+            f"Style: Url,{REEL_FONT},68,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,5,3,8,{side['Url']},{side['Url']},{pos['url']},1",
+            "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"]
+    events: list[tuple[int, float, float, str, str]] = [
+        (1, 0, intro, "Sig", pop + (f"{{\\fs{pos['introSize']}}}" if pos["introSize"] else "") + plan["introText"]),
+        (1, outro_at, total, "Sig", f"{pop}{plan['outroText']}"),
+        (2, 0.05, vo_at + plan["hookUntil"], "Hook", f"{{\\fscx60\\fscy60\\t(0,160,\\fscx100\\fscy100)}}{plan['hook']}"),
+        (2, outro_at + 0.15, total, "Url", "{\\fad(150,0)}" + "\\N".join(plan["endLines"])),
+    ]
+    items = [
+        {"type": "signature", "style": "Sig", "text": plan["introText"], "start": 0.0, "end": intro},
+        {"type": "signature", "style": "Sig", "text": plan["outroText"], "start": outro_at, "end": total},
+        {"type": "hook", "style": "Hook", "text": plan["hook"].replace("\\N", " "), "start": 0.05, "end": vo_at + plan["hookUntil"]},
+        {"type": "contact", "style": "Url", "text": " / ".join(plan["endLines"]), "start": outro_at + 0.15, "end": total},
+    ]
+    chunks, cur = [], []
+    for w in plan["words"]:
+        cur.append(w)
+        if len(cur) == 3 or w[2][-1] in ".,!?":
+            chunks.append(cur)
+            cur = []
+    if cur:
+        chunks.append(cur)
+    for ci, ch in enumerate(chunks):
+        nxt = chunks[ci + 1][0][0] if ci + 1 < len(chunks) else ch[-1][1] + 0.3
+        for wi, w in enumerate(ch):
+            en = ch[wi + 1][0] if wi + 1 < len(ch) else min(nxt, ch[-1][1] + 0.35)
+            txt = " ".join((f"{{\\c{REEL_GREEN}}}{x[2].upper()}{{\\c&H00FFFFFF&}}" if j == wi else x[2].upper()) for j, x in enumerate(ch))
+            events.append((0, vo_at + w[0], vo_at + en, "Cap", f"{pop if wi == 0 else ''}{txt}"))
+        items.append({"type": "caption", "style": "Cap", "text": " ".join(x[2].upper() for x in ch),
+                      "start": vo_at + ch[0][0], "end": vo_at + min(nxt, ch[-1][1] + 0.35)})
+    if only:
+        events = [e for e in events if e[3] == only]
+        items = [i for i in items if i["style"] == only]
+    text = "\n".join(head + [f"Dialogue: {la},{_ts(a)},{_ts(b)},{st},,0,0,0,,{tx}" for la, a, b, st, tx in events]) + "\n"
+    if only:  # letters and their black outline both count: the outline is part of what a viewer must see
+        text = text.replace(REEL_GREEN, "&H00FFFFFF&").replace(",&H00000000,&H64000000,", ",&H00FFFFFF,&H64000000,")
+    return text, items
+
+
+def reel_logo(plan: dict, tl: dict) -> tuple[dict, dict]:
+    """The small logo during the reel and the big one on the end card: size and ffmpeg overlay position."""
+    pos = REEL_POSITIONS[plan.get("textPosition", "approved")]
+    (bs, right, top), (gs, rest, slide) = pos["bug"], pos["big"]
+    intro, outro_at = tl["intro"], tl["outroAt"]
+    return (
+        {"size": bs, "start": intro, "end": outro_at, "at": f"W-w-{right}:{top}:enable='between(t,{intro},{outro_at})'"},
+        {"size": gs, "start": outro_at, "end": tl["total"],
+         "at": f"(W-w)/2:'{rest}{slide:+d}*max(0,1-(t-{outro_at})/0.25)':enable='gte(t,{outro_at})'"},
+    )
+
+
+# ---------------------------------------------------------------- layout (George, Dec 22, 2026)
+# Where every word and logo really lands, frame by frame, so the Studio can check it against each
+# platform's covered areas. The same ASS and overlay code the reel is made with is drawn on black and
+# the lit pixels are read back at 30 fps, so pop-in and slide animations are measured, not guessed.
+# The overlays are drawn after footage is cropped to the frame, so these are final frame positions.
+# Boxes are fractions of the frame: [left, top, right, bottom], (0,0) = top left.
+
+LAYOUT_VERSION = 1
+LAYOUT_W, LAYOUT_H = W // 2, H // 2
+
+
+def _lit_boxes(args: list[str], graph: str, total: float):
+    """[left, top, right, bottom] of the lit pixels in each frame (None = nothing there)."""
+    import numpy as np
+    cmd = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=black:s={W}x{H}:r={FPS}:d={total:.3f}", *args, "-filter_complex",
+           f"{graph};[o]scale={LAYOUT_W}:{LAYOUT_H}:flags=area,format=gray[g]", "-map", "[g]", "-t", f"{total:.3f}", "-f", "rawvideo", "-"]
+    size = LAYOUT_W * LAYOUT_H
+    boxes = []
+    with tempfile.TemporaryFile() as errors:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errors)
+        killer = threading.Timer(300, proc.kill)
+        killer.start()
+        try:
+            while True:
+                raw = proc.stdout.read(size)
+                if len(raw) < size:
+                    break
+                lit = np.frombuffer(raw, np.uint8).reshape(LAYOUT_H, LAYOUT_W) > 60
+                rows = np.flatnonzero(lit.any(axis=1))
+                if not len(rows):
+                    boxes.append(None)
+                    continue
+                cols = np.flatnonzero(lit[rows[0]:rows[-1] + 1].any(axis=0))
+                boxes.append([round(float(cols[0]) / LAYOUT_W, 4), round(float(rows[0]) / LAYOUT_H, 4),
+                              round(float(cols[-1] + 1) / LAYOUT_W, 4), round(float(rows[-1] + 1) / LAYOUT_H, 4)])
+        finally:
+            proc.stdout.close()
+            code = proc.wait()
+            killer.cancel()
+        if code != 0 or not boxes:
+            errors.seek(0)
+            raise RuntimeError(errors.read().decode("utf-8", "replace")[-400:] or "layout could not be measured")
+    return boxes
+
+
+def _track(boxes: list, start: float, end: float) -> list[list[float]]:
+    """[time, left, top, right, bottom] at every change between start and end; four nulls = off screen."""
+    out, last = [], "none yet"
+    for n, box in enumerate(boxes):
+        t = n / FPS
+        if t < start - 0.006 or t >= end - 0.006:
+            continue
+        if box != last:
+            out.append([round(t, 3), *(box or [None] * 4)])
+            last = box
+    return out
+
+
+def measure_layout(plan: dict, source_path, td: Path) -> dict | None:
+    """Every on-screen item of a reel with its box over time, or None when it can't be measured here."""
+    if plan.get("kind") != "marva_reel":
+        return None
+    try:
+        import numpy  # noqa: F401
+    except ImportError:
+        return None
+    tl = reel_timeline(plan)
+    items = []
+
+    def add(kind, text, start, end, boxes):
+        track = _track(boxes, start, end)
+        seen = [b for b in track if b[1] is not None]
+        if seen:
+            items.append({"id": f"{kind}-{sum(i['type'] == kind for i in items) + 1}", "type": kind, "text": text,
+                          "start": round(start, 3), "end": round(end, 3), "track": track,
+                          "box": [min(b[1] for b in seen), min(b[2] for b in seen), max(b[3] for b in seen), max(b[4] for b in seen)]})
+
+    for style in ("Hook", "Cap", "Sig", "Url"):
+        text, lines = reel_ass(plan, tl, style)
+        f = td / f"layout-{style}.ass"
+        f.write_text(text, encoding="utf-8")
+        boxes = _lit_boxes([], f"[0:v]ass={esc(f)}[o]", tl["total"])
+        for line in lines:
+            add(line["type"], line["text"], line["start"], line["end"], boxes)
+    logo = str(source_path(plan["logoSourceId"]))
+    for name, spec in zip(("Logo", "Big end logo"), reel_logo(plan, tl)):
+        graph = f"[1:v]scale={spec['size']}:{spec['size']},format=rgba,alphaextract[a];[0:v][a]overlay={spec['at']}[o]"
+        add("logo", name, spec["start"], spec["end"], _lit_boxes(["-loop", "1", "-i", logo], graph, tl["total"]))
+    items.sort(key=lambda i: (i["start"], i["id"]))
+    return {"version": LAYOUT_VERSION, "width": W, "height": H, "fps": FPS, "duration": round(tl["total"], 3),
+            "textPosition": plan.get("textPosition", "approved"), "items": items}
+
+
 def render_reel(plan: dict, source_path, td: Path, out: Path) -> None:
     tl = reel_timeline(plan)
     bounds, vo_at, outro_at, total, intro = tl["bounds"], tl["voAt"], tl["outroAt"], tl["total"], tl["intro"]
@@ -715,34 +885,9 @@ def render_reel(plan: dict, source_path, td: Path, out: Path) -> None:
     base = td / "base.mp4"
     _run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(base)])
 
-    pop = r"{\fscx70\fscy70\t(0,120,\fscx100\fscy100)}"
-    ass = ["[Script Info]", "ScriptType: v4.00+", f"PlayResX: {W}", f"PlayResY: {H}", "WrapStyle: 0", "", "[V4+ Styles]",
-           "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-           f"Style: Cap,{REEL_FONT},84,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,6,3,2,70,70,560,1",
-           f"Style: Hook,{REEL_FONT},96,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,7,4,8,60,60,250,1",
-           f"Style: Sig,{REEL_FONT},112,{REEL_GREEN},&H00FFFFFF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,7,4,2,60,60,560,1",
-           f"Style: Url,{REEL_FONT},68,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,5,3,8,60,60,1040,1",
-           "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
-           f"Dialogue: 1,{_ts(0)},{_ts(intro)},Sig,,0,0,0,,{pop}{plan['introText']}",
-           f"Dialogue: 1,{_ts(outro_at)},{_ts(total)},Sig,,0,0,0,,{pop}{plan['outroText']}",
-           f"Dialogue: 2,{_ts(0.05)},{_ts(vo_at + plan['hookUntil'])},Hook,,0,0,0,,{{\\fscx60\\fscy60\\t(0,160,\\fscx100\\fscy100)}}{plan['hook']}",
-           f"Dialogue: 2,{_ts(outro_at + 0.15)},{_ts(total)},Url,,0,0,0,,{{\\fad(150,0)}}" + "\\N".join(plan["endLines"])]
-    chunks, cur = [], []
-    for w in plan["words"]:
-        cur.append(w)
-        if len(cur) == 3 or w[2][-1] in ".,!?":
-            chunks.append(cur)
-            cur = []
-    if cur:
-        chunks.append(cur)
-    for ci, ch in enumerate(chunks):
-        nxt = chunks[ci + 1][0][0] if ci + 1 < len(chunks) else ch[-1][1] + 0.3
-        for wi, w in enumerate(ch):
-            en = ch[wi + 1][0] if wi + 1 < len(ch) else min(nxt, ch[-1][1] + 0.35)
-            txt = " ".join((f"{{\\c{REEL_GREEN}}}{x[2].upper()}{{\\c&H00FFFFFF&}}" if j == wi else x[2].upper()) for j, x in enumerate(ch))
-            ass.append(f"Dialogue: 0,{_ts(vo_at + w[0])},{_ts(vo_at + en)},Cap,,0,0,0,,{pop if wi == 0 else ''}{txt}")
+    ass, _ = reel_ass(plan, tl)
     assp = td / "caps.ass"
-    assp.write_text("\n".join(ass) + "\n", encoding="utf-8")
+    assp.write_text(ass, encoding="utf-8")
 
     mix = td / "mix.wav"
     mus_len = outro_at - 0.1 - intro
@@ -758,9 +903,10 @@ def render_reel(plan: dict, source_path, td: Path, out: Path) -> None:
           "-map", "[a]", "-c:a", "pcm_s16le", str(mix)])
 
     logo = str(source_path(plan["logoSourceId"]))
-    fc = (f"[0:v]ass={esc(assp)}[c];[1:v]scale=150:150,format=rgba,colorchannelmixer=aa=0.92[bug];[2:v]scale=520:520,format=rgba[big];"
-          f"[c][bug]overlay=W-w-40:150:enable='between(t,{intro},{outro_at})'[c2];"
-          f"[c2][big]overlay=(W-w)/2:'480-60*max(0,1-(t-{outro_at})/0.25)':enable='gte(t,{outro_at})'[v]")
+    bug, big = reel_logo(plan, tl)
+    fc = (f"[0:v]ass={esc(assp)}[c];[1:v]scale={bug['size']}:{bug['size']},format=rgba,colorchannelmixer=aa=0.92[bug];"
+          f"[2:v]scale={big['size']}:{big['size']},format=rgba[big];"
+          f"[c][bug]overlay={bug['at']}[c2];[c2][big]overlay={big['at']}[v]")
     _run(["ffmpeg", "-v", "error", "-y", "-i", str(base), "-loop", "1", "-i", logo, "-loop", "1", "-i", logo, "-i", str(mix),
           "-filter_complex", fc, "-map", "[v]", "-map", "3:a", "-t", f"{total:.3f}", "-c:v", "libx264", "-preset", "slow",
           "-crf", "18", "-profile:v", "high", "-pix_fmt", "yuv420p", "-r", str(FPS), "-c:a", "aac", "-b:a", "192k",
@@ -998,6 +1144,7 @@ class Store:
             " error TEXT, public_token TEXT, created REAL NOT NULL, updated REAL NOT NULL)"
         )
         self.db.execute("CREATE TABLE IF NOT EXISTS source_moments (id TEXT PRIMARY KEY, version INTEGER NOT NULL, scores TEXT NOT NULL)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS job_layouts (id TEXT PRIMARY KEY, version INTEGER NOT NULL, layout TEXT NOT NULL)")
         # When a source was last read (frames, inspect, a render): the app frees the least recently used first.
         if "used" not in [r[1] for r in self.db.execute("PRAGMA table_info(sources)").fetchall()]:
             self.db.execute("ALTER TABLE sources ADD COLUMN used REAL")
@@ -1015,6 +1162,7 @@ class Renderer:
         self.store = Store(cfg.data / "renderer.sqlite3")
         self.wake = threading.Event()
         self.moment_workers = threading.BoundedSemaphore(2)
+        self.layout_lock = threading.Lock()
 
     def source_path(self, sid: str) -> Path:
         return self.cfg.data / "sources" / sid
@@ -1203,6 +1351,27 @@ class Renderer:
             "publicUrl": f"{self.cfg.public_base}/out/{token}.mp4" if token else None,
         }
 
+    def layout(self, jid: str) -> dict | None:
+        """Where this reel's words and logo sit, measured once. Older reels are measured from their saved plan."""
+        rows = self.store.q("SELECT layout FROM job_layouts WHERE id=? AND version=?", (jid, LAYOUT_VERSION))
+        if rows:
+            return json.loads(rows[0][0])
+        rows = self.store.q("SELECT plan FROM jobs WHERE id=?", (jid,))
+        plan = json.loads(rows[0][0]) if rows else {}
+        if plan.get("kind") != "marva_reel" or not self.layout_lock.acquire(timeout=50):
+            return None
+        try:
+            with tempfile.TemporaryDirectory(dir=self.cfg.data / "tmp") as td:
+                found = measure_layout(plan, self.source_path, Path(td))
+            if found:
+                self.store.q("INSERT OR REPLACE INTO job_layouts VALUES (?,?,?)", (jid, LAYOUT_VERSION, json.dumps(found)))
+            return found
+        except Exception as e:  # noqa: BLE001 - a layout that can't be measured never harms the video itself
+            print(f"layout {jid}: {str(e)[:300]}", flush=True)
+            return None
+        finally:
+            self.layout_lock.release()
+
     def publish_photo(self, sid: str, fit: str | None = None) -> str:
         """After approval: a clean JPEG copy (resized, no EXIF/GPS) at a random public URL.
 
@@ -1255,6 +1424,7 @@ class Renderer:
                     (render_story if plan["kind"] == "marva_story" else render_reel)(plan, self.source_path, Path(td), out)
                     shutil.move(str(out), self.render_path(jid))
                 self.store.q("UPDATE jobs SET status='done', updated=? WHERE id=?", (time.time(), jid))
+                self.layout(jid)
                 return True
             with tempfile.TemporaryDirectory(dir=self.cfg.data / "tmp") as td:
                 caption_files = []
@@ -1299,17 +1469,36 @@ def make_handler(r: Renderer, nonces: NonceCache):
             self.end_headers()
             self.wfile.write(body)
 
-        def send_file(self, path: Path):
+        def send_file(self, path: Path, ranges: bool = False):
+            """ranges: answer a "bytes=a-b" request with that part, so the review screen can jump to a moment."""
             if not path.is_file():
                 return self.send_json(404, {"error": "not found"})
-            self.send_response(200)
+            size = path.stat().st_size
+            start, end = 0, size - 1
+            m = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", "")) if ranges else None
+            if m:
+                start, end = int(m.group(1)), min(int(m.group(2) or end), end)
+                if start > end:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    return self.end_headers()
+            self.send_response(206 if m else 200)
+            if ranges:
+                self.send_header("Accept-Ranges", "bytes")
+            if m:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
             self.send_header("Content-Type", "image/jpeg" if path.suffix == ".jpg" else "video/mp4")
-            self.send_header("Content-Length", str(path.stat().st_size))
+            self.send_header("Content-Length", str(end - start + 1))
             self.send_header("Cache-Control", "public, max-age=31536000, immutable")
             self.end_headers()
             try:
                 with path.open("rb") as f:
-                    shutil.copyfileobj(f, self.wfile)
+                    f.seek(start)
+                    left = end - start + 1
+                    while left and (chunk := f.read(min(1 << 20, left))):
+                        self.wfile.write(chunk)
+                        left -= len(chunk)
             except (BrokenPipeError, ConnectionResetError):
                 pass  # the client stopped reading
 
@@ -1344,7 +1533,7 @@ def make_handler(r: Renderer, nonces: NonceCache):
         def do_GET(self):
             path = self.path.split("?")[0]
             if path == "/health":
-                return self.send_json(200, {"ok": True, "version": 2, "features": ["inspect", "storage", "moments", "voicecheck", "story"], "commit": deployed_commit()})
+                return self.send_json(200, {"ok": True, "version": 2, "features": ["inspect", "storage", "moments", "voicecheck", "story", "layout"], "commit": deployed_commit()})
             m = re.fullmatch(r"/out/([0-9a-f]{32})\.(mp4|jpg)", path)
             if m:
                 return self.send_file(r.cfg.data / "out" / f"{m.group(1)}.{m.group(2)}")
@@ -1358,7 +1547,7 @@ def make_handler(r: Renderer, nonces: NonceCache):
                 return self.send_json(200, j) if j else self.send_json(404, {"error": "no such job"})
             m = re.fullmatch(r"/jobs/([A-Za-z0-9_-]{16,64})/preview", path)
             if m:
-                return self.send_file(r.render_path(m.group(1)))
+                return self.send_file(r.render_path(m.group(1)), ranges=True)
             m = re.fullmatch(r"/sources/([A-Za-z0-9_-]{16,64})/preview", path)
             if m and (r.source_info(m.group(1)) or {}).get("isImage"):
                 return self.send_photo(r.source_path(m.group(1)))
@@ -1424,6 +1613,12 @@ def make_handler(r: Renderer, nonces: NonceCache):
                     if not info:
                         return self.send_json(404, {"error": "no such source"})
                     return self.send_json(200, {"moments": r.moments(sid, info)})
+                m = re.fullmatch(r"/jobs/([A-Za-z0-9_-]{16,64})/layout", self.path)
+                if m:
+                    job = r.job(m.group(1))
+                    if not job:
+                        return self.send_json(404, {"error": "no such video"})
+                    return self.send_json(200, {"layout": r.layout(m.group(1)) if job["status"] == "done" else None})
                 if self.path == "/storage/delete":
                     lists = {k: [x for x in data.get(k, []) if isinstance(x, str)][:5000] for k in ("sources", "renders", "outs")}
                     return self.send_json(200, r.delete(**lists))

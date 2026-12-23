@@ -31,7 +31,9 @@ test("MariaDB: migrate twice, full flow, history, and one sender wins", { skip: 
     angle: "Ventilación", language: "es", roofSystem: "shingles", postingSlot: null, hookStyle: "question",
     durationSeconds: 18, cutCount: 7, openingShot: { mediaId: v.id, kind: "video", start: 2 }, musicTrack: null, voice: "Francisco",
   });
+  await studio.setReelReview(post.id, (r) => ({ ...r, destination: "instagram_paid", textPosition: "safe" }), "george", null);
   await studio.approve(post.id, "george", "2026-12-05T15:15:00Z", 18.42);
+  assert.deepEqual((await repo.getPost(post.id))?.reelReview, { destination: "instagram_paid", textPosition: "safe" });
   assert.deepEqual((await repo.getPost(post.id))?.reelRecipe, {
     angle: "Ventilación", language: "es", roofSystem: "shingles", postingSlot: "09:15", hookStyle: "question",
     durationSeconds: 18.42, cutCount: 7, openingShot: { mediaId: v.id, kind: "video", start: 2 }, musicTrack: null, voice: "Francisco",
