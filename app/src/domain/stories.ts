@@ -61,6 +61,11 @@ export const canRetry = (s: StorySlot, now: number) =>
   s.state === "held" && !s.retried && (s.notes[0] ?? "").startsWith("The video failed") && Date.parse(s.at) >= now + RETRY_LEAD_MINUTES * 60e3;
 export const RETRY_LEAD_MINUTES = 45;
 
+/** A story the app was stopped in the middle of (a restart or an update): its video was never started. Made again once. */
+export const wasInterrupted = (s: StorySlot, now: number) =>
+  s.state === "making" && !s.jobId && !s.retried && now - Date.parse(s.startedAt) >= INTERRUPTED_AFTER_MINUTES * 60e3;
+export const INTERRUPTED_AFTER_MINUTES = 15;
+
 // ---------------------------------------------------------------- time, language, season
 
 /** The story times between two moments, in order. */
