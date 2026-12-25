@@ -12,7 +12,7 @@ import { enabledPlatforms } from "./domain/enabled.ts";
 import { addDays, dayOf, TOPICS, type Topic } from "./domain/planner.ts";
 import { readStormState, STORM_KEY } from "./domain/storm.ts";
 import {
-  canRetry, checkStoryLines, chooseStory, storyCuts, storyScript, MAKE_AHEAD_HOURS, MIN_LEAD_MINUTES, PHOTO_REUSE_DAYS, readStorySettings, STORIES_KEY, STORY_ANGLE, STORY_PLATFORMS,
+  canRetry, wasInterrupted, checkStoryLines, chooseStory, storyCuts, storyScript, MAKE_AHEAD_HOURS, MIN_LEAD_MINUTES, PHOTO_REUSE_DAYS, readStorySettings, STORIES_KEY, STORY_ANGLE, STORY_PLATFORMS,
   STORY_SLOTS_KEY, storyLanguage, storyLines, storyPlan, storyTimes, weatherFrom, whyLabel, type MarvaStoryPlan, type StoryPhoto, type StorySettings, type StorySlot,
 } from "./domain/stories.ts";
 import { STORY_TIPS, type Weather } from "./domain/storyTips.ts";
@@ -121,8 +121,8 @@ export class Stories {
     const now = this.now();
     const slots = await this.slots();
     // A time with no story yet, one whose video failed before its plan was kept (made again from the start),
-    // or one skipped over an hour ago (photos may have come in since).
-    const free = (t: number) => { const x = slots[new Date(t).toISOString()]; return !x || (canRetry(x, now) && !x.plan) || (x.state === "skipped" && now - Date.parse(x.startedAt) >= 3600e3); };
+    // one the app was stopped in the middle of, or one skipped over an hour ago (photos may have come in since).
+    const free = (t: number) => { const x = slots[new Date(t).toISOString()]; return !x || (canRetry(x, now) && !x.plan) || wasInterrupted(x, now) || (x.state === "skipped" && now - Date.parse(x.startedAt) >= 3600e3); };
     const at = storyTimes(now + MIN_LEAD_MINUTES * 60e3, now + MAKE_AHEAD_HOURS * 3600e3).find(free);
     if (at === undefined) return null;
     const key = new Date(at).toISOString();

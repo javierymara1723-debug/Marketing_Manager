@@ -5,7 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   checkStoryLines, chooseStory, PHOTO_REUSE_DAYS, PHOTOS_PER_STORY, storyCuts, storyLanguage, storyLines, storyPlan, storyScript, storyTimes,
-  STORY_CALL, type StoryPhoto, type StorySlot,
+  STORY_CALL, STORY_SLOTS_KEY, type StoryPhoto, type StorySlot,
 } from "../src/domain/stories.ts";
 import { STORY_CLOSINGS, STORY_TIPS } from "../src/domain/storyTips.ts";
 import { TOPICS } from "../src/domain/planner.ts";
@@ -135,7 +135,7 @@ function fakeService(opts: { voice: boolean; jobStatus?: () => string }) {
     kit: async () => ({ logoSourceId: "logo", music: { sourceId: "music", beatPeriod: 0.5, beatPhase: 0 } }),
     now: () => now,
   });
-  return { stories, submitted, posts, speaks: () => speaks };
+  return { stories, submitted, posts, settings, now, speaks: () => speaks };
 }
 
 test("a story is never made without a voice over", async () => {
@@ -180,6 +180,30 @@ test("a story whose video failed is made once more from its plan, without paying
   slot = (await stories.slots())[slot.at]!;
   assert.equal(slot.state, "held");
   assert.equal(submitted.filter((p) => JSON.stringify(p) === JSON.stringify(submitted[0])).length, 2);
+});
+
+test("a story the app was stopped in the middle of is made again once, not left stuck until its time passes", async () => {
+  process.env.ENABLED_PLATFORMS = "facebook_story,instagram_story";
+  const { stories, submitted, settings, now } = fakeService({ voice: true });
+  await stories.run();
+  const made = Object.values(await stories.slots())[0]!;
+  const stuck = (minutesAgo: number, more = {}) => {
+    const { plan: _plan, ...rest } = made;
+    settings.set(STORY_SLOTS_KEY, { [made.at]: { ...rest, jobId: null, postIds: [], startedAt: new Date(now - minutesAgo * 60e3).toISOString(), ...more } });
+  };
+  stuck(5);
+  await stories.run();
+  assert.equal((await stories.slots())[made.at]!.jobId, null, "may still be in the works elsewhere");
+  stuck(20);
+  const before = submitted.length;
+  await stories.run();
+  const slot = (await stories.slots())[made.at]!;
+  assert.equal(submitted.length, before + 1);
+  assert.ok(slot.jobId);
+  assert.equal(slot.retried, true);
+  stuck(20, { retried: true });
+  await stories.run();
+  assert.equal((await stories.slots())[made.at]!.jobId, null, "only once");
 });
 
 test("the day is always full: with no new photos left, the oldest come back with another opening and never the same four", () => {
