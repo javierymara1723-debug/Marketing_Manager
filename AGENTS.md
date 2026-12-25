@@ -73,7 +73,21 @@ out showing metal deck from a commercial job, because clips were picked by file 
 - `app/src/server.ts` must pass a `footage` looker to `Pipeline` (tripwire test in `app/test/web.test.ts`).
   When Claude isn't connected, no reel is made.
 
-## 6. Deploys
+## 6. The day is always full
+
+"No matter what, the day has to be full every day. If we have to reuse and repackage videos, then we can.
+Just they cannot have the same opening screen and be the exact same as before as other reels." (George, Dec 25, 2026.)
+On Dec 24 and 25 Autopilot made one reel a day, because it only used files that had never been posted.
+
+- New files go first. When they run out, `Autopilot.build` fills the day (`nextFill`) with files posted before,
+  the ones seen longest ago first, up to the roof systems a day George chose.
+- A repackaged reel never opens on a shot another reel opened on (remembered for a year) and never repeats
+  another reel's mix (`reuseShots` in `app/src/reels/marvaReel.ts`). If that can't be done, that reel isn't made
+  and other files are tried. A repackaged photo post is never the same post again (`reusePhotos`).
+- Stories bring back their oldest photos in a new mix when new ones run out (`repackPhotos`).
+- Every other rule here still holds for repackaged posts: voice over, footage match, safety, insurance, Spanish.
+
+## 7. Deploys
 
 Everything deploys from GitHub (Dec 8, 2026). Pushing to the deploy branch
 `claude/project-thread-9akcdl` puts the Studio live within minutes, and the video server installs

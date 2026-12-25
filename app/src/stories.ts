@@ -120,16 +120,21 @@ export class Stories {
   private async makeNext(): Promise<string | null> {
     const now = this.now();
     const slots = await this.slots();
-    // A time with no story yet, or one whose video failed before its plan was kept (made again from the start).
-    const free = (t: number) => { const x = slots[new Date(t).toISOString()]; return !x || (canRetry(x, now) && !x.plan); };
+    // A time with no story yet, one whose video failed before its plan was kept (made again from the start),
+    // or one skipped over an hour ago (photos may have come in since).
+    const free = (t: number) => { const x = slots[new Date(t).toISOString()]; return !x || (canRetry(x, now) && !x.plan) || (x.state === "skipped" && now - Date.parse(x.startedAt) >= 3600e3); };
     const at = storyTimes(now + MIN_LEAD_MINUTES * 60e3, now + MAKE_AHEAD_HOURS * 3600e3).find(free);
     if (at === undefined) return null;
     const key = new Date(at).toISOString();
-    const again = !!slots[key];
-    if (again) delete slots[key];
+    const again = !!slots[key] && slots[key]!.state !== "skipped";
+    delete slots[key];
     const lang = storyLanguage(at);
     const photos = await this.photos();
-    const choice = chooseStory({ at, history: Object.values(slots), photos, weather: await this.weather() });
+    const ask = { at, history: Object.values(slots), photos, weather: await this.weather() };
+    let choice = chooseStory(ask);
+    // No new photos left: earlier ones come back in a new mix, so the time isn't empty (George, Dec 25 2026).
+    const repackaged = "skip" in choice;
+    if (repackaged) choice = chooseStory({ ...ask, reuse: true });
     const base = { at: key, lang, jobId: null, postIds: [], notes: [], startedAt: new Date(now).toISOString() };
     if ("skip" in choice) {
       slots[key] = { ...base, topic: "tips", tipId: null, why: "homeowner tip", mediaIds: [], state: "skipped", notes: [choice.skip] };
@@ -169,7 +174,7 @@ export class Stories {
       slot.hook = lines[0]!.join(" ");
       slot.jobId = await this.d.renderer.submit(slot.plan);
       await this.makePosts(slot);
-      this.log(`${key}: making ${lang} ${choice.topic} (${choice.why}, tip ${choice.tip.id})${again ? " again" : ""}`);
+      this.log(`${key}: making ${lang} ${choice.topic} (${choice.why}, tip ${choice.tip.id})${repackaged ? " (repackaged photos)" : ""}${again ? " again" : ""}`);
     } catch (err) {
       slot.state = "held";
       slot.notes = [(err as Error).message];

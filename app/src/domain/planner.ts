@@ -161,6 +161,7 @@ export interface Issue {
 }
 
 /** Everything wrong with one day's lineup. */
+export const REVERSE_ORDER = "Spanish isn't in the reverse order of English.";
 export function dayIssues(entries: PlanEntry[]): Issue[] {
   const line = entries.filter((e) => e.at !== null).sort((a, b) => a.at! - b.at!);
   const out: Issue[] = [];
@@ -177,7 +178,7 @@ export function dayIssues(entries: PlanEntry[]): Issue[] {
   const order = (lang: Language) => line.filter((e) => e.lang === lang && both.includes(e.piece));
   const en = order("en"), es = order("es");
   if (en.map((e) => e.piece).join() !== es.map((e) => e.piece).reverse().join())
-    out.push({ ids: [...en, ...es].map((e) => e.id), message: "Spanish isn't in the reverse order of English." });
+    out.push({ ids: [...en, ...es].map((e) => e.id), message: REVERSE_ORDER });
   return out;
 }
 
