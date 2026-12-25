@@ -4,7 +4,8 @@
 // - Topics: roof systems, the season, the Valley's weather right now, and homeowner tips; never the
 //   same topic twice in a row.
 // - No story is the same: a photo is used in a story once in 90 days, and a tip's words come back only
-//   after TIP_REUSE_DAYS (always with other photos).
+//   after TIP_REUSE_DAYS (always with other photos). When there are no new photos left, the oldest ones come
+//   back in a new mix, so no story time stays empty (George, Dec 25 2026).
 import { checkBody, type Language, type Platform } from "./rules.ts";
 import { applySpanishGlossary } from "./glossary.ts";
 import { addDays, dayOf, slotTimes, TOPIC_LABEL, type Topic } from "./planner.ts";
@@ -118,6 +119,11 @@ export function chooseStory(input: {
   history: StorySlot[];
   photos: StoryPhoto[];
   weather: Weather[];
+  /**
+   * When new photos run out (George, Dec 25 2026: the day is always full), photos from earlier stories come back,
+   * the ones seen longest ago first, opening on another photo and never the same four together.
+   */
+  reuse?: boolean;
 }): StoryChoice | { skip: string } {
   const { at, history, weather } = input;
   const day = dayOf(at);
@@ -130,7 +136,13 @@ export function chooseStory(input: {
   for (const h of history) if (h.state === "making") h.mediaIds.forEach((m) => usedPhotos.add(m));
   const tipLast = new Map<string, number>();
   for (const h of history) if (h.tipId && h.state !== "skipped") tipLast.set(h.tipId, Math.max(tipLast.get(h.tipId) ?? 0, Date.parse(h.at)));
-  const fresh = input.photos.filter((p) => !usedPhotos.has(p.id)).sort((a, b) => b.score - a.score);
+  let fresh = input.photos.filter((p) => !usedPhotos.has(p.id)).sort((a, b) => b.score - a.score);
+  const shown = history.filter((h) => h.state !== "skipped" && h.state !== "held" && h.mediaIds.length);
+  if (input.reuse) {
+    const last = new Map<string, string>();
+    for (const h of shown) for (const m of h.mediaIds) if (h.at > (last.get(m) ?? "")) last.set(m, h.at);
+    fresh = [...input.photos].sort((a, b) => (last.get(a.id) ?? "").localeCompare(last.get(b.id) ?? "") || b.score - a.score);
+  }
   const photosFor = (topic: Topic) => (topic === "tips" ? fresh : fresh.filter((p) => p.topic === topic));
   const fits = (tip: StoryTip) => (!tip.seasons || tip.seasons.includes(season)) && photosFor(tip.topic).length >= PHOTOS_PER_STORY;
   const notRecent = (tip: StoryTip) => (tipLast.get(tip.id) ?? 0) < since(TIP_REUSE_DAYS);
@@ -155,9 +167,9 @@ export function chooseStory(input: {
   homeTips.sort((a, b) => Number(!!b.tip.seasons) - Number(!!a.tip.seasons) || oldestFirst(a.tip, b.tip));
   groups.push(...(prev?.why === "roof system" ? [homeTips, systemTips] : [systemTips, homeTips]));
 
-  const allowed = (x: Cand) => fits(x.tip) && keyOf(x.tip, x.why) !== lastTopicKey && x.tip.topic !== (prev?.why === "roof system" ? prev.topic : undefined);
+  const allowed = (x: Cand) => fits(x.tip) && (!input.reuse || repackPhotos(photosFor(x.tip.topic), shown, prev?.mediaIds ?? []).length > 0) && keyOf(x.tip, x.why) !== lastTopicKey && x.tip.topic !== (prev?.why === "roof system" ? prev.topic : undefined);
   const pick = (c: Cand): StoryChoice => ({
-    tip: c.tip, topic: c.tip.topic, why: c.why, photos: pickPhotos(photosFor(c.tip.topic), prev?.mediaIds ?? []), closing: past.length % STORY_CLOSINGS.length,
+    tip: c.tip, topic: c.tip.topic, why: c.why, photos: input.reuse ? repackPhotos(photosFor(c.tip.topic), shown, prev?.mediaIds ?? []) : pickPhotos(photosFor(c.tip.topic), prev?.mediaIds ?? []), closing: past.length % STORY_CLOSINGS.length,
   });
   // A tip not used in TIP_REUSE_DAYS, in the order above.
   for (const g of groups) {
@@ -179,6 +191,26 @@ function pickPhotos(list: StoryPhoto[], avoid: string[]): string[] {
   for (let i = 0; out.length < PHOTOS_PER_STORY && i < src.length; i += step) out.push(src[i]!.id);
   for (const p of src) if (out.length < PHOTOS_PER_STORY && !out.includes(p.id)) out.push(p.id);
   return out;
+}
+
+/** Photos from earlier stories in a new story: another opening photo, never the same four. Empty when that can't be done. */
+export function repackPhotos(list: StoryPhoto[], shown: StorySlot[], avoid: string[]): string[] {
+  const opened = new Map<string, string>();
+  for (const h of shown) if (h.at > (opened.get(h.mediaIds[0]!) ?? "")) opened.set(h.mediaIds[0]!, h.at);
+  const pool = list.filter((p) => !avoid.includes(p.id));
+  const src = pool.length >= PHOTOS_PER_STORY ? pool : list;
+  const sets = new Set(shown.map((h) => [...h.mediaIds].sort().join()));
+  // Opens on a photo no story opened on, or the one that did longest ago.
+  for (const first of [...src].sort((a, b) => (opened.get(a.id) ?? "").localeCompare(opened.get(b.id) ?? ""))) {
+    const rest = src.filter((p) => p !== first);
+    for (let i = 0; i + PHOTOS_PER_STORY - 1 <= rest.length; i++) {
+      // Photos that were together before are next to each other in the list, so they are taken apart.
+      const step = Math.max(1, Math.floor(Math.min(rest.length - i, 12) / (PHOTOS_PER_STORY - 1)));
+      const pick = [first.id, ...Array.from({ length: PHOTOS_PER_STORY - 1 }, (_, k) => rest[i + k * step]!.id)];
+      if (!sets.has([...pick].sort().join())) return pick;
+    }
+  }
+  return [];
 }
 
 // ---------------------------------------------------------------- words and the render plan

@@ -100,7 +100,7 @@ test("frames the answer skipped don't count as seen", async () => {
 async function harness(shows: Record<string, FrameSubject>, looker?: FootageLooker) {
   const repo = new MemoryRepository();
   const studio = new Studio(repo, () => new Date(AT));
-  const made: { ids: string[]; standingSeam?: boolean }[] = [];
+  const made: { ids: string[]; standingSeam?: boolean; reuse?: boolean }[] = [];
   let looked = 0;
   const pipeline = new Pipeline({
     studio, repo, folderId: "x",
@@ -117,6 +117,7 @@ async function harness(shows: Record<string, FrameSubject>, looker?: FootageLook
     reels: {
       make: async (input) => {
         made.push({ ids: input.media.map((m) => m.name), standingSeam: input.standingSeam });
+        Object.defineProperty(made.at(-1)!, "reuse", { value: input.reuse, enumerable: false });
         input.onRecipe?.({ hookStyle: "question", durationSeconds: 20, cutCount: 8, openingShot: null, musicTrack: "a", voice: "Chris" });
         return `job_${made.length}_aaaaaaaaaaaaaa`;
       },
@@ -175,4 +176,25 @@ test("clips are looked at once, ahead of time; a person's label stays", async ()
   await h.pipeline.setRoofSystem(h.ids["night-job.mov"]!, "flat", "george");
   const again = (await h.pipeline.pickable()).find((m) => m.name === "night-job.mov")!;
   assert.deepEqual([again.roofSystem, again.footage!.state], ["flat", "ok"]);
+});
+
+test("a clip from an earlier post can be offered again to Autopilot, once it was looked at, and its reel is told to repackage", async () => {
+  // George, Dec 25 2026: the day is always full; step 1 for a person still offers only files not used yet.
+  const h = await harness({ "house.mov": "standing_seam", "night-job.mov": "metal_deck" });
+  const first = await h.reel(["house.mov"], SEAM);
+  const p = (await h.repo.getPost(first.id))!;
+  p.status = "scheduled"; p.approvedAt = AT;
+  await h.repo.updatePost(p, "ready_for_review");
+  await h.pipeline.lookSome();
+  assert.deepEqual((await h.pipeline.pickable()).map((m) => m.name), ["night-job.mov"]);
+  const again = Object.fromEntries((await h.pipeline.reusable()).map((m) => [m.name, m]));
+  assert.equal(again["house.mov"]!.usedAt, AT);
+  assert.equal(again["house.mov"]!.footage!.state, "ok");
+  assert.equal(again["night-job.mov"]!.usedAt, null);
+  const n = h.made.length;
+  await h.pipeline.startPosts({ mediaIds: [h.ids["house.mov"]!], platforms: ["tiktok_video"], languages: ["en"], angle: null, reuse: true });
+  await h.pipeline.background;
+  assert.equal(h.made.length, n + 1);
+  assert.equal(h.made.at(-1)!.reuse, true);
+  assert.equal(h.made[0]!.reuse, false);
 });

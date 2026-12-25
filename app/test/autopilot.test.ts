@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  angleFor, assignTimes, AUTOPILOT_SLOTS, chooseTopics, cityFor, freshReelBatches, looksFinished, pickShowcase, readSettings, showcaseKind, showcaseLanguage, scoresFromGroups, stockBySystem, type Stock,
+  angleFor, assignTimes, AUTOPILOT_SLOTS, chooseTopics, cityFor, freshReelBatches, looksFinished, pickShowcase, readSettings, showcaseKind, showcaseLanguage, nextFill, reusePhotos, type ReusableFile, scoresFromGroups, stockBySystem, type Stock,
 } from "../src/domain/autopilot.ts";
 import { dayOf, dayProblems, slotTimes, topicFromText, type PlanEntry, type Topic } from "../src/domain/planner.ts";
 import { MemoryRepository } from "../src/db/repository.ts";
@@ -86,7 +86,7 @@ test("settings are clamped and off by default", () => {
 
 const NOW = Date.parse("2026-12-07T19:00:00Z"); // 1 PM Central, Monday
 
-async function setup(opts: { badSpanish?: boolean; failVideo?: boolean; finished?: number; boards?: { id: string; name: string }[] } = {}) {
+async function setup(opts: { badSpanish?: boolean; failVideo?: boolean; finished?: number; boards?: { id: string; name: string }[]; usedUp?: boolean } = {}) {
   const repo = new MemoryRepository();
   let now = NOW;
   const studio = new Studio(repo, () => new Date(now));
@@ -106,17 +106,24 @@ async function setup(opts: { badSpanish?: boolean; failVideo?: boolean; finished
   for (let i = 0; i < (opts.finished ?? 0); i++) await file("metal", "photo", `Finished standing seam metal roof on a home, clean lines, view ${i}`, 90 - i);
   for (const s of ["shingles", "metal"]) for (let i = 0; i < 3; i++) await file(s, "video");
   for (const s of ["shingles", "metal", "stone_coated", "tpo", "gutters", "flat"]) await file(s, "photo");
-  const started: { mediaIds: string[]; platforms: Platform[]; angle: string | null; skip?: { platform: Platform; language: Language }[] }[] = [];
+  if (opts.usedUp) for (const sys of ["shingles", "metal", "flat"]) for (let i = 0; i < 5; i++) await file(sys, "photo");
+  const posted = new Map<string, string>();
+  const covers = new Map<string, { at: string; mediaIds: string[] }[]>();
+  const started: { mediaIds: string[]; platforms: Platform[]; angle: string | null; skip?: { platform: Platform; language: Language }[]; reuse?: boolean }[] = [];
   const autopilot = new Autopilot({
     repo,
     now: () => now,
     pinterestBoards: opts.boards ? async () => opts.boards! : undefined,
     planner,
     pipeline: {
-      pickable: async () => (await repo.listMedia("selected")).map((m) => ({ ...m, similar: 0 })),
+      // usedUp: every file was in a post before, except shingle videos never used (the library of Dec 25 2026).
+      pickable: async () => (await repo.listMedia("selected")).filter((m) => !opts.usedUp || (m.roofSystem === "shingles" && m.kind === "video" && !posted.has(m.id))).map((m) => ({ ...m, similar: 0 })),
+      ...(opts.usedUp ? { reusable: async () => (await repo.listMedia("selected")).map((m) => ({ ...m, usedAt: posted.get(m.id) ?? (m.roofSystem === "shingles" && m.kind === "video" ? null : "2026-12-01T12:00:00Z"), covers: covers.get(m.id) ?? [] })) } : {}),
       showcasable: () => repo.listMedia("selected"),
       startPosts: async (input) => {
         started.push(input);
+        for (const id of input.mediaIds) posted.set(id, new Date(now).toISOString());
+        covers.set(input.mediaIds[0]!, [...(covers.get(input.mediaIds[0]!) ?? []), { at: new Date(now).toISOString(), mediaIds: input.mediaIds }]);
         const out: Post[] = [];
         const k = started.length;
         const sys = ["seam", "ridge", "valley", "flashing", "vent", "edge"][k % 6];
@@ -411,4 +418,81 @@ test("Pinterest: no pin while Metricool doesn't show Pinterest, or no board fits
   } finally {
     setConnectedNetworks(null);
   }
+});
+
+// ---------------------------------------------------------------- the day is always full (George, Dec 25 2026)
+
+test("no new footage left: every day still has 5 pieces, 2 of them reels, at all ten times", async () => {
+  // George, Dec 25 2026: "no matter what, the day has to be full every day. If we have to reuse and repackage videos, then we can."
+  const { autopilot, started, setNow } = await setup({ usedUp: true });
+  await autopilot.set({ on: true, showcase: false }, "george");
+  for (let d = 0; d < 7; d++) {
+    setNow(NOW + d * 86400e3);
+    await autopilot.run();
+    await autopilot.run();
+    const day = dayOf(NOW + (d + 1) * 86400e3);
+    const rec = (await autopilot.days())[day]!;
+    assert.equal(rec.pieces.length, 5, `${day}: ${JSON.stringify(rec.skipped)}`);
+    assert.equal(rec.pieces.filter((p) => p.kind === "reel").length, 2, day);
+    assert.equal(new Set(rec.pieces.flatMap((p) => Object.values(p.at))).size, 10, `${day}: ten different times`);
+    const ids = rec.pieces.flatMap((p) => p.mediaIds);
+    assert.equal(new Set(ids).size, ids.length, "no file twice in a day");
+  }
+  // The reel maker is told, so it looks for a new opening and a new mix.
+  assert.ok(started.some((x) => x.platforms.includes("tiktok_video") && x.reuse));
+  assert.ok(!started[0]!.reuse, "new footage goes first and keeps the normal rules");
+});
+
+test("a day that already has one reel is filled up around it, and so are today's empty times", async () => {
+  const { autopilot, repo, setNow } = await setup({ usedUp: true });
+  await autopilot.set({ on: true, showcase: false }, "george");
+  await autopilot.run();
+  await autopilot.run();
+  // What Dec 24 and 25 looked like: one shingles reel in the morning, nothing else.
+  const days = (await repo.getSetting("autopilot_days")) as any;
+  const rec = days["2026-12-08"];
+  const gone = rec.pieces.splice(1);
+  for (const p of gone) for (const id of p.postIds) { const x = (await repo.getPost(id))!; const from = x.status; x.status = "rejected"; await repo.updatePost(x, from); }
+  const at = { en: "2026-12-08T13:30:00.000Z", es: "2026-12-08T16:30:00.000Z" };
+  rec.pieces[0].at = at;
+  for (const id of rec.pieces[0].postIds) { const x = (await repo.getPost(id))!; x.scheduledFor = at[x.language as Language]; await repo.updatePost(x, x.status); }
+  await repo.setSetting("autopilot_days", days);
+  setNow(NOW + 2 * 3600e3);
+  await autopilot.run();
+  const full = (await autopilot.days())["2026-12-08"]!;
+  assert.equal(full.pieces.length, 5, JSON.stringify(full.skipped));
+  // The next day at noon, with only the morning's piece again: the afternoon gets filled.
+  const again = (await repo.getSetting("autopilot_days")) as any;
+  again["2026-12-08"].pieces.splice(1);
+  await repo.setSetting("autopilot_days", again);
+  for (const p of await repo.listPosts()) if (!rec.pieces[0].postIds.includes(p.id)) { const from = p.status; p.status = "rejected"; await repo.updatePost(p, from); }
+  const noon = Date.parse("2026-12-08T17:30:00Z"); // 11:30 AM Central
+  setNow(noon);
+  await autopilot.run();
+  const today = (await autopilot.days())["2026-12-08"]!;
+  assert.ok(today.pieces.length >= 3, JSON.stringify(today));
+  for (const p of today.pieces.slice(1)) for (const t of Object.values(p.at)) assert.ok(Date.parse(t!) >= noon + 75 * 60e3, "far enough ahead to be made");
+});
+
+test("reels that keep failing stop after a few tries (each one costs voice credits)", async () => {
+  const { autopilot, started, setNow } = await setup({ usedUp: true, failVideo: true });
+  await autopilot.set({ on: true, showcase: false }, "george");
+  for (let h = 0; h < 8; h++) { setNow(NOW + h * 61 * 60e3); await autopilot.run(); await autopilot.run(); }
+  const forDay = (await autopilot.days())["2026-12-08"]!.pieces.length;
+  assert.ok(forDay <= 10, `${forDay} pieces tried`);
+  assert.ok(started.length <= 15);
+});
+
+test("a repackaged photo post opens on another photo, or shows other photos behind it, never the same post", () => {
+  const ph = (id: string, covers: string[][] = []): ReusableFile => ({ id, kind: "photo", roofSystem: "tile", duration: 0, score: 80, usedAt: "2026-12-01T00:00:00Z", covers: covers.map((mediaIds) => ({ at: "2026-12-01T00:00:00Z", mediaIds })) });
+  assert.equal(reusePhotos([ph("a", [["a"]]), ph("b")])[0], "b");
+  assert.deepEqual(reusePhotos([ph("a", [["a"]]), ph("b", [["b"]])]), ["a", "b"]);
+  assert.deepEqual(reusePhotos([ph("a", [["a"]])]), [], "the only photo, already posted alone");
+});
+
+test("footage rules still hold when repackaging: metal reels only from standing seam clips that were looked at", () => {
+  const v = (id: string, state: "ok" | "waiting" | "no", standingSeam: boolean): ReusableFile => ({ id, kind: "video", roofSystem: "metal", duration: 40, score: 80, usedAt: "2026-12-01T00:00:00Z", covers: [], footage: { state, standingSeam } });
+  const ask = { onDay: [], taken: new Set<string>(), lastUsed: {}, reelsLeft: 1, extraReelsLeft: 0, photoOk: true };
+  assert.equal(nextFill({ ...ask, files: [v("deck", "no", false), v("new", "waiting", false), v("exposed", "ok", false)] }), null);
+  assert.deepEqual(nextFill({ ...ask, files: [v("deck", "no", false), v("seam", "ok", true)] })!.media, ["seam"]);
 });

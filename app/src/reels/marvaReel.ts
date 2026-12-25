@@ -34,6 +34,8 @@ export const hasVoice = (v: { sourceId?: string; seconds?: number; words?: unkno
 export const REUSE_DAYS = 90;
 /** Days before a section can come back in the same language. George, Dec 6: Spanish may reuse after 14 days. */
 export const reuseDays = (language: Language) => (language === "es" ? 14 : REUSE_DAYS);
+/** Days a reel's opening shot is remembered, so another reel never opens the same way. */
+export const OPENING_DAYS = 365;
 const DAY = 86_400_000;
 
 type Src = { driveId: string; sourceId: string; seconds: number };
@@ -182,6 +184,24 @@ function reelOpenings(usage: ClipUse[]): ClipUse[] {
   for (const u of usage) if (u.job && !first.has(u.job)) first.set(u.job, u);
   return [...first.values()];
 }
+
+/** Every reel on record, as its shots in order. */
+function reelsMade(usage: ClipUse[]): ClipUse[][] {
+  const jobs = new Map<string, ClipUse[]>();
+  for (const u of usage) if (u.job) jobs.set(u.job, [...(jobs.get(u.job) ?? []), u]);
+  return [...jobs.values()];
+}
+
+/** How much of a section viewers already saw, 0 to 1. A section shown yesterday counts double one from long ago. */
+function seenBefore(usage: ClipUse[], start: number, end: number, now: number): number {
+  let most = 0;
+  for (const u of usage) {
+    const share = Math.max(0, Math.min(end, u.end) - Math.max(start, u.start)) / (end - start);
+    const age = Math.min(1, Math.max(0, now - Date.parse(u.at)) / (REUSE_DAYS * DAY));
+    most = Math.max(most, share * (1 - age / 2));
+  }
+  return most;
+}
 const LANG_NAME: Record<string, string> = { en: "English", es: "Spanish" };
 
 /** A reel that ran out of unused footage. `detail` is for the log: what each clip has left. */
@@ -221,7 +241,13 @@ export function footageLeft(media: MediaItem[], language: Language, usage: ClipU
 
 type ShotNeed = { seconds: number; motion: MarvaReelPlan["shots"][number]["motion"]; speed: 0.5 | 1; flash: boolean };
 type MomentIndex = ReadonlyMap<string, ReadonlyMap<number, ShotMoment>>;
-type ShotOptions = { moments?: MomentIndex; openings?: ClipUse[] };
+type ShotOptions = {
+  moments?: MomentIndex; openings?: ClipUse[];
+  /** Footage from earlier reels may come back (George, Dec 25 2026: the day is always full), with a new opening shot and a new mix. */
+  reuse?: boolean;
+  /** With `reuse`: take the first section that fits instead of the least seen one, for clips with little to spare. */
+  firstFit?: boolean;
+};
 type ShotSelection = { shots: MarvaReelPlan["shots"]; used: ClipUse[] };
 
 class ReelMixError extends Error {}
@@ -248,6 +274,7 @@ export function pickShots(
   media: MediaItem[], needs: ShotNeed[], language: Language, usage: ClipUse[], now: Date,
   twin: ClipUse[] = [], options: ShotOptions = {},
 ): ShotSelection {
+  if (options.reuse) return reuseShots(media, needs, language, usage, now, twin, options);
   if (options.moments?.size) {
     try {
       return collectShots(media, needs, language, usage, now, twin, options);
@@ -259,9 +286,33 @@ export function pickShots(
   return collectShots(media, needs, language, usage, now, twin, { openings: options.openings });
 }
 
+/**
+ * A reel from footage that may have been in earlier reels. It never opens on a shot another reel opened on,
+ * and never repeats another reel's mix; it tries other orders of the clips until both hold, or fails.
+ */
+function reuseShots(
+  media: MediaItem[], needs: ShotNeed[], language: Language, usage: ClipUse[], now: Date, twin: ClipUse[], options: ShotOptions,
+): ShotSelection {
+  const before = reelsMade(usage);
+  const tries: { turn: number; opt: ShotOptions }[] = options.moments?.size ? [{ turn: 0, opt: options }] : [];
+  for (const firstFit of [false, true]) for (let turn = 0; turn < Math.max(1, media.length); turn++) tries.push({ turn, opt: { ...options, moments: undefined, firstFit } });
+  let last: unknown;
+  for (const { turn, opt } of tries) {
+    try {
+      const pick = collectShots([...media.slice(turn), ...media.slice(0, turn)], needs, language, usage, now, twin, opt);
+      if (before.some((reel) => sameMix(pick.used, reel))) throw new ReelMixError("This reel would look the same as an earlier reel made from these clips.");
+      return pick;
+    } catch (err) {
+      if (!(err instanceof FootageError) && !(err instanceof ReelMixError)) throw err;
+      last = err;
+    }
+  }
+  throw last;
+}
+
 function collectShots(
   media: MediaItem[], needs: ShotNeed[], language: Language, usage: ClipUse[], now: Date,
-  twin: ClipUse[], { moments, openings = [] }: ShotOptions,
+  twin: ClipUse[], { moments, openings = [], reuse = false, firstFit = false }: ShotOptions,
 ): ShotSelection {
   const cutoff = now.getTime() - reuseDays(language) * DAY;
   const taken = usage.filter((u) => u.language === language && Date.parse(u.at) >= cutoff);
@@ -282,27 +333,36 @@ function collectShots(
     // Fresh sections first. Spanish (George, Dec 6: "reuse footage but not exact frame sequence") may then
     // take a section that overlaps an earlier reel's by at most half, so no shot repeats the same run of frames.
     // Within one reel sections never overlap.
-    const tiers: [number, boolean][] = language === "es" ? [[0, true], [0, false], [0.5, true], [0.5, false]] : [[0, true], [0, false]];
+    // With `reuse` (the day has to be full) a half new section comes next, then any section, least seen first.
+    const tiers: [number, boolean][] = [[0, true], [0, false]];
+    if (language === "es" || reuse) tiers.push([0.5, true], [0.5, false]);
+    if (reuse) tiers.push([1, true], [1, false]);
     const opening = shots.length === 0;
+    const weigh = reuse && !firstFit;
     for (const [share, apart] of twin.length ? tiers : tiers.filter(([, a]) => !a)) {
       let best: { video: MediaItem; start: number; end: number; turn: number; score: number } | undefined;
       for (let k = 0; k < videos.length; k++) {
         const v = videos[(turn + k) % videos.length]!;
         const before = [...taken, ...(apart ? twin : [])].filter((u) => u.driveId === v.driveFileId);
+        // English and Spanish go to the same pages, so what either language showed counts as seen.
+        const seen = weigh ? [...usage, ...twin].filter((u) => u.driveId === v.driveFileId) : [];
         const mine = used.filter((u) => u.driveId === v.driveFileId);
         const scores = moments?.get(v.sourceId!);
         const differentClip = opening && twin[0] && twin[0].driveId !== v.driveFileId ? 2 : 0;
+        // A clip that opened other reels looks like them even from another second: open on another clip when there is one.
+        const openedWith = 0.5 * Math.min(4, openings.filter((u) => u.driveId === v.driveFileId).length);
         const repeatedClip = used.at(-1)?.driveId === v.driveFileId ? 0.15 : 0;
-        for (let i = 0, step = share ? 0.05 : 0.25, start = 0.2; start + len <= v.duration! - 0.1; i++, start = Math.round((0.2 + i * step) * 1000) / 1000) {
+        for (let i = 0, step = share === 0.5 ? 0.05 : 0.25, start = 0.2; start + len <= v.duration! - 0.1; i++, start = Math.round((0.2 + i * step) * 1000) / 1000) {
           const end = start + len;
           if (opening && blockedOpening(v.driveFileId, start)) continue;
           if (mine.some((u) => overlaps(start, end, u.start, u.end))) continue;
           if (before.some((u) => Math.min(end, u.end) - Math.max(start, u.start) > share * len + 0.01)) continue;
-          const score = differentClip + (moments ? momentScore(scores, start, end, opening) - repeatedClip : 0);
+          let score = differentClip + (moments ? momentScore(scores, start, end, opening) - repeatedClip : 0);
+          if (weigh) score -= seenBefore(seen, start, end, now.getTime()) + (k ? 0.1 : 0) + (opening ? openedWith : 0);
           if (!best || score > best.score) best = { video: v, start, end, turn: (turn + k + 1) % videos.length, score };
-          if (!scores) break;
+          if (!scores && !weigh) break;
         }
-        if (best && !moments && (!opening || !twin.length || best.score > 0)) break;
+        if (best && !moments && !weigh && (!opening || !twin.length || best.score > 0)) break;
       }
       if (!best) continue;
       const { video, start, end } = best;
@@ -418,7 +478,7 @@ export class ReelMaker {
   }
 
   /** Script, voice, music and shots -> a render job on the video server. Returns the job id. */
-  async make(input: { media: MediaItem[]; language: Language; caption: string; hook: string; guide: string; hookSeconds?: number; standingSeam?: boolean; liveJobs?: Set<string>; onRecipe?: (recipe: ReelRenderRecipe) => void }): Promise<string> {
+  async make(input: { media: MediaItem[]; language: Language; caption: string; hook: string; guide: string; hookSeconds?: number; standingSeam?: boolean; reuse?: boolean; liveJobs?: Set<string>; onRecipe?: (recipe: ReelRenderRecipe) => void }): Promise<string> {
     const { media, language } = input;
     const facts = media.map((m) => m.description).filter((x): x is string => !!x);
     if (!media.some((m) => m.sourceId)) throw new Error("No usable clips for this reel.");
@@ -429,7 +489,7 @@ export class ReelMaker {
     const preflight = (seconds: number) => {
       const rough = Array.from({ length: Math.ceil(seconds / 2) + 2 }, () => ({ seconds: 2.3, motion: "pushin" as const, speed: 1 as const, flash: false }));
       const now = this.now();
-      pickShots(media, rough, language, usage, now, twinOf(usage, media, language, now), { openings: reelOpenings(usage) });
+      pickShots(media, rough, language, usage, now, twinOf(usage, media, language, now), { openings: reelOpenings(usage), reuse: input.reuse });
     };
     const { voice: voiceProvider } = this.d;
     // George's approved reel style has a voice over. Never render (or send) a reel without one: fail so it is held and remade.
@@ -485,7 +545,7 @@ export class ReelMaker {
           || (u.language !== language && Date.parse(u.at) >= recent))
         : fresh;
       const twin = twinOf(usage, media, language, now);
-      const { shots, used } = pickShots(media, needs, language, usage, now, twin, { moments, openings: reelOpenings(usage) });
+      const { shots, used } = pickShots(media, needs, language, usage, now, twin, { moments, openings: reelOpenings(usage), reuse: input.reuse });
       const plan: MarvaReelPlan = {
         kind: "marva_reel",
         introSourceId: kit.intro.sourceId, outroSourceId: kit.outro.sourceId, logoSourceId: kit.logo.sourceId,
@@ -538,10 +598,15 @@ export class ReelMaker {
     return footageLeft(media, language, usage, this.now());
   }
 
-  /** Footage that still counts: approved within 90 days, or held by a reel made in the last 2 days. */
+  /**
+   * Footage that still counts: approved within 90 days, or held by a reel made in the last 2 days.
+   * The opening shot of every approved reel is remembered for a year, so no reel opens like an earlier one.
+   */
   private async liveUsage(): Promise<ClipUse[]> {
     const now = this.now().getTime();
-    return (((await this.d.settings.get(USAGE_KEY)) ?? []) as ClipUse[]).filter((u) =>
+    const all = ((await this.d.settings.get(USAGE_KEY)) ?? []) as ClipUse[];
+    const openings = new Set(reelOpenings(all));
+    return all.filter((u) => (!u.pending && openings.has(u) && Date.parse(u.at) >= now - OPENING_DAYS * DAY) ||
       // Entries from before Dec 4 2026 have no job: they came from test reels, so they only hold footage briefly.
       Date.parse(u.at) >= now - (u.pending || !u.job ? PENDING_DAYS : REUSE_DAYS) * DAY);
   }

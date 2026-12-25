@@ -2,7 +2,7 @@
 // system, in English and Spanish, and sends what passes every check to Metricool without a click.
 // Anything a check stops is held back and listed. Pure functions only; app/src/autopilot.ts runs it.
 import type { Language, Platform } from "./rules.ts";
-import { dayIssues, TOPIC_LABEL, type PlanEntry, type Topic } from "./planner.ts";
+import { dayIssues, REVERSE_ORDER, TOPIC_LABEL, type PlanEntry, type Topic } from "./planner.ts";
 
 export const AUTOPILOT_KEY = "autopilot";
 export const AUTOPILOT_DAYS_KEY = "autopilot_days";
@@ -54,6 +54,13 @@ export const MAKING_HOURS = 6;
 /** A day with fewer systems than wanted is looked at again this often, until this hour (Central). */
 export const TOP_UP_EVERY_MINUTES = 60;
 export const TOP_UP_UNTIL_HOUR = 20;
+/** Today's empty times are filled until this hour (Central), and only times at least this far ahead (a reel takes a while to make). */
+export const FILL_TODAY_UNTIL_HOUR = 17;
+export const FILL_TODAY_LEAD_MINUTES = 75;
+/** Pieces a day may hold back before the Studio stops trying: each reel tried costs vidIQ credits. */
+export const MAX_EXTRA_TRIES = 5;
+/** Reels over the chosen number that may fill a day when photo posts can't. */
+export const MAX_EXTRA_REELS = 2;
 /** After this many days of autopilot, the "What's working" numbers start choosing topics. */
 export const LEARN_AFTER_DAYS = 7;
 
@@ -105,6 +112,8 @@ export interface AutoPiece {
   showcase?: boolean;
   /** The daily Pinterest pin of a finished job (George, Dec 16 2026): one language, Pinterest only. */
   pin?: boolean;
+  /** Made to fill the day with files that were posted before (George, Dec 25 2026), cut and written new. */
+  reused?: boolean;
   /** Storm-day post (George, Dec 9): the NWS warning it answers, e.g. "Severe Thunderstorm Warning". */
   storm?: string;
   /** Why something was held back, in plain words. */
@@ -229,6 +238,86 @@ export function chooseTopics(input: {
   return { picked, skipped };
 }
 
+// ---------------------------------------------------------------- the day is always full
+
+/**
+ * George, Dec 25 2026: "no matter what, the day has to be full every day. If we have to reuse and repackage
+ * videos, then we can. Just they cannot have the same opening screen and be the exact same as before."
+ * When new files run out, files posted before come back, the ones seen longest ago first.
+ */
+export interface ReusableFile {
+  id: string; kind: "photo" | "video"; roofSystem: string | null; duration: number | null; score: number | null;
+  footage?: { state: "ok" | "waiting" | "no"; standingSeam: boolean };
+  usedAt: string | null;
+  covers: { at: string; mediaIds: string[] }[];
+}
+export interface Fill extends Choice { media: string[]; reused: boolean }
+
+/** A repackaged reel gets more clips than it needs, so its opening and its mix can be new. */
+export const REUSE_REEL_SECONDS = 60;
+export const REUSE_REEL_CLIPS = 6;
+
+/**
+ * Photos for a repackaged photo post, or none. It opens on a photo no earlier post opened on; when every photo
+ * did, on the one that opened a post longest ago, with other photos behind it. Never the same post again.
+ */
+export function reusePhotos(photos: ReusableFile[]): string[] {
+  const coverAt = (p: ReusableFile) => p.covers.map((c) => c.at).sort().at(-1) ?? "";
+  const same = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
+  for (const cover of [...photos].sort((a, b) => coverAt(a).localeCompare(coverAt(b)))) {
+    const rest = photos.filter((p) => p !== cover).map((p) => p.id);
+    if (!cover.covers.length) return [cover.id, ...rest.slice(0, CAROUSEL_PHOTOS - 1)];
+    for (let i = 0; i < rest.length; i++) {
+      const set = [cover.id, ...rest.slice(i, i + CAROUSEL_PHOTOS - 1)];
+      if (!cover.covers.some((c) => same(c.mediaIds, set))) return set;
+    }
+  }
+  return [];
+}
+
+/**
+ * The next piece for a day that isn't full: a roof system with the fewest pieces that day, then the one posted
+ * longest ago; a reel while the day has fewer reels than wanted, else a photo post, else one more reel.
+ */
+export function nextFill(input: {
+  files: ReusableFile[];
+  /** Systems already on the day, one entry per piece. */
+  onDay: Topic[];
+  /** Files already on the day. */
+  taken: Set<string>;
+  lastUsed: Partial<Record<Topic, string>>;
+  reelsLeft: number;
+  extraReelsLeft: number;
+  photoOk: boolean;
+}): Fill | null {
+  const byId = new Map(input.files.map((f) => [f.id, f]));
+  const stock = stockBySystem(input.files.filter((f) => !input.taken.has(f.id)));
+  const oldest = (a: ReusableFile, b: ReusableFile) => (a.usedAt ?? "").localeCompare(b.usedAt ?? "") || (b.score ?? 0) - (a.score ?? 0);
+  const files = (list: { id: string }[]) => list.map((x) => byId.get(x.id)!).sort(oldest);
+  const reel = (t: Topic): string[] => {
+    const out: ReusableFile[] = [];
+    let seconds = 0;
+    for (const v of files(stock.get(t)!.videos)) {
+      if (seconds >= REUSE_REEL_SECONDS || out.length >= REUSE_REEL_CLIPS) break;
+      out.push(v);
+      seconds += v.duration ?? 0;
+    }
+    return seconds >= REEL_MIN_SECONDS ? out.map((v) => v.id) : [];
+  };
+  const count = (t: Topic) => input.onDay.filter((x) => x === t).length;
+  const topics = [...AUTO_TOPICS].sort((a, b) => count(a) - count(b) || Number(a === "tips") - Number(b === "tips")
+    || (input.lastUsed[a] ?? "").localeCompare(input.lastUsed[b] ?? "") || AUTO_TOPICS.indexOf(a) - AUTO_TOPICS.indexOf(b));
+  const make = (topic: Topic, kind: "reel" | "photo", media: string[]): Fill => ({ topic, kind, media, reused: media.some((id) => !!byId.get(id)!.usedAt) });
+  const find = (kind: "reel" | "photo") => {
+    for (const t of topics) {
+      const media = kind === "reel" ? reel(t) : reusePhotos(files(stock.get(t)!.photos));
+      if (media.length) return make(t, kind, media);
+    }
+    return null;
+  };
+  return (input.reelsLeft > 0 ? find("reel") : null) ?? (input.photoOk ? find("photo") : null) ?? (input.reelsLeft <= 0 && input.extraReelsLeft > 0 ? find("reel") : null);
+}
+
 /** Results score per roof system from the "What's working" topic groups (labels -> topics). */
 export function scoresFromGroups(groups: { label: string; posts: number; score: number; leads?: number }[], minPosts = 3): Partial<Record<Topic, number>> | null {
   const byLabel = new Map(Object.entries(TOPIC_LABEL).map(([t, l]) => [l, t as Topic]));
@@ -251,8 +340,9 @@ export function scoresFromGroups(groups: { label: string; posts: number; score: 
  * Gives each piece an English and a Spanish time from the free slots so the day keeps every
  * posting rule (Spanish in reverse order of English, never back to back, never the same topic twice
  * in a row), counting what's already on the day. Returns null when it can't be done.
+ * `anyOrder` lets go of the reverse order only: a piece added to a day already started often can't keep it.
  */
-export function assignTimes(pieces: { id: string; topic: Topic | null; media: string[]; platforms: Platform[] }[], free: number[], existing: PlanEntry[]): Map<string, Record<Language, number>> | null {
+export function assignTimes(pieces: { id: string; topic: Topic | null; media: string[]; platforms: Platform[] }[], free: number[], existing: PlanEntry[], anyOrder = false): Map<string, Record<Language, number>> | null {
   const n = pieces.length;
   if (!n) return new Map();
   const slots = [...free].sort((a, b) => a - b);
@@ -283,7 +373,24 @@ export function assignTimes(pieces: { id: string; topic: Topic | null; media: st
     }
     return walk(k + 1, e, s, acc);
   };
-  const found = walk(0, 0, 0, []);
+  // Any order: every slot takes any version still missing (English before its Spanish), or stays empty.
+  const issuesOf = (list: PlanEntry[]) => dayIssues(list).filter((i) => i.message !== REVERSE_ORDER);
+  const loose = (k: number, acc: PlanEntry[]): PlanEntry[] | null => {
+    if (++tries > 20_000) return null;
+    if (acc.length === 2 * n) return issuesOf([...existing, ...acc]).every((i) => before.has(`${i.message}|${[...i.ids].sort().join()}`)) ? acc : null;
+    if (slots.length - k < 2 * n - acc.length) return null;
+    const t = slots[k]!;
+    const has = (p: (typeof pieces)[number], lang: Language) => acc.some((x) => x.piece === p.id && x.lang === lang);
+    const next = [...pieces.filter((p) => !has(p, "en")).slice(0, 1).map((p) => entry(p, "en", t)), ...pieces.filter((p) => has(p, "en") && !has(p, "es")).map((p) => entry(p, "es", t))];
+    for (const e of next) {
+      const line = [...existing.filter((x) => x.at !== null && x.at <= t), ...acc, e];
+      if (issuesOf(line).some((i) => i.ids.includes(e.id))) continue;
+      const r = loose(k + 1, [...acc, e]);
+      if (r) return r;
+    }
+    return loose(k + 1, acc);
+  };
+  const found = anyOrder ? loose(0, []) : walk(0, 0, 0, []);
   if (!found) return null;
   const out = new Map<string, Record<Language, number>>();
   for (const x of found) out.set(x.piece, { ...(out.get(x.piece) ?? ({} as Record<Language, number>)), [x.lang]: x.at! });

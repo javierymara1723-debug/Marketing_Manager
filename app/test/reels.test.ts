@@ -436,3 +436,54 @@ test("the video never asks viewers to comment a word (Meta's engagement bait rul
   assert.match(saved.writingGuide, /"Call us for a free inspection"/);
   assert.equal(readReelRules({ ctaEn: "Text us today" }).ctaEn, "Text us today", "words a person chose stay");
 });
+
+// ---------------------------------------------------------------- the day is always full (George, Dec 25 2026)
+
+test("footage from earlier reels comes back only when asked, never with an opening another reel had, never the same mix", () => {
+  // George, Dec 25 2026: "If we have to reuse and repackage videos, then we can. Just they cannot have the same
+  // opening screen and be the exact same as before as other reels."
+  const media = [mk("video", 15, 1), mk("video", 15, 2), mk("video", 15, 3), mk("video", 15, 4)];
+  const needs = Array.from({ length: 11 }, () => ({ seconds: 2, motion: "pushin" as const, speed: 1 as const, flash: false }));
+  const usage: ClipUse[] = [];
+  const reels: ClipUse[][] = [];
+  let normalRanOut = false;
+  for (let i = 0; i < 12; i++) {
+    const language = i % 2 ? "es" as const : "en" as const;
+    const now = new Date(NOW.getTime() + Math.floor(i / 2) * 86400e3);
+    const twin = twinOf(usage, media, language, now);
+    const openings = reels.map((r) => r[0]!);
+    try { pickShots(media, needs, language, usage, now, twin, { openings }); } catch (err) { assert.ok(err instanceof Error); normalRanOut = true; }
+    const { used } = pickShots(media, needs, language, usage, now, twin, { openings, reuse: true });
+    for (const before of reels) {
+      assert.ok(!(before[0]!.driveId === used[0]!.driveId && Math.abs(before[0]!.start - used[0]!.start) < 3), `reel ${i} opens like an earlier one`);
+      assert.ok(!sameMix(used, before), `reel ${i} is an earlier reel again`);
+    }
+    for (let a = 0; a < used.length; a++) for (let b = a + 1; b < used.length; b++)
+      if (used[a]!.driveId === used[b]!.driveId) assert.ok(used[a]!.end <= used[b]!.start || used[b]!.end <= used[a]!.start, "no section twice in one reel");
+    const made = used.map((u) => ({ ...u, job: `j${i}` }));
+    usage.push(...made);
+    reels.push(made);
+  }
+  assert.ok(normalRanOut, "without reuse these clips are used up");
+});
+
+test("when every opening was used, a repackaged reel is not made rather than opening the same way", () => {
+  const media = [mk("video", 40, 1)];
+  const needs = Array.from({ length: 6 }, () => ({ seconds: 2, motion: "pushin" as const, speed: 1 as const, flash: false }));
+  const usage: ClipUse[] = [];
+  for (let s = 0; s < 40; s += 2.5) usage.push({ driveId: "d1", language: "en", start: s, end: s + 2.4, at: NOW.toISOString(), job: `old${s}` });
+  assert.throws(() => pickShots(media, needs, "en", usage, NOW, [], { openings: usage, reuse: true }), FootageError);
+});
+
+test("an opening shot is remembered for a year, longer than the rest of the reel", async () => {
+  const h = deps();
+  const day = (n: number) => new Date(NOW.getTime() - n * 86400e3).toISOString();
+  h.settings.set("clip_usage", [
+    { driveId: "d1", language: "en", start: 5, end: 7, at: day(200), job: "a" },
+    { driveId: "d1", language: "en", start: 9, end: 11, at: day(200), job: "a" },
+    { driveId: "d2", language: "en", start: 5, end: 7, at: day(400), job: "b" },
+  ]);
+  await new ReelMaker(h.d).make({ media: [mk("video", 30, 1), mk("video", 30, 2)], language: "en", caption: "x", hook: "", guide: "", reuse: true });
+  const old = (h.settings.get("clip_usage") as ClipUse[]).filter((u) => u.job === "a" || u.job === "b");
+  assert.deepEqual(old.map((u) => [u.job, u.start]), [["a", 5]]);
+});

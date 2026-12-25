@@ -59,6 +59,15 @@ const USED_POST = new Set(["approved", "sending", "scheduled", "published"]);
 /** What the look at the pictures found: "waiting" until it has been looked at. Missing in the demo, where nothing looks. */
 export interface FootageState { state: "ok" | "waiting" | "no"; standingSeam: boolean; why: string | null }
 export type PickableMedia = MediaItem & { similar: number; footage?: FootageState };
+/** A picked file, used before or not, with what was already done with it (George, Dec 25 2026: the day is always full). */
+export type ReusableMedia = PickableMedia & {
+  /** Last time it (or a look-alike) went out, or null when it never did. */
+  usedAt: string | null;
+  /** The photo posts that opened on it: when, and all their photos. */
+  covers: { at: string; mediaIds: string[] }[];
+};
+/** Post ids whose reel may use footage from earlier reels. Kept, so a restart while they're made doesn't lose it. */
+export const REUSE_POSTS_KEY = "reuse_posts";
 type ReelRender = { jobId: string; recipe: ReelRenderRecipe | null };
 
 export interface PipelineDeps {
@@ -94,7 +103,7 @@ export interface PipelineDeps {
   /** Approved-style reels (voice, music, intro/outro). Without it, reels fall back to the simple cut. */
   reels?: {
     make(input: {
-      media: MediaItem[]; language: Language; caption: string; hook: string; guide: string; hookSeconds?: number; standingSeam?: boolean; liveJobs?: Set<string>;
+      media: MediaItem[]; language: Language; caption: string; hook: string; guide: string; hookSeconds?: number; standingSeam?: boolean; reuse?: boolean; liveJobs?: Set<string>;
       onRecipe?: (recipe: ReelRenderRecipe) => void;
     }): Promise<string>;
     commit?(jobId: string): Promise<void>;
@@ -257,13 +266,14 @@ export class Pipeline {
   /** Clips whose look failed lately (Claude or the video server was down): tried again after an hour. */
   private lookFailed = new Map<string, number>();
 
-  /** Looks at picked files nobody has looked at yet, a few per run: unused videos first, best first, then photos. */
+  /** Looks at picked files nobody has looked at yet, a few per run: unused videos first, best first, then photos,
+   * then videos from earlier posts (Autopilot may use those again when nothing new is left). */
   async lookSome(limit = 6, now = Date.now()): Promise<number> {
     if (!this.d.footage) return 0;
     const [looks, used] = [await this.looks(), await this.usedMedia()];
     const todo = (await this.d.repo.listMedia("selected"))
-      .filter((m) => m.sourceId && !looks[m.id] && !used.has(m.id) && now - (this.lookFailed.get(m.id) ?? 0) > 3600e3)
-      .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "video" ? -1 : 1) || (b.score ?? 0) - (a.score ?? 0))
+      .filter((m) => m.sourceId && !looks[m.id] && (m.kind === "video" || !used.has(m.id)) && now - (this.lookFailed.get(m.id) ?? 0) > 3600e3)
+      .sort((a, b) => Number(used.has(a.id)) - Number(used.has(b.id)) || (a.kind === b.kind ? 0 : a.kind === "video" ? -1 : 1) || (b.score ?? 0) - (a.score ?? 0))
       .slice(0, limit);
     let done = 0;
     for (const m of todo) {
@@ -603,7 +613,33 @@ export class Pipeline {
    */
   async pickable(): Promise<PickableMedia[]> {
     const used = await this.usedMedia();
-    const media = (await this.d.repo.listMedia("selected")).filter((m) => !used.has(m.id));
+    return this.offered((await this.d.repo.listMedia("selected")).filter((m) => !used.has(m.id)));
+  }
+
+  /** Every picked file, used before or not, one per look-alike group: what Autopilot fills a short day with. */
+  async reusable(): Promise<ReusableMedia[]> {
+    const last = new Map<string, string>();
+    const covers = new Map<string, { at: string; mediaIds: string[] }[]>();
+    for (const p of await this.d.repo.listPosts()) {
+      if (!USED_POST.has(p.status) || !p.mediaIds.length) continue;
+      const at = p.approvedAt ?? p.updatedAt;
+      for (const id of p.mediaIds) if (at > (last.get(id) ?? "")) last.set(id, at);
+      if (!PLATFORM_INFO[p.platform].video) covers.set(p.mediaIds[0]!, [...(covers.get(p.mediaIds[0]!) ?? []), { at, mediaIds: p.mediaIds }]);
+    }
+    const all = await this.d.repo.listMedia("selected");
+    const { items, lead } = await this.offeredWith(all);
+    const group = new Map<string, string[]>();
+    for (const [id, l] of lead) group.set(l, [...(group.get(l) ?? []), id]);
+    return items.map((m) => {
+      const ids = group.get(m.id) ?? [m.id];
+      return { ...m, usedAt: ids.map((id) => last.get(id) ?? "").sort().at(-1) || null, covers: ids.flatMap((id) => covers.get(id) ?? []) };
+    });
+  }
+
+  private async offered(media: MediaItem[]): Promise<PickableMedia[]> {
+    return (await this.offeredWith(media)).items;
+  }
+  private async offeredWith(media: MediaItem[]): Promise<{ items: PickableMedia[]; lead: Map<string, string> }> {
     const prints = ((await this.d.repo.getSetting(FINGERPRINTS_KEY).catch(() => null)) ?? {}) as Record<string, string>;
     const lead = groupSimilar(media.map((m) => ({ ...m, fingerprint: prints[m.id] || null })));
     const looks = this.d.footage ? await this.looks() : null;
@@ -614,10 +650,11 @@ export class Pipeline {
     };
     const count = new Map<string, number>();
     for (const l of lead.values()) count.set(l, (count.get(l) ?? 0) + 1);
-    return media
+    const items = media
       .filter((m) => lead.get(m.id) === m.id)
       .map((m) => ({ ...m, similar: (count.get(m.id) ?? 1) - 1, ...footage(m.id) }))
       .sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || b.createdAt.localeCompare(a.createdAt));
+    return { items, lead };
   }
 
   /** Every selected file, used before or not, one per look-alike group: the Instagram showcase may show a finished roof again. */
@@ -680,11 +717,12 @@ export class Pipeline {
    * The guided flow: posts are created at once and written in the background, so the page
    * never waits on Claude. The page polls each post until it leaves "drafting".
    */
-  async startPosts(input: { mediaIds: string[]; platforms: Platform[]; languages: Language[]; angle: string | null; skip?: { platform: Platform; language: Language }[] }) {
+  async startPosts(input: { mediaIds: string[]; platforms: Platform[]; languages: Language[]; angle: string | null; skip?: { platform: Platform; language: Language }[]; reuse?: boolean }) {
     const posts: Post[] = [];
     for (const platform of input.platforms)
       for (const language of input.languages)
         if (!input.skip?.some((x) => x.platform === platform && x.language === language)) posts.push(await this.d.studio.createPost({ mediaIds: input.mediaIds, platform, language }));
+    if (input.reuse) await this.d.repo.setSetting(REUSE_POSTS_KEY, [...(await this.reusePosts()), ...posts.map((p) => p.id)].slice(-500), "system");
     // One Claude call for the whole set, like Marva Post Studio.
     const guide = (await this.reelRules()).writingGuide;
     const deps = { studio: this.d.studio, repo: this.d.repo, writer: this.d.writer };
@@ -738,6 +776,11 @@ export class Pipeline {
     for (const [platform, language] of missing)
       fresh.push(...(await this.startPosts({ mediaIds: input.mediaIds, platforms: [platform], languages: [language], angle: input.angle })));
     return [...out, ...remade, ...fresh];
+  }
+
+  private async reusePosts(): Promise<string[]> {
+    const ids = await this.d.repo.getSetting(REUSE_POSTS_KEY);
+    return Array.isArray(ids) ? (ids as string[]) : [];
   }
 
   /** For tests: the last batch of background drafting. */
@@ -806,6 +849,7 @@ export class Pipeline {
           const jobId = await reels!.make({
             media, language: post.language, caption: post.body, hook: post.hook, guide: rules.writingGuide, hookSeconds: rules.hookSeconds,
             standingSeam: subject.standingSeam,
+            reuse: (await this.reusePosts()).includes(post.id),
             liveJobs: await this.liveJobs(),
             onRecipe: (rendered) => { recipe = rendered; },
           });

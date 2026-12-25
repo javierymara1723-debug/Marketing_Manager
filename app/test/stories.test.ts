@@ -181,3 +181,24 @@ test("a story whose video failed is made once more from its plan, without paying
   assert.equal(slot.state, "held");
   assert.equal(submitted.filter((p) => JSON.stringify(p) === JSON.stringify(submitted[0])).length, 2);
 });
+
+test("the day is always full: with no new photos left, the oldest come back with another opening and never the same four", () => {
+  // George, Dec 25 2026: "no matter what, the day has to be full every day", reused media never opens the same or repeats exactly.
+  const photos = library(4); // 36 photos: 9 stories' worth, for 30 days of 4 stories
+  const history: StorySlot[] = [];
+  const sets = new Set<string>();
+  for (const at of storyTimes(T0, T0 + 30 * 86400e3 - 1)) {
+    const ask = { at, history, photos, weather: [] };
+    let c = chooseStory(ask);
+    if ("skip" in c) c = chooseStory({ ...ask, reuse: true });
+    assert.ok(!("skip" in c), `${new Date(at).toISOString()} is empty`);
+    const last = history.filter((h) => h.mediaIds[0] === (c as { photos: string[] }).photos[0]).at(-1);
+    assert.ok(!last || at - Date.parse(last.at) >= 3 * 86400e3, "opens on a photo that opened a story days ago");
+    const set = [...c.photos].sort().join();
+    assert.equal(new Set(c.photos).size, PHOTOS_PER_STORY);
+    if (c.topic === "tips") { assert.ok(!sets.has(set), "the same four photos again"); sets.add(set); }
+    history.push({ at: new Date(at).toISOString(), lang: storyLanguage(at), topic: c.topic, tipId: c.tip.id, why: c.why, mediaIds: c.photos, jobId: null, postIds: [], state: "sent", notes: [], startedAt: "" });
+  }
+  const all = history.map((h) => [...h.mediaIds].sort().join());
+  assert.equal(new Set(all).size, all.length, "no story repeats another's photos exactly");
+});
