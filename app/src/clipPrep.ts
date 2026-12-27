@@ -102,9 +102,14 @@ export async function clipPrepRecord(repo: Repository, media: Pick<MediaItem, "d
   return await repo.getSetting(key("clip", id)) as ClipRecord | null;
 }
 export async function isClipPrep(repo: Repository, media: Pick<MediaItem, "driveFileId" | "name">): Promise<boolean> {
-  // Drive Desktop cannot set Drive properties. This marker keeps its clips local-only
-  // even if a server database is restored to a backup from before their export.
-  return /^MCP_/i.test(media.name) || !!await clipPrepRecord(repo, media) || await repo.getSetting(key("quarantine", media.driveFileId)) === true;
+  return isClipPrepFilename(media.name) || !!await clipPrepRecord(repo, media) || await repo.getSetting(key("quarantine", media.driveFileId)) === true;
+}
+/** Drive Desktop cannot set Drive properties. Match the whole native name, not a
+ * broad prefix: the ordinary archive already contains files named mcp_video-….mov.
+ * This marker preserves local-only treatment after a database restore.
+ */
+export function isClipPrepFilename(name: string): boolean {
+  return /^MCP_(?:\d{4}-\d{2}-\d{2}|Undated)_(?:Shingles|Standing-Seam|Exposed-Fastener-Metal|Stone-Coated-Metal|Tile|TPO|Self-Adhered-Modified-Bitumen|Roof-Coatings|Construction)_\d+-\d+_[a-f0-9]{12}\.mp4$/.test(name);
 }
 export async function quarantineClipPrep(repo: Repository, fileId: string) {
   await repo.setSetting(key("quarantine", fileId), true, "clip-prep");

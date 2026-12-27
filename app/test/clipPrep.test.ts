@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { MemoryRepository } from "../src/db/repository.ts";
 import { Studio } from "../src/domain/studio.ts";
-import { ClipPrep, CLIP_PREP_ROOT, CLIP_SYSTEMS, ClipManifestSchema, clipMonth, clipPrepRecord, inspectClipDownload, type ClipManifest } from "../src/clipPrep.ts";
+import { ClipPrep, CLIP_PREP_ROOT, CLIP_SYSTEMS, ClipManifestSchema, clipMonth, clipPrepRecord, inspectClipDownload, isClipPrepFilename, isClipPrep, type ClipManifest } from "../src/clipPrep.ts";
 import { FOLDER_MIME, DriveClipClient } from "../src/integrations/driveClips.ts";
 import { Pipeline } from "../src/pipeline.ts";
 import { FOOTAGE_KEY, LOOK_VERSION } from "../src/domain/footage.ts";
@@ -59,6 +59,18 @@ test("month routing uses capture time in Chicago, preserves existing folder name
   assert.throws(() => ClipManifestSchema.parse(manifest({ fileName: "../escape.mp4" })));
   assert.throws(() => ClipManifestSchema.parse(manifest({ duration: 12 })));
   assert.throws(() => ClipManifestSchema.parse({ ...manifest(), analysisPolicy: "cloud" }));
+});
+
+test("durable filename marker recognizes complete native clip names without changing existing ordinary MCP footage", async () => {
+  const h = harness();
+  for (const name of ["mcp_video-3994_singular_display.mov", "MCP_notes.mp4", "MCP_2026-12-27_Notes_0-10000_aabbccddeeff.mp4", "MCP_2026-12-27_TPO_0-10000_short.mp4"]) {
+    assert.equal(isClipPrepFilename(name), false);
+    assert.equal(await isClipPrep(h.repo, { driveFileId: "ordinary", name }), false);
+  }
+  for (const category of ["Shingles", "Standing-Seam", "Exposed-Fastener-Metal", "Stone-Coated-Metal", "Tile", "TPO", "Self-Adhered-Modified-Bitumen", "Roof-Coatings", "Construction"])
+    for (const date of ["2026-12-27", "Undated"]) assert.equal(isClipPrepFilename(`MCP_${date}_${category}_0-30000_aabbccddeeff.mp4`), true);
+  const id = await h.complete(manifest({ fileName: "MCP_notes.mp4" }));
+  await h.pipeline.intake(); assert.equal((await h.repo.getMediaByDriveId(id))!.status, "new");
 });
 
 test("pairing requires both device proof and signed-in code approval, expires, and supports token revocation", async () => {
