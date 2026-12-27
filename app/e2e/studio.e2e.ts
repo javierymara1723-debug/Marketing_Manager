@@ -223,7 +223,8 @@ test("posting plan: posts already in Metricool (like Autopilot's) can be dragged
 });
 
 test("a delayed old plan response cannot overwrite a newer saved calendar", { timeout: 60_000 }, async () => {
-  const fresh = await page.context().newPage();
+  const context = await browser.newContext({ storageState: await page.context().storageState(), viewport: { width: 1280, height: 900 } });
+  const fresh = await context.newPage();
   let release = () => {};
   let oldRender: Promise<unknown> | undefined;
   try {
@@ -262,6 +263,6 @@ test("a delayed old plan response cannot overwrite a newer saved calendar", { ti
   } finally {
     release();
     await oldRender?.catch(() => {});
-    await fresh.close();
+    await context.close();
   }
 });
