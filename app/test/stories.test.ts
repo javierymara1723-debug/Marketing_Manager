@@ -98,7 +98,7 @@ test("photos change when the voice starts their words; the end card comes with t
 
 // ---------------------------------------------------------------- the service
 
-function fakeService(opts: { voice: boolean; jobStatus?: () => string }) {
+function fakeService(opts: { voice: boolean; lineStarts?: () => number[]; jobStatus?: () => string }) {
   const settings = new Map<string, unknown>();
   const posts = new Map<string, any>();
   const submitted: any[] = [];
@@ -130,7 +130,7 @@ function fakeService(opts: { voice: boolean; jobStatus?: () => string }) {
       job: async () => ({ status: opts.jobStatus?.() ?? "done", error: "ffmpeg timed out" }),
       upload: async () => ({ sourceId: "voice-src", isAudio: true, duration: 11.7 }),
     },
-    voice: opts.voice ? { speak: async () => ({ spoken: speaks++,  audioUrl: "https://example.test/v.mp3", seconds: 11.7, lineStarts: [0, 2.1, 4.4, 6.7, 8.1, 9.5] }) } : undefined,
+    voice: opts.voice ? { speak: async () => ({ spoken: speaks++,  audioUrl: "https://example.test/v.mp3", seconds: 11.7, lineStarts: opts.lineStarts?.() ?? [0, 2.1, 4.4, 6.7, 8.1, 9.5] }) } : undefined,
     fetch: (async () => new Response(new Uint8Array([1, 2, 3]))) as typeof fetch,
     kit: async () => ({ logoSourceId: "logo", music: { sourceId: "music", beatPeriod: 0.5, beatPhase: 0 } }),
     now: () => now,
@@ -204,6 +204,24 @@ test("a story the app was stopped in the middle of is made again once, not left 
   stuck(20, { retried: true });
   await stories.run();
   assert.equal((await stories.slots())[made.at]!.jobId, null, "only once");
+});
+
+test("a voice whose timing doesn't fit the photos: the story is made again once, with another tip", async () => {
+  // Dec 26 2026: the noon story was held for this and its time stayed empty.
+  process.env.ENABLED_PLATFORMS = "facebook_story,instagram_story";
+  const { stories, submitted, speaks } = fakeService({ voice: true, lineStarts: () => [0, 0.2, 0.4, 0.6, 0.8, 1] });
+  await stories.run();
+  const held = Object.values(await stories.slots())[0]!;
+  assert.equal(held.state, "held");
+  await stories.run();
+  const again = (await stories.slots())[held.at]!;
+  assert.notEqual(again.tipId, held.tipId);
+  assert.equal(again.retried, true);
+  assert.equal(speaks(), 2);
+  await stories.run(); // still doesn't fit: this time is left, the next one is made
+  assert.equal((await stories.slots())[held.at]!.startedAt, again.startedAt);
+  assert.equal((await stories.slots())[held.at]!.tipId, again.tipId);
+  assert.equal(submitted.length, 0);
 });
 
 test("the day is always full: with no new photos left, the oldest come back with another opening and never the same four", () => {

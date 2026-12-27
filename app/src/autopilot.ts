@@ -406,24 +406,28 @@ export class Autopilot {
         changed = true;
         const notes: string[] = [];
         const ok: Post[] = [];
+        const approved: Post[] = []; // stopped between approving and sending: only the sending is left
+        // Sent already: the app was stopped after sending, before it could write that down.
+        let n = 0;
         posts.forEach((p, i) => {
           const where = `${PLATFORM_RULES[p.platform].label} (${p.language.toUpperCase()})`;
-          if (p.status === "needs_fix") notes.push(`${where}: ${p.violations.filter((v) => v.severity === "block").map((v) => v.message).join(" ") || p.error || "a check failed."}`);
+          if (p.status === "scheduled" || p.status === "published") n++;
+          else if (p.status === "sending") notes.push(`${where}: the app stopped while sending it. Check Metricool.`);
+          else if (p.status === "needs_fix") notes.push(`${where}: ${p.violations.filter((v) => v.severity === "block").map((v) => v.message).join(" ") || p.error || "a check failed."}`);
           else if (p.status === "failed" || p.status === "rejected") notes.push(`${where}: ${p.error ?? p.status}`);
           else if (states[i].state === "failed") notes.push(`${where}: ${states[i].error ?? "the video failed."}`);
           else if (p.status === "drafting" || states[i].state !== "done") notes.push(`${where}: took too long to make.`);
           else if (Date.parse(piece.at[p.language] ?? "") < now + 10 * 60e3) notes.push(`${where}: finished after its posting time.`);
-          else ok.push(p);
+          else (p.status === "approved" ? approved : ok).push(p);
         });
-        let out: Post[] = [];
+        const out: Post[] = [...approved];
         try {
           const r = await this.d.planner.adopt(ok.map((p) => p.id), piece.at, piece.topic, ACTOR);
-          out = r.approved;
+          out.push(...r.approved);
           for (const e of r.errors) notes.push(`${PLATFORM_RULES[e.post.platform].label} (${e.post.language.toUpperCase()}): ${e.error}`);
         } catch (err) {
           notes.push(`Couldn't plan it: ${(err as Error).message}`);
         }
-        let n = 0;
         for (const p of out) {
           const r = await this.d.pipeline.send(p.id).catch((err: Error) => ({ ...p, status: "failed", error: err.message }) as Post);
           if (r.status === "scheduled") n++;

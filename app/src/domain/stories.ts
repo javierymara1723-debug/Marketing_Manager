@@ -61,6 +61,11 @@ export const canRetry = (s: StorySlot, now: number) =>
   s.state === "held" && !s.retried && (s.notes[0] ?? "").startsWith("The video failed") && Date.parse(s.at) >= now + RETRY_LEAD_MINUTES * 60e3;
 export const RETRY_LEAD_MINUTES = 45;
 
+/** The voice came back paced so the photos would change too fast. Such a story is made again once, with other words. */
+export const BAD_TIMING = "The voice over's timing didn't fit the photos, so the story was not made.";
+export const needsOtherWords = (s: StorySlot, now: number) =>
+  s.state === "held" && !s.retried && s.notes[0] === BAD_TIMING && Date.parse(s.at) >= now + RETRY_LEAD_MINUTES * 60e3;
+
 /** A story the app was stopped in the middle of (a restart or an update): its video was never started. Made again once. */
 export const wasInterrupted = (s: StorySlot, now: number) =>
   s.state === "making" && !s.jobId && !s.retried && now - Date.parse(s.startedAt) >= INTERRUPTED_AFTER_MINUTES * 60e3;

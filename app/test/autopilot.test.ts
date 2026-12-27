@@ -496,3 +496,23 @@ test("footage rules still hold when repackaging: metal reels only from standing 
   assert.equal(nextFill({ ...ask, files: [v("deck", "no", false), v("new", "waiting", false), v("exposed", "ok", false)] }), null);
   assert.deepEqual(nextFill({ ...ask, files: [v("deck", "no", false), v("seam", "ok", true)] })!.media, ["seam"]);
 });
+
+test("the app stopped while a piece was being sent: what went out counts, the rest is sent, nothing twice", async () => {
+  // Dec 26 2026: a photo post went to Metricool, the app stopped before saving that, and the day was logged as one piece short.
+  const { repo, studio, autopilot, sent } = await setup();
+  await autopilot.set({ on: true, showcase: false }, "george");
+  await autopilot.run();
+  const day = Object.values(await autopilot.days())[0]!;
+  const [all, part] = day.pieces;
+  const send = async (id: string, at: string) => { await studio.approve(id, "autopilot", at); await studio.markSending(id); await studio.markScheduled(id, `mc-${id}`); };
+  for (const id of all!.postIds) await send(id, all!.at[(await repo.getPost(id))!.language]!);
+  const [first, second] = part!.postIds;
+  await send(first!, part!.at[(await repo.getPost(first!))!.language]!);
+  await studio.approve(second!, "autopilot", part!.at[(await repo.getPost(second!))!.language]!);
+  await autopilot.run();
+  const after = (await autopilot.days())[day.day]!;
+  assert.equal(after.pieces[0]!.state, "sent");
+  assert.equal(after.pieces[1]!.state, "sent");
+  for (const id of [...all!.postIds, first!]) assert.ok(!sent.includes(id), "never sent twice");
+  for (const id of part!.postIds.slice(1)) assert.equal(sent.filter((x) => x === id).length, 1);
+});

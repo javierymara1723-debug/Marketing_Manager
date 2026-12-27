@@ -12,7 +12,7 @@ import { enabledPlatforms } from "./domain/enabled.ts";
 import { addDays, dayOf, TOPICS, type Topic } from "./domain/planner.ts";
 import { readStormState, STORM_KEY } from "./domain/storm.ts";
 import {
-  canRetry, wasInterrupted, checkStoryLines, chooseStory, storyCuts, storyScript, MAKE_AHEAD_HOURS, MIN_LEAD_MINUTES, PHOTO_REUSE_DAYS, readStorySettings, STORIES_KEY, STORY_ANGLE, STORY_PLATFORMS,
+  BAD_TIMING, canRetry, needsOtherWords, wasInterrupted, checkStoryLines, chooseStory, storyCuts, storyScript, MAKE_AHEAD_HOURS, MIN_LEAD_MINUTES, PHOTO_REUSE_DAYS, readStorySettings, STORIES_KEY, STORY_ANGLE, STORY_PLATFORMS,
   STORY_SLOTS_KEY, storyLanguage, storyLines, storyPlan, storyTimes, weatherFrom, whyLabel, type MarvaStoryPlan, type StoryPhoto, type StorySettings, type StorySlot,
 } from "./domain/stories.ts";
 import { STORY_TIPS, type Weather } from "./domain/storyTips.ts";
@@ -122,15 +122,17 @@ export class Stories {
     const slots = await this.slots();
     // A time with no story yet, one whose video failed before its plan was kept (made again from the start),
     // one the app was stopped in the middle of, or one skipped over an hour ago (photos may have come in since).
-    const free = (t: number) => { const x = slots[new Date(t).toISOString()]; return !x || (canRetry(x, now) && !x.plan) || wasInterrupted(x, now) || (x.state === "skipped" && now - Date.parse(x.startedAt) >= 3600e3); };
+    const free = (t: number) => { const x = slots[new Date(t).toISOString()]; return !x || (canRetry(x, now) && !x.plan) || wasInterrupted(x, now) || needsOtherWords(x, now) || (x.state === "skipped" && now - Date.parse(x.startedAt) >= 3600e3); };
     const at = storyTimes(now + MIN_LEAD_MINUTES * 60e3, now + MAKE_AHEAD_HOURS * 3600e3).find(free);
     if (at === undefined) return null;
     const key = new Date(at).toISOString();
     const again = !!slots[key] && slots[key]!.state !== "skipped";
+    // Words whose timing didn't fit stay in the history, so another tip is picked.
+    const failed = slots[key] && needsOtherWords(slots[key]!, now) ? [slots[key]!] : [];
     delete slots[key];
     const lang = storyLanguage(at);
     const photos = await this.photos();
-    const ask = { at, history: Object.values(slots), photos, weather: await this.weather() };
+    const ask = { at, history: [...Object.values(slots), ...failed], photos, weather: await this.weather() };
     let choice = chooseStory(ask);
     // No new photos left: earlier ones come back in a new mix, so the time isn't empty (George, Dec 25 2026).
     const repackaged = "skip" in choice;
@@ -165,7 +167,7 @@ export class Stories {
       const up = await this.d.renderer.upload(Buffer.from(await audio.arrayBuffer()));
       if (up.isAudio === false || !(up.duration >= 3)) throw new Error("The voice over came back empty or too short, so the story was not made.");
       const cuts = storyCuts(said.shots, vo.lineStarts, up.duration);
-      if (!cuts) throw new Error("The voice over's timing didn't fit the photos, so the story was not made.");
+      if (!cuts) throw new Error(BAD_TIMING);
       const n = Object.values(slots).filter((x) => x.state !== "skipped").length;
       slot.plan = storyPlan({
         sourceIds: items.map((m) => m.sourceId!), lines, lang, music: kit.music, logoSourceId: kit.logoSourceId, voiceSourceId: up.sourceId, cuts, n,
