@@ -12,11 +12,22 @@ import { COOKIE, makeSession } from "../src/web/auth.ts";
 import { withClipPrepLock } from "../src/db/clipPrepLock.ts";
 
 const secret = "test-only-clip-prep-secret".repeat(2);
+/** Model the production schema even when tests do not have a MariaDB server. */
+class SchemaRepository extends MemoryRepository {
+  override async getSetting(key: string) {
+    assert.ok(key.length <= 64, `Settings lookup key exceeds ss2_settings.k VARCHAR(64): ${key.length}`);
+    return super.getSetting(key);
+  }
+  override async setSetting(key: string, value: unknown) {
+    assert.ok(key.length <= 64, `Settings write key exceeds ss2_settings.k VARCHAR(64): ${key.length}`);
+    return super.setSetting(key, value);
+  }
+}
 function manifest(over: Partial<ClipManifest> = {}): ClipManifest {
   return { schemaVersion: 1, clipId: "a".repeat(64), sourceSHA256: "b".repeat(64), sourceAssetId: "photos-source-id", representation: "original", sourceCaptureDate: "2026-12-12T18:05:00Z", startSeconds: 30, endSeconds: 50, roofSystem: "tpo", workType: "installation", fileName: "TPO-source-clip-a.mp4", byteCount: 10000, md5: "c".repeat(32), sha256: "d".repeat(64), width: 1920, height: 1080, fps: 30, duration: 20, recipeVersion: "1", analysisPolicy: "local_only", reviewedByUser: true, ...over };
 }
 function harness(direct = false) {
-  const repo = new MemoryRepository(), studio = new Studio(repo);
+  const repo = new SchemaRepository(), studio = new Studio(repo);
   let now = Date.parse("2026-12-27T18:00:00Z"), uploads = 0, sequence = 0, cloudCalls = 0, inspected = 0;
   const files = new Map<string, any>([[CLIP_PREP_ROOT, { id: CLIP_PREP_ROOT, name: "Marva Roofing", mimeType: FOLDER_MIME, parents: [], capabilities: { canAddChildren: true } }]]);
   for (const s of CLIP_SYSTEMS) if (s.folderId) files.set(s.folderId, { id: s.folderId, name: s.name, mimeType: FOLDER_MIME, parents: [CLIP_PREP_ROOT], capabilities: { canAddChildren: true } });
@@ -84,6 +95,16 @@ test("pairing requires both device proof and signed-in code approval, expires, a
   await h.clip.revoke(approved.accessToken!);
   await assert.rejects(h.clip.authenticate(approved.accessToken!), /expired or was disconnected/);
   h.advance(11 * 60e3); await assert.rejects(h.clip.pollPair(p.pairingId, p.deviceCode), /expired/);
+});
+
+test("a fresh pairing survives immediate polls and a new controller using the production key-width limit", async () => {
+  const h = harness(); const p = await h.clip.pair("Persistence test Mac");
+  const restarted = new ClipPrep(h.deps);
+  assert.deepEqual(await h.clip.pollPair(p.pairingId, p.deviceCode), { status: "pending" });
+  assert.deepEqual(await restarted.pollPair(p.pairingId, p.deviceCode), { status: "pending" });
+  await restarted.approvePair(p.pairingId, "george", p.userCode);
+  const approved = await h.clip.pollPair(p.pairingId, p.deviceCode); assert.equal(approved.status, "approved");
+  assert.equal((await restarted.authenticate(approved.accessToken!)).owner, "george");
 });
 
 test("desktop copy is not acknowledged until the remote destination, size and checksums match", async () => {

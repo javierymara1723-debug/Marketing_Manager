@@ -221,3 +221,48 @@ test("posting plan: posts already in Metricool (like Autopilot's) can be dragged
       .catch(async () => assert.fail(`page shows ${entry} at ${await page.locator(`[data-entry="${entry}"]`).evaluateAll((els) => els.map((x) => (x as HTMLElement).dataset.drop))}, wanted ${target}; api: ${JSON.stringify((await api("GET", "/api/plan?days=7")).days.flatMap((d: any) => d.items).filter((i: any) => i.entry === entry).map((i: any) => [i.at, i.state, i.posts.map((p: any) => p.status)]))}`));
   }
 });
+
+test("a delayed old plan response cannot overwrite a newer saved calendar", { timeout: 60_000 }, async () => {
+  const context = await browser.newContext({ storageState: await page.context().storageState(), viewport: { width: 1280, height: 900 } });
+  const fresh = await context.newPage();
+  let release = () => {};
+  let oldRender: Promise<unknown> | undefined;
+  try {
+    await fresh.goto(BASE);
+    await fresh.getByRole("button", { name: "Posting plan", exact: true }).click();
+    await fresh.locator(".card.day[data-drop-day]").first().waitFor();
+    const before = await api("GET", "/api/plan?days=7");
+    const item = before.days.flatMap((d: any) => d.items).find((m: any) => m.canMove);
+    assert.ok(item, "fixture must have a movable post");
+    const oldDay = new Date(item.at).toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
+    const target = before.days.filter((d: any) => d.day !== oldDay).at(-1).day;
+    let captured = () => {};
+    const ready = new Promise<void>((resolve) => { captured = resolve; });
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let first = true;
+    await fresh.route(/\/api\/plan\?start=/, async (route) => {
+      if (!first) return route.continue();
+      first = false;
+      // Capture the old server snapshot now, but make the browser receive it last.
+      const response = await route.fetch();
+      const body = await response.body();
+      captured();
+      await held;
+      await route.fulfill({ response, body });
+    });
+    oldRender = fresh.evaluate(() => (window as any).show(true));
+    await ready;
+    const moved = await api("POST", "/api/plan/move", { entry: item.entry, day: target });
+    assert.equal(moved.error, undefined);
+    await fresh.evaluate(() => (window as any).show(true));
+    const selector = `.card.day[data-drop-day="${target}"] [data-entry="${item.entry}"]`;
+    await fresh.locator(selector).first().waitFor({ timeout: 10_000 });
+    release();
+    await oldRender;
+    assert.equal(await fresh.locator(selector).count(), 1, "the late pre-move snapshot must not undo the newer rendered calendar");
+  } finally {
+    release();
+    await oldRender?.catch(() => {});
+    await context.close();
+  }
+});

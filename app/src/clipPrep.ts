@@ -23,7 +23,9 @@ export const CLIP_SYSTEMS = [
 ] as const;
 const roofIds = CLIP_SYSTEMS.map((s) => s.id) as [typeof CLIP_SYSTEMS[number]["id"], ...typeof CLIP_SYSTEMS[number]["id"][]];
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
-const key = (part: string, id: string) => `cp_${part}_${digest(id)}`;
+// ss2_settings.k is VARCHAR(64). Keep the complete SHA-256 and hash the namespace
+// inside it; adding a prefix outside the digest silently truncates keys on some MySQL hosts.
+const key = (part: string, id: string) => digest(`clip-prep:v1:${part}:${id}`);
 const same = (a: string, b: string) => {
   const x = Buffer.from(a), y = Buffer.from(b);
   return x.length === y.length && timingSafeEqual(x, y);

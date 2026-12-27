@@ -245,6 +245,7 @@ const S = { user: null, meta: null, view: "home", wiz: null };
 const newWizard = () => ({ step: 1, mediaIds: [], filter: "all", platforms: [], languages: ["en", "es"], angle: "", postIds: [], active: 0, progress: {}, when: "plan", custom: "", sent: 0, errors: [], placed: [] });
 const root = document.getElementById("app");
 let poller = null;
+let renderGeneration = 0;
 
 async function boot() {
   try { S.meta = await api("GET", "/api/me"); S.user = S.meta.user; } catch { S.user = null; }
@@ -253,13 +254,19 @@ async function boot() {
 }
 
 function show(quiet = false) {
+  const generation = ++renderGeneration;
+  const view = S.view;
+  const isCurrent = (target) => generation === renderGeneration && S.view === view && target?.isConnected && document.getElementById("main") === target;
   clearInterval(poller); poller = null;
   const main = document.getElementById("main");
   // A background refresh swaps in the new content only once it is ready: no "Loading..." flash.
   if (quiet && main && S.user) {
     const views = { home: homeView, wizard: wizardView, library: libraryView, rules: rulesView, plan: planView, results: resultsView, autopilot: autopilotView, neighbors: neighborsView, storage: storageView };
     const y = window.scrollY;
-    return Promise.resolve(views[S.view]()).then((v) => { main.replaceChildren(...[v].flat(3).filter(Boolean)); window.scrollTo(0, y); }).catch((e) => toast(e.message));
+    return Promise.resolve(views[view]()).then((v) => {
+      if (!isCurrent(main)) return;
+      main.replaceChildren(...[v].flat(3).filter(Boolean)); window.scrollTo(0, y);
+    }).catch((e) => { if (isCurrent(main)) toast(e.message); });
   }
   root.replaceChildren();
   if (!S.user) return root.append(loginView());
@@ -279,7 +286,10 @@ function show(quiet = false) {
       $("button", { class: "link", onclick: async () => { await api("POST", "/logout"); S.user = null; show(); } }, `Sign out (${S.user})`)),
     $("main", { id: "main" }, $("p", { class: "muted" }, "Loading...")));
   const views = { home: homeView, wizard: wizardView, library: libraryView, rules: rulesView, plan: planView, results: resultsView, autopilot: autopilotView, neighbors: neighborsView, storage: storageView };
-  Promise.resolve(views[S.view]()).then((v) => document.getElementById("main").replaceChildren(...[v].flat(3).filter(Boolean))).catch((e) => toast(e.message));
+  const target = document.getElementById("main");
+  return Promise.resolve(views[view]()).then((v) => {
+    if (isCurrent(target)) target.replaceChildren(...[v].flat(3).filter(Boolean));
+  }).catch((e) => { if (isCurrent(target)) toast(e.message); });
 }
 const go = (view) => { S.view = view; S.pickup = null; window.scrollTo(0, 0); show(); };
 const rerender = () => show();
