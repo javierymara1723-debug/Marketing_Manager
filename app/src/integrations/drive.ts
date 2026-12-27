@@ -18,6 +18,7 @@ export interface DriveFile {
   md5?: string | null;
   /** Named subfolders between the intake folder and the file. */
   folders?: string[];
+  properties?: Record<string, string>;
 }
 
 const SCOPE = "https://www.googleapis.com/auth/drive.readonly";
@@ -55,7 +56,7 @@ export class DriveClient {
 
   private async get(url: string): Promise<Response> {
     const res = await this.fetch(url, { headers: { Authorization: `Bearer ${await this.accessToken()}` } });
-    if (!res.ok) throw new Error(`Drive ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    if (!res.ok) throw Object.assign(new Error(`Drive ${res.status}: ${(await res.text()).slice(0, 200)}`), { httpStatus: res.status });
     return res;
   }
 
@@ -77,7 +78,7 @@ export class DriveClient {
           } else if (f.mimeType.startsWith("image/") || f.mimeType.startsWith("video/"))
             files.push({
               id: f.id, name: f.name, mimeType: f.mimeType, size: f.size ? Number(f.size) : null,
-              createdTime: f.createdTime, md5: f.md5Checksum ?? null, folders: folder.names,
+              createdTime: f.createdTime, md5: f.md5Checksum ?? null, folders: folder.names, properties: f.properties,
             });
         }
       level = next;
@@ -102,7 +103,7 @@ export class DriveClient {
         "q",
         `'${folderId}' in parents and trashed = false and (${kinds})`,
       );
-      u.searchParams.set("fields", "nextPageToken, files(id, name, mimeType, size, createdTime, md5Checksum)");
+      u.searchParams.set("fields", "nextPageToken, files(id, name, mimeType, size, createdTime, md5Checksum, properties)");
       u.searchParams.set("pageSize", "200");
       u.searchParams.set("supportsAllDrives", "true");
       u.searchParams.set("includeItemsFromAllDrives", "true");
@@ -124,5 +125,35 @@ export class DriveClient {
   async download(fileId: string): Promise<Buffer> {
     const res = await this.get(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`);
     return Buffer.from(await res.arrayBuffer());
+  }
+
+  /** Read-only metadata used to verify Clip Prep uploads with the Studio's own identity. */
+  async fileInfo(fileId: string): Promise<any> {
+    return (await this.get(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType,size,md5Checksum,sha256Checksum,parents,trashed,properties,webViewLink&supportsAllDrives=true`)).json();
+  }
+
+  async namedChildren(parent: string, name: string): Promise<any[]> {
+    const escape = (s: string) => s.replace(/[\\']/g, "\\$&");
+    const u = new URL("https://www.googleapis.com/drive/v3/files");
+    u.searchParams.set("q", `'${escape(parent)}' in parents and trashed=false and name='${escape(name)}'`);
+    u.searchParams.set("fields", "nextPageToken,files(id,name,mimeType,size,md5Checksum,sha256Checksum,parents,properties)");
+    u.searchParams.set("pageSize", "100");
+    u.searchParams.set("supportsAllDrives", "true");
+    u.searchParams.set("includeItemsFromAllDrives", "true");
+    const out: any[] = [];
+    do {
+      const d = await (await this.get(u.toString())).json() as any;
+      out.push(...(d.files ?? []));
+      if (!d.nextPageToken) return out;
+      u.searchParams.set("pageToken", d.nextPageToken);
+    } while (true);
+  }
+
+  async stream(fileId: string, range?: string): Promise<Response> {
+    const headers: Record<string, string> = { Authorization: `Bearer ${await this.accessToken()}` };
+    if (range && /^bytes=\d*-\d*$/.test(range)) headers.Range = range;
+    const response = await this.fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`, { headers, signal: AbortSignal.timeout(120_000) });
+    if (!response.ok) throw new Error(`Drive preview ${response.status}`);
+    return response;
   }
 }

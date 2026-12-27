@@ -30,7 +30,12 @@ import { Neighbors } from "./neighbors.ts";
 import { NextdoorPoster } from "./nextdoor.ts";
 import { NWS_ALERTS_URL } from "./domain/storm.ts";
 import { Storage } from "./storage.ts";
-import { Backup } from "./backup.ts";
+import { Backup, BACKUP_TOKEN_KEY } from "./backup.ts";
+import { ClipPrep, CLIP_PREP_ROOT } from "./clipPrep.ts";
+import { DriveClipClient } from "./integrations/driveClips.ts";
+import { openToken } from "./integrations/youtube.ts";
+import { judgeInspection } from "./domain/mediaQuality.ts";
+import { withClipPrepLock } from "./db/clipPrepLock.ts";
 import { Alerts } from "./alerts.ts";
 import { ALARM_PERCENT } from "./domain/storage.ts";
 import { connectedNetworks, setConnectedNetworks } from "./domain/enabled.ts";
@@ -185,6 +190,23 @@ export async function start() {
     },
     log: (m) => console.log(`[backup] ${m}`),
   });
+  const clipPrep = new ClipPrep({
+    repo, studio, secret: need("SESSION_SECRET"),
+    withMutationLock: (work) => withClipPrepLock(pool, work),
+    publicUrl: e.PUBLIC_URL ?? "https://studio-staging.marvaroofing.com", rootId: CLIP_PREP_ROOT,
+    readDrive: driveInbox,
+    writeDrive: async () => {
+      const sealed = await repo.getSetting(BACKUP_TOKEN_KEY);
+      return oauth && typeof sealed === "string" ? new DriveClipClient(oauth, openToken(sealed, need("SESSION_SECRET"))) : null;
+    },
+    inspect: async (id) => {
+      const source = await renderer.upload(await driveInbox.download(id));
+      const report = await renderer.inspect(source.sourceId);
+      if (!report || report.isImage) return { sourceId: source.sourceId, duration: source.duration, qualityIssue: "Studio's video quality check is unavailable. Try again when the video server is ready." };
+      const checked = judgeInspection(report);
+      return { sourceId: source.sourceId, duration: source.duration, qualityIssue: checked.skip ?? undefined };
+    },
+  });
   const storage = new Storage({ repo, renderer, log: (m) => console.log(`[storage] ${m}`) });
   // vidIQ balance read at most every 6 hours for the alerts (the voice stops when credits run out).
   let credits = { at: 0, n: null as number | null };
@@ -237,7 +259,7 @@ export async function start() {
   const users = parseUsers(need("APP_USERS"));
   if (users.size === 0) throw new Error("APP_USERS has no users");
   const app = buildApp({
-    studio, repo, pipeline, users, planner, performance, autopilot, linkedin, stories, refreshNetworks, leads, neighbors, nextdoor, inquiries, storage, backup, alerts,
+    studio, repo, pipeline, users, planner, performance, autopilot, linkedin, stories, refreshNetworks, leads, neighbors, nextdoor, inquiries, storage, backup, alerts, clipPrep,
     youtube: { oauth, finisher },
     preview: (ref) => renderer.previewRequest(ref),
     sessionSecret: need("SESSION_SECRET"),

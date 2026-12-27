@@ -32,6 +32,8 @@ import type { NextdoorPoster } from "../nextdoor.ts";
 import { CHANNELS } from "../domain/neighbors.ts";
 import { enabledPlatforms } from "../domain/enabled.ts";
 import { SAFE_DESTINATIONS } from "../domain/safeArea.ts";
+import type { ClipPrep } from "../clipPrep.ts";
+import { registerClipPrep } from "./clipPrepRoutes.ts";
 
 /** Key for the VPS cron that keeps the Studio awake and runs its jobs (only the hash is stored here). */
 const CRON_KEY_SHA256 = "c50ec41852a65342622a70284281ab6079428227be5f6c467acd762b334b87f4";
@@ -42,6 +44,7 @@ const INSTALL_UNTIL = Date.parse("2026-12-14T00:00:00Z");
 export const LAST_TICK_KEY = "last_tick";
 
 export interface AppDeps {
+  clipPrep?: ClipPrep;
   studio: Studio;
   repo: Repository;
   pipeline: Pick<Pipeline, "createPosts" | "startPosts" | "prepareMedia" | "reelRules" | "mediaState" | "thumb" | "approveAndSend" | "send" | "tick" | "reanalyze" | "pickable" | "addUpload" | "library" | "setRoofSystem" | "continuePosts" | "useAnyway"> & Partial<Pick<Pipeline, "safeArea" | "tryLayout" | "moveReel">>;
@@ -124,6 +127,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     if (!userOf(req)) return reply.code(401).send({ error: "Sign in first." });
     if (req.method !== "GET" && req.headers["x-requested-with"] !== "ss2") return reply.code(403).send({ error: "Bad request origin." });
   });
+  if (deps.clipPrep) registerClipPrep(app, deps.clipPrep, userOf);
 
   // Public: the outside watchdog (GitHub Actions, hourly) checks the VPS still wakes the Studio every 10 minutes.
   app.get("/health", async () => {
@@ -232,7 +236,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     return deps.repo.listMedia(status);
   });
   // Step 1's list: good files, one per group of look-alikes.
-  app.get("/api/media/pickable", async () => deps.pipeline.pickable());
+  app.get("/api/media/pickable", async () => deps.pipeline.pickable(true));
   app.get("/api/library", async () => ({
     ...await deps.pipeline.library(),
     roofSystems: ROOF_SYSTEMS.map((id) => ({ id, label: TOPIC_LABEL[id] })),

@@ -273,6 +273,7 @@ function show(quiet = false) {
       S.view !== "neighbors" && $("button", { class: "link", onclick: () => go("neighbors") }, "Neighbors"),
       S.view !== "results" && $("button", { class: "link", onclick: () => go("results") }, "What's working"),
       S.view !== "library" && $("button", { class: "link", onclick: () => go("library") }, "Photo library"),
+      $("a", { class: "link", href: "/clip-prep/review" }, "SSD clip review"),
       S.view !== "rules" && $("button", { class: "link", onclick: () => go("rules") }, "Reel rules"),
       S.view !== "storage" && $("button", { class: "link", onclick: () => go("storage") }, "Alerts & storage"),
       $("button", { class: "link", onclick: async () => { await api("POST", "/logout"); S.user = null; show(); } }, `Sign out (${S.user})`)),

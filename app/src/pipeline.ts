@@ -30,6 +30,7 @@ import { sendApproved, syncStatuses, type MetricoolClient } from "./integrations
 import { EVICTED_KEY } from "./storage.ts";
 import type { FootageLooker } from "./ai/footage.ts";
 import { FOOTAGE_KEY, judgeFrames, LOOK_VERSION, matchClips, personLook, tally, type Look } from "./domain/footage.ts";
+import { CLIP_PREP_HOLD, clipPrepRecord, isClipPrep, quarantineClipPrep } from "./clipPrep.ts";
 
 export const MAX_SOURCE_BYTES = 1024 ** 3;
 export const MAX_REEL_SECONDS = 45;
@@ -246,6 +247,12 @@ export class Pipeline {
   }
 
   private async lookNow(m: MediaItem): Promise<Look> {
+    if (await isClipPrep(this.d.repo, m)) {
+      const admission = (await clipPrepRecord(this.d.repo, m))?.admission;
+      const ok = !!admission?.complete && admission.system !== "other";
+      return this.saveLook(m.id, () => ({ v: LOOK_VERSION, at: admission?.at ?? new Date().toISOString(), by: "person", system: admission?.system ?? null,
+        standingSeam: ok && !!admission?.standingSeam, ok, why: ok ? null : CLIP_PREP_HOLD }));
+    }
     const images = await this.framesOf(m, m.kind === "video" ? VIDEO_FRAMES : 1);
     if (!images.length) throw new Error("No picture could be read from this file.");
     const report = await this.d.footage!.look({ item: m, images });
@@ -290,6 +297,8 @@ export class Pipeline {
 
   /** A person sets the roof system: it wins over what the Studio saw. */
   async setRoofSystem(id: string, system: string | null, actor: string): Promise<MediaItem> {
+    const before = await this.d.repo.getMedia(id);
+    if (before && await isClipPrep(this.d.repo, before)) throw new RuleError("Use Clip Prep review to change this locally reviewed clip's roof system.");
     const item = await this.d.studio.setRoofSystem(id, system, actor);
     if (this.d.footage) await this.saveLook(id, (before) => personLook(before, system, new Date().toISOString()));
     return item;
@@ -298,9 +307,14 @@ export class Pipeline {
   /** The reel's media without the clips that don't show its subject. Throws when no clip is left. */
   private async onSubject(media: MediaItem[], post: Post): Promise<{ media: MediaItem[]; standingSeam?: boolean }> {
     const videos = media.filter((m) => m.kind === "video");
-    if (!this.d.footage || !videos.length) return { media };
+    if (!videos.length) return { media };
+    const prepared = await Promise.all(videos.map((m) => isClipPrep(this.d.repo, m)));
+    if (!this.d.footage && !prepared.some(Boolean)) return { media };
     const looks = await this.looks();
-    for (const m of videos) if (!looks[m.id]) looks[m.id] = await this.lookAt(m);
+    for (let i = 0; i < videos.length; i++) {
+      const m = videos[i]!;
+      if (prepared[i] || !looks[m.id]) looks[m.id] = await this.lookAt(m);
+    }
     const r = matchClips(videos.map((m) => ({ id: m.id, name: m.name, seconds: m.duration ?? 0 })), looks, `${post.hook}\n${post.body}\n${post.draftAngle ?? ""}`);
     for (const { clip, why } of r.dropped) this.log(`[footage] post ${post.id}: left out ${clip.name}. ${why}`);
     if (!r.keep.length) throw new Error(`None of these clips show what this reel is about. ${r.dropped.map((x) => `"${x.clip.name}": ${x.why}`).join(" ")} Pick other clips.`.slice(0, 500));
@@ -331,6 +345,14 @@ export class Pipeline {
       const original = f.md5 ? first.get(f.md5) : undefined;
       if (f.md5 && !original) first.set(f.md5, { id: f.id, name: f.name });
       const existing = await this.d.repo.getMediaByDriveId(f.id);
+      const localOnly = !!f.properties?.marvaClipPrep || !!await isClipPrep(this.d.repo, { driveFileId: f.id, name: f.name });
+      if (localOnly) {
+        if (f.properties?.marvaClipPrep) await quarantineClipPrep(this.d.repo, f.id);
+        const item = existing ?? await this.d.studio.registerMedia({ driveFileId: f.id, name: f.name, mimeType: f.mimeType, roofSystem: null });
+        if (item.status === "new") await this.rejectFromIntake(item, CLIP_PREP_HOLD);
+        if (!existing) added++;
+        continue;
+      }
       const reason = original ? `Duplicate: exact copy of "${original.name}".` : null;
       const roofSystem = inferRoofSystem(f.name, f.folders);
       if (existing) {
@@ -431,7 +453,11 @@ export class Pipeline {
     return (await this.d.repo.getMedia(mediaId))!;
   }
 
-  private analyzeOne(item: MediaItem, bytes?: Buffer) {
+  private async analyzeOne(item: MediaItem, bytes?: Buffer) {
+    if (await isClipPrep(this.d.repo, item)) {
+      if (item.status === "new") await this.rejectFromIntake(item, CLIP_PREP_HOLD);
+      return;
+    }
     const retryReview = this.canRetryReview(item);
     return analyzeMedia(
       {
@@ -497,7 +523,10 @@ export class Pipeline {
 
   /** Compares one file with the picked files; skips whichever copy is weaker. Returns a reason if it is this one. */
   private async settleDuplicate(item: MediaItem, entry: PrintEntry, prints: Record<string, PrintEntry>): Promise<Precheck> {
-    const picked = await this.d.repo.listMedia("selected");
+    // A deliberate interval of an original is not a redundant copy of the entire original.
+    // Exact output checksums are deduplicated by Clip Prep before upload.
+    if (await isClipPrep(this.d.repo, item)) return {};
+    const picked = await this.ordinaryMedia(await this.d.repo.listMedia("selected"));
     const names = new Map(picked.map((m) => [m.id, m.name]));
     const others = new Map(picked.filter((m) => m.id !== item.id && prints[m.id]).map((m) => [m.id, prints[m.id]!]));
     const used = new Set((await this.usedMedia()).keys());
@@ -524,6 +553,7 @@ export class Pipeline {
    */
   async useAnyway(mediaId: string, actor: string, allowReview = true): Promise<MediaItem> {
     const skipped = await this.d.repo.getMedia(mediaId);
+    if (skipped && await isClipPrep(this.d.repo, skipped)) throw new RuleError("Open Clip Prep review to inspect this clip and confirm its roof system first.");
     if (!allowReview && skipped?.rejectReason?.startsWith(REVIEW_PREFIX)) throw new RuleError("Review this file individually.");
     let source: { id: string; duration: number } | undefined;
     if (skipped?.status === "rejected" && !skipped.sourceId) {
@@ -611,9 +641,22 @@ export class Pipeline {
    * What step 1 offers: selected files, one per group of look-alikes (the best one),
    * with how many look-alikes it stands for.
    */
-  async pickable(): Promise<PickableMedia[]> {
+  async pickable(includeManualOnly = false): Promise<PickableMedia[]> {
     const used = await this.usedMedia();
-    return this.offered((await this.d.repo.listMedia("selected")).filter((m) => !used.has(m.id)));
+    return this.offered(await this.allowedClips((await this.d.repo.listMedia("selected")).filter((m) => !used.has(m.id)), includeManualOnly));
+  }
+
+  private async ordinaryMedia(media: MediaItem[]): Promise<MediaItem[]> {
+    const local = await Promise.all(media.map((m) => isClipPrep(this.d.repo, m)));
+    return media.filter((_m, i) => !local[i]);
+  }
+  private async allowedClips(media: MediaItem[], manual = false): Promise<MediaItem[]> {
+    const allowed = await Promise.all(media.map(async (m) => {
+      if (!await isClipPrep(this.d.repo, m)) return true;
+      const a = (await clipPrepRecord(this.d.repo, m))?.admission;
+      return !!a?.complete && (manual || a.allowAutopilot);
+    }));
+    return media.filter((_m, i) => allowed[i]);
   }
 
   /** Every picked file, used before or not, one per look-alike group: what Autopilot fills a short day with. */
@@ -626,7 +669,7 @@ export class Pipeline {
       for (const id of p.mediaIds) if (at > (last.get(id) ?? "")) last.set(id, at);
       if (!PLATFORM_INFO[p.platform].video) covers.set(p.mediaIds[0]!, [...(covers.get(p.mediaIds[0]!) ?? []), { at, mediaIds: p.mediaIds }]);
     }
-    const all = await this.d.repo.listMedia("selected");
+    const all = await this.allowedClips(await this.d.repo.listMedia("selected"));
     const { items, lead } = await this.offeredWith(all);
     const group = new Map<string, string[]>();
     for (const [id, l] of lead) group.set(l, [...(group.get(l) ?? []), id]);
@@ -641,8 +684,11 @@ export class Pipeline {
   }
   private async offeredWith(media: MediaItem[]): Promise<{ items: PickableMedia[]; lead: Map<string, string> }> {
     const prints = ((await this.d.repo.getSetting(FINGERPRINTS_KEY).catch(() => null)) ?? {}) as Record<string, string>;
-    const lead = groupSimilar(media.map((m) => ({ ...m, fingerprint: prints[m.id] || null })));
+    const ordinary = await this.ordinaryMedia(media);
+    const lead = groupSimilar(ordinary.map((m) => ({ ...m, fingerprint: prints[m.id] || null })));
+    for (const m of media) if (!lead.has(m.id)) lead.set(m.id, m.id);
     const looks = this.d.footage ? await this.looks() : null;
+    if (looks) for (const m of media) if (await isClipPrep(this.d.repo, m)) looks[m.id] = await this.lookAt(m);
     const footage = (id: string): { footage?: FootageState } => {
       if (!looks) return {};
       const l = looks[id];
@@ -659,7 +705,7 @@ export class Pipeline {
 
   /** Every selected file, used before or not, one per look-alike group: the Instagram showcase may show a finished roof again. */
   async showcasable(): Promise<MediaItem[]> {
-    const media = await this.d.repo.listMedia("selected");
+    const media = await this.allowedClips(await this.d.repo.listMedia("selected"));
     const prints = ((await this.d.repo.getSetting(FINGERPRINTS_KEY).catch(() => null)) ?? {}) as Record<string, string>;
     const lead = groupSimilar(media.map((m) => ({ ...m, fingerprint: prints[m.id] || null })));
     return media.filter((m) => lead.get(m.id) === m.id);

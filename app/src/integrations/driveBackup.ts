@@ -15,14 +15,14 @@ export class DriveBackupClient {
   private token: { value: string; expires: number } | null = null;
   private app: OAuthApp;
   private refreshToken: string;
-  private fetch: typeof globalThis.fetch;
+  protected fetch: typeof globalThis.fetch;
   constructor(app: OAuthApp, refreshToken: string, fetchImpl: typeof globalThis.fetch = globalThis.fetch) {
     this.app = app;
     this.refreshToken = refreshToken;
     this.fetch = fetchImpl;
   }
 
-  private async accessToken(): Promise<string> {
+  protected async accessToken(): Promise<string> {
     const now = Date.now();
     if (this.token && this.token.expires > now + 60e3) return this.token.value;
     const res = await this.fetch("https://oauth2.googleapis.com/token", {
@@ -40,7 +40,7 @@ export class DriveBackupClient {
     return this.token.value;
   }
 
-  private async json(url: string, init: RequestInit = {}): Promise<any> {
+  protected async json(url: string, init: RequestInit = {}): Promise<any> {
     const res = await this.fetch(url, { ...init, headers: { Authorization: `Bearer ${await this.accessToken()}`, ...(init.headers ?? {}) }, signal: AbortSignal.timeout(60_000) });
     const data = (await res.json().catch(() => ({}))) as any;
     if (!res.ok) throw new Error(`Google Drive: ${data?.error?.message ?? res.status}`);
