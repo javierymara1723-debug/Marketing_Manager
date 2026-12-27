@@ -30,7 +30,7 @@ import { sendApproved, syncStatuses, type MetricoolClient } from "./integrations
 import { EVICTED_KEY } from "./storage.ts";
 import type { FootageLooker } from "./ai/footage.ts";
 import { FOOTAGE_KEY, judgeFrames, LOOK_VERSION, matchClips, personLook, tally, type Look } from "./domain/footage.ts";
-import { CLIP_PREP_HOLD, clipPrepRecord, isClipPrep, quarantineClipPrep } from "./clipPrep.ts";
+import { CLIP_PREP_HOLD, clipPrepRecord, isClipPrep, quarantineClipPrep, holdClipPrep } from "./clipPrep.ts";
 
 export const MAX_SOURCE_BYTES = 1024 ** 3;
 export const MAX_REEL_SECONDS = 45;
@@ -349,7 +349,7 @@ export class Pipeline {
       if (localOnly) {
         if (f.properties?.marvaClipPrep) await quarantineClipPrep(this.d.repo, f.id);
         const item = existing ?? await this.d.studio.registerMedia({ driveFileId: f.id, name: f.name, mimeType: f.mimeType, roofSystem: null });
-        if (item.status === "new") await this.rejectFromIntake(item, CLIP_PREP_HOLD);
+        await holdClipPrep(this.d.studio, item);
         if (!existing) added++;
         continue;
       }
@@ -455,7 +455,7 @@ export class Pipeline {
 
   private async analyzeOne(item: MediaItem, bytes?: Buffer) {
     if (await isClipPrep(this.d.repo, item)) {
-      if (item.status === "new") await this.rejectFromIntake(item, CLIP_PREP_HOLD);
+      await holdClipPrep(this.d.studio, item);
       return;
     }
     const retryReview = this.canRetryReview(item);

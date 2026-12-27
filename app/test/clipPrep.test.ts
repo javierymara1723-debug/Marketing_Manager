@@ -97,6 +97,24 @@ test("receipt retries survive restart, reject conflicting manifests and exact-ou
   await assert.rejects(restarted.get(m.clipId, { ...device, owner: "someone-else" }), /not found/);
 });
 
+test("verification recovers both analyzing and failed review holds after a crash before finishAnalysis", async () => {
+  for (const failedAfterCrash of [false, true]) {
+    const h = harness(), { device } = await h.device(), m = manifest();
+    await h.clip.create(m, device); const id = await h.complete(m);
+    const finish = h.studio.finishAnalysis.bind(h.studio);
+    h.studio.finishAnalysis = () => { throw Error("power loss before review hold completed"); };
+    await assert.rejects(h.clip.verify(m.clipId, device), /power loss/);
+    const interrupted = (await h.repo.getMediaByDriveId(id))!; assert.equal(interrupted.status, "analyzing");
+    if (failedAfterCrash) await h.studio.failAnalysis(interrupted.id, "Analysis was interrupted.");
+    h.studio.finishAnalysis = finish;
+    const restarted = new ClipPrep(h.deps);
+    const recovered = await restarted.verify(m.clipId, device); assert.equal(recovered.status, "studio_review");
+    assert.equal((await h.repo.getMedia(interrupted.id))!.status, "rejected");
+    await restarted.admit(m.clipId, "george", { visuallyReviewed: true, system: "tpo", standingSeam: false, allowAutopilot: false, description: "TPO field membrane and welded seams visible throughout." });
+    assert.equal((await h.pipeline.pickable(true)).length, 1); assert.equal(h.count().cloudCalls, 0);
+  }
+});
+
 test("direct upload preflights all existing roof folders, stores its file ID before upload and reconciles uncertain completion", async () => {
   const h = harness(true), { device } = await h.device(), m = manifest();
   const r = await h.clip.create(m, device); assert.equal(r.uploadMethod, "direct"); assert.match(r.uploadUrl!, /^https:\/\/www.googleapis.com\//);

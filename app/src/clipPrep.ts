@@ -95,6 +95,15 @@ export async function isClipPrep(repo: Repository, media: Pick<MediaItem, "drive
 export async function quarantineClipPrep(repo: Repository, fileId: string) {
   await repo.setSetting(key("quarantine", fileId), true, "clip-prep");
 }
+/** Reconcile a review hold after a crash between its ordinary Studio transitions. */
+export async function holdClipPrep(studio: Studio, item: MediaItem): Promise<MediaItem> {
+  let current = item;
+  if (current.status === "new" || current.status === "failed") current = await studio.startAnalysis(current.id);
+  if (current.status === "analyzing") current = await studio.finishAnalysis(current.id, {
+    keep: false, score: 0, description: "Locally prepared SSD clip; visual review required.", roofSystem: current.roofSystem, reason: CLIP_PREP_HOLD,
+  });
+  return current;
+}
 
 export class ClipPrep {
   private d: ClipPrepDeps;
@@ -285,13 +294,10 @@ export class ClipPrep {
     // Save the origin before library registration, so any concurrent tick fails closed.
     await this.save(r);
     const system = CLIP_SYSTEMS.find((s) => s.id === m.roofSystem)!;
-    const item = await this.d.studio.registerMedia({ driveFileId: file.id, name: m.fileName, mimeType: "video/mp4", roofSystem: system.studioSystem });
-    if (item.status === "new") {
-      await this.d.studio.startAnalysis(item.id);
-      await this.d.studio.finishAnalysis(item.id, { keep: false, score: 0, description: `Clip Prep: ${m.workType}. Local visual review required.`, roofSystem: system.studioSystem, reason: CLIP_PREP_HOLD });
-    }
+    let item = await this.d.studio.registerMedia({ driveFileId: file.id, name: m.fileName, mimeType: "video/mp4", roofSystem: system.studioSystem });
+    item = await holdClipPrep(this.d.studio, item);
     r.mediaId = item.id;
-    if (!r.admission) r.status = "studio_review";
+    r.status = r.admission?.complete && item.status === "selected" ? "available_in_studio" : "studio_review";
     delete r.uploadSealed; await this.save(r);
     return this.response(r);
   }
@@ -313,9 +319,9 @@ export class ClipPrep {
       if (r.owner !== owner || !r.mediaId || !r.driveFileId || !this.d.inspect) return fail(409, "This verified clip is not ready for review.");
       const destination = CLIP_SYSTEMS.find((s) => s.id === r.manifest.roofSystem)!;
       if (destination.id !== "construction" && destination.id !== "coatings" && input.system !== destination.studioSystem)
-        return fail(422, "This roof system does not match the clip's Drive folder. Correct the category in Clip Prep and use the matching destination before admission.");
-      if (r.manifest.roofSystem === "standing_seam" && (!input.standingSeam || input.system !== "metal")) return fail(422, "Confirm that the visible panels are standing seam, or correct the roof type before approval.");
-      if (r.manifest.roofSystem === "exposed_metal" && input.standingSeam) return fail(422, "Exposed-fastener metal cannot be admitted as standing seam. Correct the clip's category and destination first.");
+        return fail(422, `This roof system does not match the ${destination.name.trim()} destination. The roof category is locked after upload. Leave this clip in review until its Drive folder and saved upload record can be corrected together.`);
+      if (r.manifest.roofSystem === "standing_seam" && (!input.standingSeam || input.system !== "metal")) return fail(422, "Confirm that the visible panels are standing seam. If that category is wrong, leave this clip in review; changing its folder and saved upload record together is not available in this version.");
+      if (r.manifest.roofSystem === "exposed_metal" && input.standingSeam) return fail(422, "Exposed-fastener metal cannot be admitted as standing seam. Leave this clip in review; changing its folder and saved upload record together is not available in this version.");
       if (input.system !== "metal" && input.standingSeam) return fail(422, "Standing seam must be a metal roof.");
       if (input.system === "other") return fail(422, "Select the specific roof system visible in this construction clip. Footage with no identifiable roof system stays in review.");
       // Drive content is checked again immediately before admission, including its expected destination.
