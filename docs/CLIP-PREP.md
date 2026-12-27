@@ -2,7 +2,7 @@
 
 Marva Clip Prep is a Mac utility that reads verified SSD video archives, cuts selected intervals locally, and uploads reviewed clips into Marva Roofing's roof-system folders. Studio receives the clips as **Needs visual review**. A signed-in person watches them at `/clip-prep/review`, identifies the visible roof system, and makes them available for manual post creation. Uploading never publishes a post or changes a schedule. Automatic picking requires a separate, initially unchecked choice during that review.
 
-The live Studio address is `https://studio-staging.marvaroofing.com` (see `docs/DEPLOY.md` and the watchdog workflow). The new build marker is `2026-12-27 local SSD Clip Prep intake`. The feature deploys through the ordinary pull request / Tests workflow. No renderer changes or new Google OAuth client are required.
+The live Studio address is `https://studio-staging.marvaroofing.com` (see `docs/DEPLOY.md` and the watchdog workflow). The current build marker is `2026-12-27 Clip Prep persistent pairing`. The feature deploys through the ordinary pull request / Tests workflow. No renderer changes or new Google OAuth client are required.
 
 ## Google Drive access
 
@@ -29,7 +29,7 @@ All JSON responses use `Cache-Control: no-store`. TLS is required by the native 
 | `POST /clip-prep/clips/:clipId/resume` | Empty JSON; reconciles an uncertain completed direct upload, otherwise renews the session using the same Drive ID |
 | `POST /clip-prep/clips/:clipId/verify` | `{driveFileId?}`; independently verifies the remote file and registers its held Studio item |
 
-Pairing expires after ten minutes. Approval requires the existing Studio browser session, existing CSRF header, and the code displayed on the Mac. The native access token expires after 90 days, is stored hashed on the server, and belongs in the Mac Keychain. The short-lived pairing record seals its token so a lost polling response can be retried. Google credentials stay on the server; the native app receives only a per-file resumable upload capability. That capability is sealed in server storage and removed after verification.
+Pairing expires after ten minutes. Approval requires the existing Studio browser session, existing CSRF header, and the code displayed on the Mac. The native access token expires after 90 days, is stored hashed on the server, and belongs in the Mac Keychain. The short-lived pairing record seals its token so a lost polling response can be retried. Record keys are the full 64-character SHA-256 of a namespaced identity, fitting the existing `ss2_settings.k VARCHAR(64)` column without truncation. No schema migration is needed. Unapproved requests created by the initial overlength-key build must be restarted; their orphan rows are harmless and are not migrated. Google credentials stay on the server; the native app receives only a per-file resumable upload capability. That capability is sealed in server storage and removed after verification.
 
 Manifest fields:
 
