@@ -31,10 +31,9 @@ import { NextdoorPoster } from "./nextdoor.ts";
 import { NWS_ALERTS_URL } from "./domain/storm.ts";
 import { Storage } from "./storage.ts";
 import { Backup, BACKUP_TOKEN_KEY } from "./backup.ts";
-import { ClipPrep, CLIP_PREP_ROOT } from "./clipPrep.ts";
+import { ClipPrep, CLIP_PREP_ROOT, inspectClipDownload } from "./clipPrep.ts";
 import { DriveClipClient } from "./integrations/driveClips.ts";
 import { openToken } from "./integrations/youtube.ts";
-import { judgeInspection } from "./domain/mediaQuality.ts";
 import { withClipPrepLock } from "./db/clipPrepLock.ts";
 import { Alerts } from "./alerts.ts";
 import { ALARM_PERCENT } from "./domain/storage.ts";
@@ -199,13 +198,7 @@ export async function start() {
       const sealed = await repo.getSetting(BACKUP_TOKEN_KEY);
       return oauth && typeof sealed === "string" ? new DriveClipClient(oauth, openToken(sealed, need("SESSION_SECRET"))) : null;
     },
-    inspect: async (id) => {
-      const source = await renderer.upload(await driveInbox.download(id));
-      const report = await renderer.inspect(source.sourceId);
-      if (!report || report.isImage) return { sourceId: source.sourceId, duration: source.duration, qualityIssue: "Studio's video quality check is unavailable. Try again when the video server is ready." };
-      const checked = judgeInspection(report);
-      return { sourceId: source.sourceId, duration: source.duration, qualityIssue: checked.skip ?? undefined };
-    },
+    inspect: async (id, manifest) => inspectClipDownload(await driveInbox.download(id), manifest, renderer),
   });
   const storage = new Storage({ repo, renderer, log: (m) => console.log(`[storage] ${m}`) });
   // vidIQ balance read at most every 6 hours for the alerts (the voice stops when credits run out).

@@ -6,6 +6,7 @@ import type { Studio } from "./domain/studio.ts";
 import type { MediaItem } from "./domain/types.ts";
 import { openToken, sealToken } from "./integrations/youtube.ts";
 import { FOLDER_MIME } from "./integrations/driveClips.ts";
+import { judgeInspection, type Inspection } from "./domain/mediaQuality.ts";
 
 export const CLIP_PREP_ROOT = "1V7NfQ7PxOH1-SsSdVNrAsor-3tW9Lec4";
 export const CLIP_PREP_HOLD = "Review needed: Open Clip Prep review and inspect this locally analyzed clip before use. Upload approval is not posting approval.";
@@ -66,13 +67,26 @@ export interface ClipPrepDeps {
   /** Production uses a database advisory lock to cover overlapping Node workers. */
   withMutationLock?: <T>(work: () => Promise<T>) => Promise<T>;
   /** Upload/quality-check only after a signed-in person requests admission; no cloud vision. */
-  inspect?: (fileId: string) => Promise<{ sourceId: string; duration: number; qualityIssue?: string }>;
+  inspect?: (fileId: string, manifest: ClipManifest) => Promise<{ sourceId: string; duration: number; qualityIssue?: string }>;
 }
 export class ClipPrepError extends Error {
   statusCode: number;
   constructor(code: number, message: string) { super(message); this.statusCode = code; }
 }
 const fail = (code: number, message: string): never => { throw new ClipPrepError(code, message); };
+
+/** The renderer must inspect the exact exported bytes, even if Drive changes after metadata verification. */
+export async function inspectClipDownload(bytes: Buffer, manifest: ClipManifest, renderer: {
+  upload(bytes: Buffer): Promise<{ sourceId: string; duration: number }>;
+  inspect(sourceId: string): Promise<Inspection | null>;
+}): Promise<{ sourceId: string; duration: number; qualityIssue?: string }> {
+  if (bytes.length !== manifest.byteCount || createHash("sha256").update(bytes).digest("hex") !== manifest.sha256)
+    return fail(409, "The downloaded clip no longer matches the verified export. Leave it in review and restore the correct Drive file.");
+  const source = await renderer.upload(bytes);
+  const report = await renderer.inspect(source.sourceId);
+  if (!report || report.isImage) return { sourceId: source.sourceId, duration: source.duration, qualityIssue: "Studio's video quality check is unavailable. Try again when the video server is ready." };
+  return { sourceId: source.sourceId, duration: source.duration, qualityIssue: judgeInspection(report).skip ?? undefined };
+}
 export const clipMonth = (date: string | null) => {
   if (!date) return "Undated";
   const f = new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", year: "numeric", month: "2-digit" }).formatToParts(new Date(date));
@@ -326,7 +340,7 @@ export class ClipPrep {
       if (input.system === "other") return fail(422, "Select the specific roof system visible in this construction clip. Footage with no identifiable roof system stays in review.");
       // Drive content is checked again immediately before admission, including its expected destination.
       await this.verifyRecord(r, r.driveFileId);
-      const checked = await this.d.inspect(r.driveFileId);
+      const checked = await this.d.inspect(r.driveFileId, r.manifest);
       if (checked.qualityIssue) return fail(422, checked.qualityIssue);
       if (Math.abs(checked.duration - r.manifest.duration) > 0.5) return fail(422, "The inspected video duration does not match the exported interval.");
       const item = await this.d.repo.getMedia(r.mediaId);

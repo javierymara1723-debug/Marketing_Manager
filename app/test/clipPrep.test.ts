@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { MemoryRepository } from "../src/db/repository.ts";
 import { Studio } from "../src/domain/studio.ts";
-import { ClipPrep, CLIP_PREP_ROOT, CLIP_SYSTEMS, ClipManifestSchema, clipMonth, clipPrepRecord, type ClipManifest } from "../src/clipPrep.ts";
+import { ClipPrep, CLIP_PREP_ROOT, CLIP_SYSTEMS, ClipManifestSchema, clipMonth, clipPrepRecord, inspectClipDownload, type ClipManifest } from "../src/clipPrep.ts";
 import { FOLDER_MIME, DriveClipClient } from "../src/integrations/driveClips.ts";
 import { Pipeline } from "../src/pipeline.ts";
 import { FOOTAGE_KEY, LOOK_VERSION } from "../src/domain/footage.ts";
@@ -236,4 +237,17 @@ test("production database lock serializes intake across workers and never return
   assert.equal(await withClipPrepLock(pool, async () => true), true); assert.equal(calls.at(-1), "destroy");
   calls.length = 0; releaseFails = false;
   await assert.rejects(withClipPrepLock(pool, async () => { throw Error("interrupted operation"); }), /interrupted operation/); assert.match(calls[1]!, /RELEASE_LOCK/); assert.equal(calls.at(-1), "pool-release");
+});
+
+test("admission hashes the actual downloaded bytes before any renderer upload or inspection", async () => {
+  const bytes = Buffer.from("test-only-video-byte-fixture"), calls: string[] = [];
+  const m = manifest({ byteCount: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") });
+  const renderer = {
+    upload: async (b: Buffer) => { calls.push("upload"); assert.deepEqual(b, bytes); return { sourceId: "verified-source", duration: 20 }; },
+    inspect: async (id: string) => { calls.push("inspect"); assert.equal(id, "verified-source"); return { version: 1, width: 1920, height: 1080, isImage: false, duration: 20, fps: 30 }; },
+  };
+  const changed = Buffer.from(bytes); changed[0] = changed[0]! ^ 1;
+  await assert.rejects(inspectClipDownload(changed, m, renderer), /no longer matches/); assert.deepEqual(calls, []);
+  await assert.rejects(inspectClipDownload(bytes.subarray(1), m, renderer), /no longer matches/); assert.deepEqual(calls, []);
+  assert.deepEqual(await inspectClipDownload(bytes, m, renderer), { sourceId: "verified-source", duration: 20, qualityIssue: undefined }); assert.deepEqual(calls, ["upload", "inspect"]);
 });
