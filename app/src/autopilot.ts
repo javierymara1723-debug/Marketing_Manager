@@ -11,7 +11,7 @@ import { enabledPlatforms } from "./domain/enabled.ts";
 import { addDays, dayIssues, dayOf, LEAD_MINUTES, slotTimes, TOPIC_LABEL, type PlanEntry, type Topic } from "./domain/planner.ts";
 import {
   angleFor, assignTimes, cityFor, CAROUSEL_MIN_STOCK, CAROUSEL_PHOTOS, AUTOPILOT_DAYS_KEY, AUTOPILOT_KEY, AUTOPILOT_SLOTS, AUTO_TOPICS, BUILD_FROM_HOUR, chooseTopics, LANGS, LEARN_AFTER_DAYS,
-  freshReelBatches, MAKING_HOURS, pickPin, pinAngle, pinLanguage, PIN_REUSE_DAYS, PIN_SLOTS, ONE_LANGUAGE_PLATFORMS, FILL_TODAY_LEAD_MINUTES, FILL_TODAY_UNTIL_HOUR, MAX_EXTRA_REELS, MAX_EXTRA_TRIES, nextFill, type Fill, type ReusableFile, pickShowcase, SHOWCASE_REUSE_DAYS, SHOWCASE_SLOTS, showcaseAngle, showcaseLanguage, onlyLanguage, PHOTO_PLATFORMS, postsPerPiece, TOP_UP_EVERY_MINUTES, TOP_UP_UNTIL_HOUR, platformsWithin, readSettings, REEL_MAX_CLIPS, REEL_PLATFORMS, scoresFromGroups, stockBySystem,
+  freshReelBatches, MAKING_HOURS, pickPin, pinAngle, pinLanguage, PIN_REUSE_DAYS, PIN_SLOTS, ONE_LANGUAGE_PLATFORMS, FILL_TODAY_LEAD_MINUTES, FILL_TODAY_UNTIL_HOUR, MAX_EXTRA_REELS, MAX_EXTRA_TRIES, nextFill, topUpClips, type Fill, type ReusableFile, pickShowcase, SHOWCASE_REUSE_DAYS, SHOWCASE_SLOTS, showcaseAngle, showcaseLanguage, onlyLanguage, PHOTO_PLATFORMS, postsPerPiece, TOP_UP_EVERY_MINUTES, TOP_UP_UNTIL_HOUR, platformsWithin, readSettings, REEL_MAX_CLIPS, REEL_PLATFORMS, scoresFromGroups, stockBySystem,
   STORM_DAYS_KEY, type AutoDay, type AutoPiece, type AutopilotSettings, type Choice,
 } from "./domain/autopilot.ts";
 import { readStormState, stormAngle, stormPostTime, stormsFrom, STORM_GAP_HOURS, STORM_KEY, STORM_LAST, STORM_PHOTO, type Storm } from "./domain/storm.ts";
@@ -172,7 +172,10 @@ export class Autopilot {
     const pickable = await this.d.pipeline.pickable();
     const stock = stockBySystem(pickable);
     const kept = have?.pieces.filter((p) => p.state !== "held" && !isExtra(p)) ?? [];
+    const files = this.d.pipeline.reusable ? await this.d.pipeline.reusable() : null;
+    const all = files && stockBySystem(files);
     const { picked, skipped } = chooseTopics({
+      ...(all ? { clips: Object.fromEntries(AUTO_TOPICS.map((t) => [t, all.get(t)!.videos.length])) } : {}),
       stock, lastUsed, lastReel, scores,
       topicsPerDay: s.topicsPerDay - kept.length,
       reelsPerDay: Math.max(0, s.reelsPerDay - kept.filter((p) => p.kind === "reel").length),
@@ -215,11 +218,12 @@ export class Autopilot {
         }
       }
     }
+    const onDay = new Set([...taken, ...lineup.flatMap((e) => e.media)]);
     let photos = have?.pieces.filter((p) => p.kind === "photo" && !isExtra(p)).length ?? 0;
     for (const c of picked) {
       const st = stock.get(c.topic)!;
       const media = c.kind === "reel"
-        ? st.videos.filter((v) => !taken.has(v.id)).slice(0, REEL_MAX_CLIPS).map((v) => v.id)
+        ? topUpClips(st.videos.filter((v) => !taken.has(v.id)).slice(0, REEL_MAX_CLIPS).map((v) => v.id), c.topic, files ?? [], onDay)
         : (() => {
             const fresh = st.photos.filter((p) => !taken.has(p.id));
             return fresh.slice(0, fresh.length >= CAROUSEL_MIN_STOCK ? CAROUSEL_PHOTOS : 1).map((p) => p.id);
@@ -232,13 +236,13 @@ export class Autopilot {
       for (const p of platforms) used.set(p, (used.get(p) ?? 0) + postsPerPiece(p));
       media.forEach((m) => taken.add(m));
       const onlyLang = c.kind === "photo" && platforms.some((p) => ONE_LANGUAGE_PLATFORMS.includes(p)) ? onlyLanguage(day, photos++) : undefined;
-      plan.push({ ...c, id: `${c.topic}`, media, platforms, onlyLang });
+      media.forEach((m) => onDay.add(m));
+      const reused = c.kind === "reel" && media.some((id) => !st.videos.some((v) => v.id === id));
+      plan.push({ ...c, id: `${c.topic}`, media, platforms, onlyLang, ...(reused ? { reused } : {}) });
     }
     // The day is always full (George, Dec 25 2026): files posted before fill what new files can't.
-    const files = this.d.pipeline.reusable && kept.length + plan.length < s.topicsPerDay ? await this.d.pipeline.reusable() : [];
-    const onDay = new Set([...taken, ...lineup.flatMap((e) => e.media)]);
     const tried = (have?.pieces ?? []).filter((p) => !isExtra(p)).length;
-    while (files.length && kept.length + plan.length < s.topicsPerDay && tried + plan.length < s.topicsPerDay + MAX_EXTRA_TRIES) {
+    while (files?.length && kept.length + plan.length < s.topicsPerDay && tried + plan.length < s.topicsPerDay + MAX_EXTRA_TRIES) {
       const fits = (kind: "reel" | "photo") => platformsWithin((kind === "reel" ? REEL_PLATFORMS : PHOTO_PLATFORMS).filter((p) => on.includes(p)), used, caps, postsPerPiece);
       const reels = [...kept, ...plan].filter((p) => p.kind === "reel").length;
       const reelsLeft = fits("reel").length ? s.reelsPerDay - reels : 0;

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  angleFor, assignTimes, AUTOPILOT_SLOTS, chooseTopics, cityFor, freshReelBatches, looksFinished, pickShowcase, readSettings, showcaseKind, showcaseLanguage, nextFill, reusePhotos, type ReusableFile, scoresFromGroups, stockBySystem, type Stock,
+  angleFor, assignTimes, AUTOPILOT_SLOTS, chooseTopics, cityFor, freshReelBatches, looksFinished, pickShowcase, readSettings, showcaseKind, showcaseLanguage, nextFill, REEL_MIN_CLIPS, reusePhotos, topUpClips, type ReusableFile, scoresFromGroups, stockBySystem, type Stock,
 } from "../src/domain/autopilot.ts";
 import { dayOf, dayProblems, slotTimes, topicFromText, type PlanEntry, type Topic } from "../src/domain/planner.ts";
 import { MemoryRepository } from "../src/db/repository.ts";
@@ -104,7 +104,8 @@ async function setup(opts: { badSpanish?: boolean; failVideo?: boolean; finished
     await studio.finishAnalysis(m.id, { keep: true, score, description, roofSystem: system, reason: null });
   }
   for (let i = 0; i < (opts.finished ?? 0); i++) await file("metal", "photo", `Finished standing seam metal roof on a home, clean lines, view ${i}`, 90 - i);
-  for (const s of ["shingles", "metal"]) for (let i = 0; i < 3; i++) await file(s, "video");
+  // A reel needs 4 different clips (George, Dec 30 2026), so the library that posts from old files has 4 of each.
+  for (const s of ["shingles", "metal"]) for (let i = 0; i < (opts.usedUp ? 4 : 3); i++) await file(s, "video");
   for (const s of ["shingles", "metal", "stone_coated", "tpo", "gutters", "flat"]) await file(s, "photo");
   if (opts.usedUp) for (const sys of ["shingles", "metal", "flat"]) for (let i = 0; i < 5; i++) await file(sys, "photo");
   const posted = new Map<string, string>();
@@ -488,6 +489,40 @@ test("a repackaged photo post opens on another photo, or shows other photos behi
   assert.equal(reusePhotos([ph("a", [["a"]]), ph("b")])[0], "b");
   assert.deepEqual(reusePhotos([ph("a", [["a"]]), ph("b", [["b"]])]), ["a", "b"]);
   assert.deepEqual(reusePhotos([ph("a", [["a"]])]), [], "the only photo, already posted alone");
+});
+
+// ---------------------------------------------------------------- more clips per reel (George, Dec 30 2026)
+
+const clip = (id: string, roofSystem: string, duration: number, usedAt: string | null = "2026-12-01T00:00:00Z"): ReusableFile =>
+  ({ id, kind: "video", roofSystem, duration, score: 80, usedAt, covers: [], footage: { state: "ok", standingSeam: roofSystem === "metal" } });
+
+test("a reel is made from at least 4 different clips: one long clip never fills it", () => {
+  // George, Dec 30 2026, about a gutters Short: "it's the same clip, just with different zoom. We need to have different clips."
+  const ask = { onDay: [], taken: new Set<string>(), lastUsed: {}, reelsLeft: 1, extraReelsLeft: 0, photoOk: true };
+  const five = ["b", "c", "d", "e", "f"].map((id) => clip(id, "gutters", 15));
+  assert.equal(nextFill({ ...ask, files: [clip("a", "gutters", 70), ...five] })!.media.length, 6, "70 seconds in one clip doesn't stop the search");
+  // A system short on clips: another system gets the reel, and it gets a photo post.
+  const photo: ReusableFile = { ...clip("p", "gutters", 0), kind: "photo" };
+  const shingles = ["s1", "s2", "s3", "s4"].map((id) => clip(id, "shingles", 15));
+  const few = [clip("a", "gutters", 70), clip("b", "gutters", 15), photo];
+  const reel = nextFill({ ...ask, lastUsed: { shingles: "2026-12-29" }, files: [...few, ...shingles] })!;
+  assert.deepEqual([reel.topic, reel.kind, reel.media.length], ["shingles", "reel", 4]);
+  const post = nextFill({ ...ask, files: few })!;
+  assert.deepEqual([post.topic, post.kind], ["gutters", "photo"]);
+  // The day still has to be full: with nothing else to post, the system with the most clips gets the reel.
+  assert.deepEqual(nextFill({ ...ask, files: few, photoOk: false })!.media.length, 2);
+});
+
+test("a system with too few new clips is topped up with older ones, new ones first, and never made from under 4", () => {
+  const files = [clip("new", "gutters", 40, null), ...["o1", "o2", "o3", "o4", "o5", "o6"].map((id, i) => clip(id, "gutters", 15, `2026-12-0${i + 1}T00:00:00Z`)), clip("x", "tile", 40)];
+  assert.deepEqual(topUpClips(["new"], "gutters", files, new Set(["o1"])), ["new", "o2", "o3", "o4", "o5", "o6"]);
+  assert.deepEqual(topUpClips(["1", "2", "3", "4"], "gutters", files, new Set()), ["1", "2", "3", "4"], "enough new clips keep the normal rules");
+  const stock = stockBySystem([{ id: "new", kind: "video", roofSystem: "gutters", duration: 40, score: 80 }]);
+  const ask = { stock, lastUsed: {}, lastReel: {}, topicsPerDay: 5, reelsPerDay: 2, scores: null };
+  assert.equal(chooseTopics({ ...ask, clips: { gutters: REEL_MIN_CLIPS } }).picked[0]!.kind, "reel");
+  const none = chooseTopics({ ...ask, clips: { gutters: 3 } });
+  assert.equal(none.picked.length, 0);
+  assert.match(none.skipped.find((x) => x.topic === "gutters")!.why, /Only 3 different/);
 });
 
 test("footage rules still hold when repackaging: metal reels only from standing seam clips that were looked at", () => {
