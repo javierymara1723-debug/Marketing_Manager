@@ -339,10 +339,19 @@ function collectShots(
     if (reuse) tiers.push([1, true], [1, false]);
     const opening = shots.length === 0;
     const weigh = reuse && !firstFit;
-    for (const [share, apart] of twin.length ? tiers : tiers.filter(([, a]) => !a)) {
+    // George, Dec 30 2026: a gutters reel kept showing one clip. The clip shown least in this reel goes first and the
+    // same clip never runs twice in a row while another one still has a section, even if that section was in an earlier reel.
+    const shown = (v: MediaItem) => used.filter((u) => u.driveId === v.driveFileId).length;
+    const last = used.at(-1)?.driveId;
+    const levels: ((v: MediaItem) => boolean)[] = [...new Set(videos.map(shown))].sort((a, b) => a - b)
+      .map((n) => (v: MediaItem) => shown(v) === n && v.driveFileId !== last);
+    levels.push(() => true);
+    const passes = levels.flatMap((may) => (twin.length ? tiers : tiers.filter(([, a]) => !a)).map(([share, apart]) => ({ may, share, apart })));
+    for (const { may, share, apart } of passes) {
       let best: { video: MediaItem; start: number; end: number; turn: number; score: number } | undefined;
       for (let k = 0; k < videos.length; k++) {
         const v = videos[(turn + k) % videos.length]!;
+        if (!may(v)) continue;
         const before = [...taken, ...(apart ? twin : [])].filter((u) => u.driveId === v.driveFileId);
         // English and Spanish go to the same pages, so what either language showed counts as seen.
         const seen = weigh ? [...usage, ...twin].filter((u) => u.driveId === v.driveFileId) : [];
@@ -351,13 +360,14 @@ function collectShots(
         const differentClip = opening && twin[0] && twin[0].driveId !== v.driveFileId ? 2 : 0;
         // A clip that opened other reels looks like them even from another second: open on another clip when there is one.
         const openedWith = 0.5 * Math.min(4, openings.filter((u) => u.driveId === v.driveFileId).length);
-        const repeatedClip = used.at(-1)?.driveId === v.driveFileId ? 0.15 : 0;
         for (let i = 0, step = share === 0.5 ? 0.05 : 0.25, start = 0.2; start + len <= v.duration! - 0.1; i++, start = Math.round((0.2 + i * step) * 1000) / 1000) {
           const end = start + len;
           if (opening && blockedOpening(v.driveFileId, start)) continue;
           if (mine.some((u) => overlaps(start, end, u.start, u.end))) continue;
           if (before.some((u) => Math.min(end, u.end) - Math.max(start, u.start) > share * len + 0.01)) continue;
-          let score = differentClip + (moments ? momentScore(scores, start, end, opening) - repeatedClip : 0);
+          let score = differentClip + (moments ? momentScore(scores, start, end, opening) : 0);
+          // Two shots from one clip look alike when they are seconds apart: take the second one from another part of it.
+          if (mine.some((u) => start < u.end + 3 && u.start < end + 3)) score -= 0.3;
           if (weigh) score -= seenBefore(seen, start, end, now.getTime()) + (k ? 0.1 : 0) + (opening ? openedWith : 0);
           if (!best || score > best.score) best = { video: v, start, end, turn: (turn + k + 1) % videos.length, score };
           if (!scores && !weigh) break;
