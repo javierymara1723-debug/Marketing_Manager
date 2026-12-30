@@ -47,6 +47,8 @@ export const CAROUSEL_PHOTOS = 4;
 export const CAROUSEL_MIN_STOCK = 8;
 /** Clips per reel. */
 export const REEL_MAX_CLIPS = 4;
+/** Fewest different clips an Autopilot reel is made from: a gutters reel was one clip in different zooms (George, Dec 30 2026). */
+export const REEL_MIN_CLIPS = 4;
 /** Tomorrow's batch is made from this hour (Central) on, so renders finish long before the first slot. */
 export const BUILD_FROM_HOUR = 12;
 /** A piece still not finished after this many hours is held back. */
@@ -201,6 +203,8 @@ export function chooseTopics(input: {
   scores: Partial<Record<Topic, number>> | null;
   /** Systems already made that day (a top-up adds only the others). */
   exclude?: Topic[];
+  /** Every clip each system has, new or posted before. A system with fewer than REEL_MIN_CLIPS gets no reel. */
+  clips?: Partial<Record<Topic, number>>;
 }): { picked: Choice[]; skipped: { topic: Topic; why: string }[] } {
   const { stock, lastUsed, lastReel, scores } = input;
   const skipped: { topic: Topic; why: string }[] = [];
@@ -226,13 +230,15 @@ export function chooseTopics(input: {
 
   // Reels: systems with enough video, the one made into a reel longest ago (or scoring best) first.
   const reelAge = (t: Topic) => lastReel[t] ?? "";
-  const reelOrder = [...chosen].filter((t) => canReel(stock.get(t))).sort((a, b) =>
+  const reelOrder = [...chosen].filter((t) => canReel(stock.get(t)) && (!input.clips || (input.clips[t] ?? 0) >= REEL_MIN_CLIPS)).sort((a, b) =>
     scores ? (scores[b] ?? 1) - (scores[a] ?? 1) || reelAge(a).localeCompare(reelAge(b)) : reelAge(a).localeCompare(reelAge(b)) || videoSeconds(stock.get(b)) - videoSeconds(stock.get(a)));
   const reels = new Set(reelOrder.slice(0, input.reelsPerDay));
   const picked: Choice[] = [];
   for (const t of chosen) {
     if (reels.has(t)) picked.push({ topic: t, kind: "reel" });
     else if (canPhoto(stock.get(t))) picked.push({ topic: t, kind: "photo" });
+    else if (canReel(stock.get(t)) && input.clips && (input.clips[t] ?? 0) < REEL_MIN_CLIPS)
+      skipped.push({ topic: t, why: `Only ${input.clips[t] ?? 0} different ${TOPIC_LABEL[t]} clips, and a reel needs ${REEL_MIN_CLIPS}. Add more to the Drive folder.` });
     else skipped.push({ topic: t, why: `Only video is left for ${TOPIC_LABEL[t]}, and today's reels went to other systems.` });
   }
   return { picked, skipped };
@@ -256,6 +262,17 @@ export interface Fill extends Choice { media: string[]; reused: boolean }
 /** A repackaged reel gets more clips than it needs, so its opening and its mix can be new. */
 export const REUSE_REEL_SECONDS = 60;
 export const REUSE_REEL_CLIPS = 6;
+/** Short clips: up to this many, until there are REUSE_REEL_SECONDS of footage. */
+export const REUSE_REEL_MOST_CLIPS = 10;
+
+const oldestFirst = (a: ReusableFile, b: ReusableFile) => (a.usedAt ?? "").localeCompare(b.usedAt ?? "") || (b.score ?? 0) - (a.score ?? 0);
+
+/** New clips first, then clips posted before (seen longest ago first), so a reel has enough different clips. */
+export function topUpClips(fresh: string[], topic: Topic, files: ReusableFile[], taken: Set<string>): string[] {
+  if (fresh.length >= REEL_MIN_CLIPS) return fresh;
+  const old = new Set(stockBySystem(files.filter((f) => !taken.has(f.id) && !fresh.includes(f.id))).get(topic)!.videos.map((v) => v.id));
+  return [...fresh, ...files.filter((f) => old.has(f.id)).sort(oldestFirst).slice(0, REUSE_REEL_CLIPS - fresh.length).map((f) => f.id)];
+}
 
 /**
  * Photos for a repackaged photo post, or none. It opens on a photo no earlier post opened on; when every photo
@@ -278,6 +295,7 @@ export function reusePhotos(photos: ReusableFile[]): string[] {
 /**
  * The next piece for a day that isn't full: a roof system with the fewest pieces that day, then the one posted
  * longest ago; a reel while the day has fewer reels than wanted, else a photo post, else one more reel.
+ * A reel needs REEL_MIN_CLIPS different clips, so a system with fewer gets a photo post instead.
  */
 export function nextFill(input: {
   files: ReusableFile[];
@@ -292,17 +310,16 @@ export function nextFill(input: {
 }): Fill | null {
   const byId = new Map(input.files.map((f) => [f.id, f]));
   const stock = stockBySystem(input.files.filter((f) => !input.taken.has(f.id)));
-  const oldest = (a: ReusableFile, b: ReusableFile) => (a.usedAt ?? "").localeCompare(b.usedAt ?? "") || (b.score ?? 0) - (a.score ?? 0);
-  const files = (list: { id: string }[]) => list.map((x) => byId.get(x.id)!).sort(oldest);
-  const reel = (t: Topic): string[] => {
+  const files = (list: { id: string }[]) => list.map((x) => byId.get(x.id)!).sort(oldestFirst);
+  const reel = (t: Topic, min: number): string[] => {
     const out: ReusableFile[] = [];
     let seconds = 0;
     for (const v of files(stock.get(t)!.videos)) {
-      if (seconds >= REUSE_REEL_SECONDS || out.length >= REUSE_REEL_CLIPS) break;
+      if (out.length >= (seconds >= REUSE_REEL_SECONDS ? REUSE_REEL_CLIPS : REUSE_REEL_MOST_CLIPS)) break;
       out.push(v);
       seconds += v.duration ?? 0;
     }
-    return seconds >= REEL_MIN_SECONDS ? out.map((v) => v.id) : [];
+    return seconds >= REEL_MIN_SECONDS && out.length >= min ? out.map((v) => v.id) : [];
   };
   const count = (t: Topic) => input.onDay.filter((x) => x === t).length;
   const topics = [...AUTO_TOPICS].sort((a, b) => count(a) - count(b) || Number(a === "tips") - Number(b === "tips")
@@ -310,12 +327,19 @@ export function nextFill(input: {
   const make = (topic: Topic, kind: "reel" | "photo", media: string[]): Fill => ({ topic, kind, media, reused: media.some((id) => !!byId.get(id)!.usedAt) });
   const find = (kind: "reel" | "photo") => {
     for (const t of topics) {
-      const media = kind === "reel" ? reel(t) : reusePhotos(files(stock.get(t)!.photos));
+      const media = kind === "reel" ? reel(t, REEL_MIN_CLIPS) : reusePhotos(files(stock.get(t)!.photos));
       if (media.length) return make(t, kind, media);
     }
     return null;
   };
-  return (input.reelsLeft > 0 ? find("reel") : null) ?? (input.photoOk ? find("photo") : null) ?? (input.reelsLeft <= 0 && input.extraReelsLeft > 0 ? find("reel") : null);
+  // The day has to be full: when nothing else fits, a reel from the system with the most clips, even if it's under the minimum.
+  const lastResort = () => {
+    const best = topics.map((t) => ({ t, media: reel(t, 1) })).filter((x) => x.media.length).sort((a, b) => b.media.length - a.media.length)[0];
+    return best ? make(best.t, "reel", best.media) : null;
+  };
+  const reelOk = input.reelsLeft > 0 || input.extraReelsLeft > 0;
+  return (input.reelsLeft > 0 ? find("reel") : null) ?? (input.photoOk ? find("photo") : null)
+    ?? (input.reelsLeft <= 0 && input.extraReelsLeft > 0 ? find("reel") : null) ?? (reelOk ? lastResort() : null);
 }
 
 /** Results score per roof system from the "What's working" topic groups (labels -> topics). */

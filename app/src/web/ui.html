@@ -390,7 +390,7 @@ async function autopilotView() {
     storiesCard(st),
     stormCard(a.storm),
     $("div", { class: "card" }, $("h3", {}, "Fresh footage left"),
-      $("p", { class: "muted small" }, "Photos and videos not used yet. A reel needs about 30 seconds of video. When a day can't be filled with new files, Autopilot repackages files posted before: a new opening shot, a new mix, new words. New job files in the Drive folder always go first."),
+      $("p", { class: "muted small" }, "Photos and videos not used yet. A reel needs at least 4 different clips and about 30 seconds of video. When a day can't be filled with new files, Autopilot repackages files posted before: a new opening shot, a new mix, new words. New job files in the Drive folder always go first."),
       $("table", {}, $("tr", {}, $("th", {}, "Roof system"), $("th", { class: "n" }, "Videos"), $("th", { class: "n" }, "Seconds"), $("th", { class: "n" }, "Photos")),
         a.stock.map((x) => $("tr", {}, $("td", {}, x.label), $("td", { class: "n" }, x.videos), $("td", { class: "n" + (x.videoSeconds < 30 ? " low" : "") }, x.videoSeconds), $("td", { class: "n" }, x.photos))))),
     a.days.length ? a.days.map((d) => $("div", { class: "card" },

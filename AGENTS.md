@@ -87,7 +87,19 @@ On Dec 24 and 25 Autopilot made one reel a day, because it only used files that 
 - Stories bring back their oldest photos in a new mix when new ones run out (`repackPhotos`).
 - Every other rule here still holds for repackaged posts: voice over, footage match, safety, insurance, Spanish.
 
-## 7. Deploys
+## 7. A reel shows different clips
+
+A gutters Short was one clip in different zooms (George, Dec 30, 2026): "We need to have different clips. Even if
+we have to reuse them, just reorder them."
+
+- Within a reel, the clip shown least goes next, and never the same clip twice in a row while another still has a
+  section (`collectShots` in `app/src/reels/marvaReel.ts`).
+- Autopilot makes a reel from at least 4 different clips (`REEL_MIN_CLIPS`) and aims for 6. New clips are topped up
+  with clips posted before (`topUpClips`).
+- A roof system with fewer clips gets a photo post, and another system gets the reel. Only when nothing else can
+  fill the day is a reel made from fewer.
+
+## 8. Deploys
 
 Everything deploys from GitHub (Dec 8, 2026). Pushing to the deploy branch
 `claude/project-thread-9akcdl` puts the Studio live within minutes, and the video server installs

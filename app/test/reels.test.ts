@@ -487,3 +487,19 @@ test("an opening shot is remembered for a year, longer than the rest of the reel
   const old = (h.settings.get("clip_usage") as ClipUse[]).filter((u) => u.job === "a" || u.job === "b");
   assert.deepEqual(old.map((u) => [u.job, u.start]), [["a", 5]]);
 });
+
+// ---------------------------------------------------------------- more clips per reel (George, Dec 30 2026)
+
+test("a reel goes around its clips: none twice in a row, none far more than another, even when one is the sharpest", () => {
+  // George, Dec 30 2026, about a gutters Short: "it's the same clip, just with different zoom."
+  const media = [1, 2, 3, 4].map((i) => mk("video", 40, i));
+  const needs = Array.from({ length: 11 }, () => ({ seconds: 2.2, motion: "pushin" as const, speed: 1 as const, flash: false }));
+  const moments = new Map([1, 2, 3, 4].map((i) => [`src${i}`, new Map(Array.from({ length: 40 }, (_, second) => [second, { second, quality: i === 1 ? 0.9 : 0.6, action: 0.5 }]))]));
+  const seen: ClipUse[] = [2, 3, 4].flatMap((i) => Array.from({ length: 13 }, (_, k) => ({ driveId: `d${i}`, language: "en" as const, start: k * 3, end: k * 3 + 3, at: "2026-12-01T00:00:00Z", job: `old${i}` })));
+  for (const [usage, options] of [[[], { moments }], [[], {}], [[], { moments, reuse: true }], [seen, { moments, reuse: true }]] as const) {
+    const ids = pickShots(media, needs, "en", [...usage], NOW, [], options).used.map((u) => u.driveId);
+    for (let i = 1; i < ids.length; i++) assert.notEqual(ids[i], ids[i - 1], ids.join(" "));
+    const counts = media.map((m) => ids.filter((x) => x === m.driveFileId).length);
+    assert.ok(Math.max(...counts) - Math.min(...counts) <= 1, ids.join(" "));
+  }
+});
